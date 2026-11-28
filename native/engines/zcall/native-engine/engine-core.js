@@ -745,9 +745,13 @@ class EngineCore {
         if (c && c.group && c.role === 'caller' && c.state === 'calling') this._groupRequestAnswered(data);
         return;
       case '12434':
-      case '12437':
-        if (c && c.group) this.log(`recvSignal ${command}`, JSON.stringify(parseMaybeJson(data.params || data.data)).slice(0, 300));
+      case '12437': {
+        if (!c || !c.group) return;
+        const r = parseMaybeJson(data.params || data.data);
+        this.log(`recvSignal ${command}`, JSON.stringify(r).slice(0, 300));
+        if (command === '12434' && c.role === 'caller' && r && Array.isArray(r.toId)) this._groupInvitees(r.toId);
         return;
+      }
       case '12097': {
         if (!c || !c.group || c.state !== 'connected') return;
         const r = parseMaybeJson(data.data);
@@ -1265,13 +1269,15 @@ class EngineCore {
       if (c.members.has(String(uid))) {
         m = c.members.get(String(uid));
         c.members.delete(String(uid));
-      } else if (c.invitePartners && c.invitePartners.length === 1) {
-        for (const [k, v] of c.members) {
-          if (v.state === 'calling' || v.state === 'ringing') {
-            m = v;
-            c.members.delete(k);
-            break;
-          }
+      } else {
+        // An invitee still under its Zalo id (12434 did not come): this UID
+        // is one of them. Its name only when there is a single invitee; with
+        // more there is no telling whose it is, but the placeholder still has
+        // to go, or it stays on screen as one more member "calling".
+        const k = this._groupPlaceholder();
+        if (k !== undefined) {
+          if (c.invitePartners && c.invitePartners.length === 1) m = c.members.get(k);
+          c.members.delete(k);
         }
       }
     }
@@ -1288,6 +1294,35 @@ class EngineCore {
   // The window's tiles: every member in the call or being rung, with name, avatar,
   // micro and camera state (macOS PartnerUI: label + mic icon, avatar when the camera
   // is off). Sent when it changes.
+  // First invitee of our own call still keyed by its Zalo id (a string; the
+  // server's members are numeric UIDs).
+  _groupPlaceholder() {
+    const c = this.call;
+    for (const [k, v] of c.members) {
+      if (typeof k === 'string' && (v.state === 'calling' || v.state === 'ringing')) return k;
+    }
+    return undefined;
+  }
+
+  // 12434 answers our group call with the UIDs being rung (toId). The members
+  // were listed under their Zalo ids until then, which no later signal uses:
+  // with two or more invitees each UID got a tile of its own and the Zalo id
+  // ones stayed "calling" next to them (3-person call of 2026-11-28). Key them
+  // by UID from here on. The names only for a single invitee: the order of
+  // toId is not known to follow the invitation's.
+  _groupInvitees(toId) {
+    const c = this.call;
+    const uids = toId.map((u) => Number(u) || 0).filter((u) => u && u !== c.localUid && u !== c.hostCall);
+    if (!uids.length) return;
+    const single = c.invitePartners && c.invitePartners.length === 1 && uids.length === 1 ? c.invitePartners[0] : null;
+    for (let k = this._groupPlaceholder(); k !== undefined; k = this._groupPlaceholder()) c.members.delete(k);
+    for (const uid of uids) {
+      if (c.members.has(uid)) continue;
+      c.members.set(uid, { name: single ? single.name : '', avatar: single ? single.avatar : '', state: 'calling', muted: false, camOff: true });
+    }
+    this._groupStatus();
+  }
+
   _groupMembersToUi() {
     const c = this.call;
     if (!c || !c.group || typeof this.ui.members !== 'function') return;
