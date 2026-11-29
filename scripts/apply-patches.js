@@ -10,8 +10,10 @@ const { runBoundedPool } = require('./utils/patch-pipeline');
 const PATCHES = [
   'patch-zalo-language-bridge',
   'patch-zalo-language-transport',
-  'patch-titlebar',
-  'patch-wayland-titlebar',
+  'patch-titlebar-linux',
+  'patch-titlebar-linux-css',
+  'patch-wco-react',
+  'patch-app-lock-titlebar',
   'patch-pasting-img',
   'patch-sqlite3',
   'patch-db-cross-v4',
@@ -33,6 +35,7 @@ const PATCHES = [
   'patch-shell-open-linux',
   'patch-call-signal-fix',
   'patch-network-and-sync-fix',
+  'patch-devtools',
   'patch-offline-startup',
   'patch-auto-theme',
   'patch-zadark-keep',
@@ -55,8 +58,7 @@ const DISJOINT_GROUPS = [
     module: '../utils/patch-groups.js',
     exportName: 'runMainDistGroup',
     patches: [
-      'patch-titlebar',
-      'patch-wayland-titlebar',
+      'patch-titlebar-linux',
       'patch-pasting-img',
       'patch-db-cross-v4',
       'patch-os-sys-info',
@@ -65,7 +67,6 @@ const DISJOINT_GROUPS = [
       'patch-quit-no-show',
       'patch-notification-badge',
       'patch-shell-open-linux',
-      'patch-offline-startup',
       'patch-auto-theme',
       'patch-zadark-keep',
       'patch-linux-guards',
@@ -115,7 +116,6 @@ const DISJOINT_GROUPS = [
     args: ['sync-v2-sub-worker'],
     patches: [],
   },
-  { type: 'patch', name: 'patch-zalo-language-transport', label: 'patch-zalo-language-transport' },
   { type: 'patch', name: 'patch-sqlite3', label: 'patch-sqlite3' },
   { type: 'patch', name: 'patch-file-utilities', label: 'patch-file-utilities' },
   { type: 'patch', name: 'patch-file-utils', label: 'patch-file-utils' },
@@ -133,10 +133,22 @@ const DISJOINT_GROUPS = [
 
 // Patches that mutate multiple bundles or touch compact-app.js run sequentially after Wave 1.
 const CROSS_CUTTING_PATCHES = [
+  'patch-titlebar-linux-css',
+  'patch-wco-react',
+  'patch-app-lock-titlebar',
+  // Writes the lazy login bundle, which pc-dist-lazy-login patches in parallel
+  // during wave 1; running it there loses one side's edits.
+  'patch-offline-startup',
+  // Rewrites preload-render.js and compact-app-preload.js, which group-main-dist
+  // patches in wave 1 (pasting-img, auto theme, Wayland titlebar). In parallel a
+  // patch could read a half-written file or lose the other side's edits.
+  'patch-zalo-language-transport',
   'patch-call-signal-fix',
   'patch-xdg-user-dirs',
   'patch-network-and-sync-fix',
   'patch-flatpak-file-transfer',
+  // canOpenDevTools lives in both main.js and compact-app.js.
+  'patch-devtools',
 ];
 
 function runPatch(name, args = [], task = false) {
