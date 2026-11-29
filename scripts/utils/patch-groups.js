@@ -13,6 +13,7 @@ const patchAutoTheme = require('../patches/patch-auto-theme');
 const patchAutoLaunch = require('../patches/patch-auto-launch');
 const patchCallgate = require('../patches/patch-zcall-callgate');
 const patchLanguageBridge = require('../patches/patch-zalo-language-bridge');
+const patchPluginComponentRegistry = require('../patches/patch-plugin-component-registry');
 const patchDiskSpace = require('../patches/patch-disk-space');
 const patchZocrPcDist = require('../patches/patch-zocr-pc-dist');
 const { patchXdgUserDirs } = require('../patches/patch-xdg-user-dirs');
@@ -46,12 +47,30 @@ function runPcDistBundleGroup(bundleKey) {
   if (!spec) {
     throw new Error(`Unknown pc-dist bundle key: ${bundleKey}`);
   }
+
+  // Native Settings and its controls execute in render.*.js, not in the
+  // compact-app-pc bundle. Keep the renderer bootstrap patched whenever the
+  // generic PC bundle patch group is applied, otherwise a clean rebuild can
+  // silently drop the runtime that publishes native component exports.
+  if (bundleKey === 'compact-app-pc') {
+    patchPluginComponentRegistry.patchRenderBundle(APP_PC_DIST);
+  }
+
   const targetPath = spec.resolve ? spec.resolve() : patchCallgate.resolveGlobTarget(spec.pattern);
   if (!targetPath) {
     throw new Error(`pc-dist target not found for ${bundleKey}: ${spec.pattern}`);
   }
 
   const contentSteps = [];
+  if (bundleKey === 'compact-app-pc' || bundleKey === 'lazy-login') {
+    contentSteps.push({
+      name: 'patch-plugin-component-registry',
+      transform: ({ content }) => {
+        const result = patchPluginComponentRegistry.patchContent(content);
+        return { content: result.content };
+      },
+    });
+  }
   if (spec.withLanguageBridge) {
     contentSteps.push({
       name: 'patch-zalo-language-bridge',

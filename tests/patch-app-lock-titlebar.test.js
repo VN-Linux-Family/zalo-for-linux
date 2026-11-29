@@ -2,7 +2,11 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { patchContent, patchStylesheet, MARKER, HOVER_MARKER, LOCK_TITLE_MARKER } = require('../scripts/patches/patch-app-lock-titlebar');
+const pluginRegistry = require('../scripts/patches/patch-plugin-component-registry');
 
 const ORIGINAL = 'class Titlebar{_showAppLock(){}render(){return r.a.createElement("div",{id:"titleBar"},null,this.state.pendingUpdate?r.a.createElement("div",null):null)}}';
 
@@ -40,6 +44,37 @@ describe('patch-app-lock-titlebar', () => {
     const second = patchContent(first.content);
     assert.equal(second.status, 'already');
     assert.equal(second.content, first.content);
+  });
+
+  it('discovers the main-window Titlebar bundle as well as Compact App', () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-app-lock-targets-'));
+    try {
+      fs.mkdirSync(path.join(temp, 'lazy'));
+      fs.writeFileSync(path.join(temp, 'compact-app-pc.test.js'), 'compact');
+      fs.writeFileSync(path.join(temp, 'lazy', 'default-login-main-startup-shared-worker.test.js'), 'main');
+      assert.deepEqual(
+        require('../scripts/patches/patch-app-lock-titlebar').findTargets(temp).map(file => path.relative(temp, file)),
+        ['compact-app-pc.test.js', path.join('lazy', 'default-login-main-startup-shared-worker.test.js')]
+      );
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps App Lock injection when the lazy webpack registry patch runs first', () => {
+    const workerSource = [
+      'var e={};const t={};function n(a){const s=t[a];if(void 0!==s)return s.exports;const i=t[a]={exports:{}};return e[a].call(i.exports,i,i.exports,n),i.exports}n.d=(e,t)=>{};n.c=t;window.ZaloPluginRegistry&&window.ZaloPluginRegistry.attach(n);n.d=(e,t)=>{};',
+      'class Titlebar{_showAppLock(){}render(){return r.a.createElement("div",{id:"titleBar"},null,this.state.pendingUpdate?r.a.createElement("div",null):null)}}'
+    ].join('');
+    const registryResult = pluginRegistry.patchLazyWorkerContent(workerSource);
+    const lockResult = patchContent(registryResult.content);
+    assert.equal(registryResult.status, 'patched');
+    assert.equal(lockResult.status, 'patched');
+    assert.match(lockResult.content, /plugin-component-registry/);
+    assert.match(lockResult.content, /n\.c=t;n\.m=e;window\.ZaloPluginRegistry&&window\.ZaloPluginRegistry\.attach\(n\)/);
+    assert.match(lockResult.content, /fa-Lock_24_Line/);
+    assert.match(lockResult.content, /_showAppLock\.bind\(this\)/);
+    assert.equal(patchContent(lockResult.content).status, 'already');
   });
 
   it('adds the Windows titlebar hover and pressed feedback once', () => {

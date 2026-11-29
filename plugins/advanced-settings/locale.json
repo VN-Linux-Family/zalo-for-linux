@@ -6,37 +6,33 @@
       "vi": "Cài đặt nâng cao",
       "en": "Advanced Settings"
     },
-    "advanced-settings.tagline": {
-      "vi": "Cá nhân hóa cuộc gọi và mở rộng Zalo theo cách của bạn.",
-      "en": "Customize calls and extend Zalo your way."
-    },
     "advanced-settings.soundTitle": {
       "vi": "Âm thanh cuộc gọi",
       "en": "Call sounds"
     },
     "advanced-settings.soundDescription": {
-      "vi": "Chọn tệp âm thanh trên máy. Để trống đường dẫn để dùng âm thanh mặc định.",
-      "en": "Choose audio files on this device. Leave the path empty to use the default sound."
+      "vi": "Chọn âm thanh riêng cho cuộc gọi đến và đi.",
+      "en": "Choose custom sounds for incoming and outgoing calls."
     },
     "advanced-settings.ringtone": {
       "vi": "Nhạc chuông (ringtone)",
       "en": "Ringtone"
     },
     "advanced-settings.ringtoneDescription": {
-      "vi": "Phát khi có cuộc gọi đến.",
-      "en": "Played when you receive an incoming call."
+      "vi": "Âm thanh cuộc gọi đến.",
+      "en": "Incoming call sound."
     },
     "advanced-settings.ringback": {
       "vi": "Nhạc chờ (ringback)",
       "en": "Ringback tone"
     },
     "advanced-settings.ringbackDescription": {
-      "vi": "Phát trên máy bạn trong lúc chờ người nhận trả lời.",
-      "en": "Played on your device while waiting for the recipient to answer."
+      "vi": "Âm thanh chờ người nhận trả lời.",
+      "en": "Sound while waiting for an answer."
     },
     "advanced-settings.browse": {
-      "vi": "Chọn tệp…",
-      "en": "Browse…"
+      "vi": "Chọn tệp",
+      "en": "Browse"
     },
     "advanced-settings.preview": {
       "vi": "Nghe thử",
@@ -55,60 +51,56 @@
       "en": "Save"
     },
     "advanced-settings.soundHint": {
-      "vi": "MP3, WAV, OGG, M4A, AAC, FLAC, OPUS, WEBM. Thay đổi áp dụng từ lần phát tiếp theo. Hãy giữ tệp ở đường dẫn đã chọn.",
-      "en": "MP3, WAV, OGG, M4A, AAC, FLAC, OPUS, WEBM. Changes apply to the next playback. Keep the file at the selected path."
+      "vi": "Hỗ trợ MP3, WAV, OGG, M4A, AAC, FLAC, OPUS và WEBM.",
+      "en": "Supported: MP3, WAV, OGG, M4A, AAC, FLAC, OPUS and WEBM."
     },
     "advanced-settings.screenshotTitle": {
       "vi": "Chụp màn hình",
       "en": "Screenshot"
     },
     "advanced-settings.screenshotDescription": {
-      "vi": "Tùy chỉnh thời gian chờ (delay) trước khi chụp ảnh màn hình để tránh hiệu ứng chuyển cảnh của Desktop Environment (DE) hoặc cửa sổ chưa kịp ẩn.",
-      "en": "Set the delay before capturing a screenshot to avoid Desktop Environment (DE) transition effects or a window that has not finished hiding."
+      "vi": "Thời gian chờ trước khi chụp ảnh (mili-giây).",
+      "en": "Capture delay in milliseconds."
     },
     "advanced-settings.withZalo": {
-      "vi": "Chế độ chụp có Zalo (mili-giây)",
-      "en": "Capture with Zalo (milliseconds)"
+      "vi": "Chụp khi có Zalo",
+      "en": "Capture with Zalo"
     },
     "advanced-settings.withZaloDescription": {
-      "vi": "Thời gian chờ khi chụp kèm cửa sổ Zalo trên màn hình.",
-      "en": "Delay when capturing the screen with the Zalo window visible."
+      "vi": "Khi cửa sổ Zalo đang hiển thị.",
+      "en": "When the Zalo window is visible."
     },
     "advanced-settings.withoutZalo": {
-      "vi": "Chế độ chụp không có Zalo (mili-giây)",
-      "en": "Capture without Zalo (milliseconds)"
+      "vi": "Chụp khi không có Zalo",
+      "en": "Capture without Zalo"
     },
     "advanced-settings.withoutZaloDescription": {
-      "vi": "Thời gian chờ sau khi ẩn/thu nhỏ cửa sổ Zalo để compositor hoàn tất hiệu ứng chuyển cảnh.",
-      "en": "Delay after hiding or minimizing Zalo so the compositor can finish its transition."
+      "vi": "Sau khi ẩn cửa sổ Zalo.",
+      "en": "After hiding the Zalo window."
     },
     "advanced-settings.delayHint": {
-      "vi": "Giá trị từ 0 đến 10000 mili-giây (1000 ms = 1 giây). Thay đổi áp dụng ngay cho lần chụp tiếp theo.",
-      "en": "Enter a value from 0 to 10000 milliseconds (1000 ms = 1 second). Changes apply to the next capture."
+      "vi": "Từ 0 đến 10.000 ms.",
+      "en": "Range: 0–10,000 ms."
     },
     "advanced-settings.recalledTitle": {
       "vi": "Giữ tin nhắn đã thu hồi",
       "en": "Keep recalled messages"
     },
+    "advanced-settings.advancedFeaturesTitle": {
+      "vi": "Tính năng nâng cao",
+      "en": "Advanced features"
+    },
     "advanced-settings.recalledDescription": {
-      "vi": "Giữ lại nội dung tin nhắn bị thu hồi để xem lại qua nút Thu hồi phía trên ô soạn tin.",
-      "en": "Keep the contents of recalled messages so you can review them using the Recalled button above the message composer."
+      "vi": "Giữ tin nhắn đã thu hồi để xem lại.",
+      "en": "Keep recalled messages for later review."
     },
     "advanced-settings.recalledHint": {
-      "vi": "Chỉ giữ được tin bị thu hồi lúc Zalo đang mở. Tin được lưu trên máy này, tối đa 500 tin. Tắt tính năng sẽ xoá các tin đã giữ.",
-      "en": "Only messages recalled while Zalo is running can be kept. Up to 500 messages are stored on this device. Turning this off deletes saved messages."
+      "vi": "Lưu tối đa 500 tin trên máy này. Tắt sẽ xóa các tin đã lưu.",
+      "en": "Up to 500 messages are stored locally. Turning off deletes them."
     },
     "advanced-settings.userscriptsDescription": {
       "vi": "Tạo, chỉnh sửa và quản lý các script chạy trong Zalo.",
       "en": "Create, edit, and manage scripts that run in Zalo."
-    },
-    "advanced-settings.openManager": {
-      "vi": "Mở trình quản lý",
-      "en": "Open manager"
-    },
-    "advanced-settings.managerPageTitle": {
-      "vi": "Userscript Manager — Nâng cao",
-      "en": "Userscript Manager — Advanced"
     },
     "advanced-settings.saved": {
       "vi": "Đã lưu. Áp dụng từ lần phát tiếp theo.",
@@ -118,17 +110,9 @@
       "vi": "Đã khôi phục âm thanh mặc định.",
       "en": "Default sound restored."
     },
-    "advanced-settings.picked": {
-      "vi": "Bấm Nghe thử để kiểm tra, sau đó Lưu để áp dụng.",
-      "en": "Select Preview to test the file, then Save to apply it."
-    },
     "advanced-settings.previewError": {
       "vi": "Không phát được tệp âm thanh này. Hãy chọn tệp khác.",
       "en": "Unable to play this audio file. Please choose another file."
-    },
-    "advanced-settings.unsaved": {
-      "vi": "Chưa lưu thay đổi.",
-      "en": "Unsaved changes."
     },
     "advanced-settings.delaySaved": {
       "vi": "Đã lưu. Áp dụng ngay cho lần chụp tiếp theo.",
@@ -149,14 +133,6 @@
     "advanced-settings.menu.open": {
       "vi": "Cài đặt nâng cao",
       "en": "Advanced Settings"
-    },
-    "advanced-settings.menu.title": {
-      "vi": "Cài đặt nâng cao cho Zalo trên Linux",
-      "en": "Advanced settings for Zalo on Linux"
-    },
-    "advanced-settings.recalledConfirm": {
-      "vi": "Tắt tính năng sẽ xoá các tin nhắn đã thu hồi đang giữ. Tiếp tục?",
-      "en": "Turning this off will delete the recalled messages currently being kept. Continue?"
     },
     "advanced-settings.chooseRingtone": {
       "vi": "Chọn nhạc chuông",
@@ -210,25 +186,33 @@
       "vi": "Loại chụp màn hình không hợp lệ.",
       "en": "Invalid screenshot mode."
     },
-    "advanced-settings.eyebrow": {
-      "vi": "ZALO TRÊN LINUX",
-      "en": "ZALO FOR LINUX"
+    "advanced-settings.loading": {
+      "vi": "Đang tải cài đặt…",
+      "en": "Loading settings…"
+    },
+    "advanced-settings.saving": {
+      "vi": "Đang lưu…",
+      "en": "Saving…"
+    },
+    "advanced-settings.errorGeneric": {
+      "vi": "Không thể lưu cài đặt. Hãy thử lại.",
+      "en": "Could not save this setting. Please try again."
+    },
+    "advanced-settings.nativeComponentsUnavailable": {
+      "vi": "Không tải được thành phần giao diện cài đặt của Zalo. Hãy đóng rồi mở lại mục này.",
+      "en": "Zalo's native settings controls could not be loaded. Close and reopen this section."
     },
     "advanced-settings.defaultZalo": {
       "vi": "Mặc định của Zalo",
       "en": "Zalo default"
     },
     "advanced-settings.userscriptsTitle": {
-      "vi": "Userscript Manager",
-      "en": "Userscript Manager"
-    },
-    "advanced-settings.managerMsUnit": {
-      "vi": "ms",
-      "en": "ms"
+      "vi": "Quản lý Userscripts",
+      "en": "Userscripts manager"
     },
     "advanced-settings.devModeTitle": {
       "vi": "Chế độ nhà phát triển",
-      "en": "Developer Mode"
+      "en": "Developer mode"
     },
     "advanced-settings.devModeForced": {
       "vi": "Được bật bắt buộc bởi biến môi trường ZALO_DEV_MODE.",

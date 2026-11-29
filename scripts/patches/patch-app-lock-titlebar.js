@@ -75,18 +75,30 @@ function patchStylesheet(content) {
 
 function findTargets(directory) {
   if (!fs.existsSync(directory)) throw new Error(`patch-app-lock-titlebar: pc-dist directory not found: ${directory}`);
-  return fs.readdirSync(directory, { withFileTypes: true })
+  const compactTargets = fs.readdirSync(directory, { withFileTypes: true })
     .filter(entry => entry.isFile() && /^compact-app-pc\..+\.js$/.test(entry.name))
-    .map(entry => path.join(directory, entry.name)).sort();
+    .map(entry => path.join(directory, entry.name));
+  const lazyDirectory = path.join(directory, 'lazy');
+  const mainTitlebarTargets = fs.existsSync(lazyDirectory)
+    ? fs.readdirSync(lazyDirectory, { withFileTypes: true })
+      .filter(entry => entry.isFile() && /^default-login-main-startup-shared-worker\..+\.js$/.test(entry.name))
+      .map(entry => path.join(lazyDirectory, entry.name))
+    : [];
+  return [...compactTargets, ...mainTitlebarTargets].sort();
 }
 
 async function main() {
   const targets = findTargets(APP_PC_DIST);
-  if (targets.length !== 1) throw new Error(`patch-app-lock-titlebar: expected one compact-app-pc bundle, found ${targets.length}`);
-  const file = targets[0];
-  const result = patchContent(fs.readFileSync(file, 'utf8'));
-  if (result.status !== 'already') fs.writeFileSync(file, result.content, 'utf8');
-  logger.dim(`App lock titlebar ${result.status}: ${path.basename(file)}`);
+  const compactTarget = targets.some(file => path.basename(file).startsWith('compact-app-pc.'));
+  const mainTitlebarTarget = targets.some(file => path.basename(file).startsWith('default-login-main-startup-shared-worker.'));
+  if (!compactTarget || !mainTitlebarTarget || targets.length !== 2) {
+    throw new Error(`patch-app-lock-titlebar: expected one compact-app-pc and one main Titlebar shared-worker bundle, found ${targets.length}`);
+  }
+  for (const file of targets) {
+    const result = patchContent(fs.readFileSync(file, 'utf8'));
+    if (result.status !== 'already') fs.writeFileSync(file, result.content, 'utf8');
+    logger.dim(`App lock titlebar ${result.status}: ${path.relative(APP_PC_DIST, file)}`);
+  }
   const cssFiles = fs.readdirSync(APP_PC_DIST).filter(name => /^(?:compact-app-pc|default-login-startup.*|login-startup)\..+\.css$/.test(name));
   for (const cssName of cssFiles) {
     const cssFile = path.join(APP_PC_DIST, cssName);

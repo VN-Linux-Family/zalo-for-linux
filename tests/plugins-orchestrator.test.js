@@ -116,6 +116,29 @@ describe('Plugins Orchestrator', () => {
     }
   });
 
+  it('connects the recalled-messages feature owner to the Advanced Settings RPC handler', () => {
+    const ctx = createMockContext();
+    const advancedPlugin = plugins._plugins.advancedSettingsPlugin;
+    const recalledPlugin = plugins._plugins.recalledMessagesPlugin;
+    const originalAdvancedRegister = advancedPlugin.register;
+    const originalRecalledRegister = recalledPlugin.register;
+    const featureHandler = (enabled) => ({ keepRecalled: enabled });
+    let connectedHandler = null;
+    advancedPlugin.register = () => ({
+      setKeepRecalledHandler(handler) { connectedHandler = handler; }
+    });
+    recalledPlugin.register = () => ({ setKeepRecalled: featureHandler });
+    try {
+      plugins.register(ctx);
+      assert.strictEqual(connectedHandler, featureHandler,
+        'the main-process plugin orchestrator connects the actual recalled-messages owner, not a duplicate store writer');
+      assert.deepEqual(connectedHandler(true), { keepRecalled: true });
+    } finally {
+      advancedPlugin.register = originalAdvancedRegister;
+      recalledPlugin.register = originalRecalledRegister;
+    }
+  });
+
   it('forwards main window to plugins via onMainWindowCreated', () => {
     const mockWin = { id: 1, getTitle: () => 'Zalo' };
     assert.doesNotThrow(() => {

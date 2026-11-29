@@ -13,6 +13,7 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; height: 100vh; display: flex; overflow: hidden; background: var(--bg); color: var(--text); font: 14px -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans", "Ubuntu", "Ubuntu Sans", "Segoe UI", sans-serif; }
+.manager-layout { display: flex; flex: 1; min-height: 0; width: 100%; }
 button, input, textarea { font: inherit; }
 .sidebar { width: 330px; flex: none; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--border); }
 .brand { padding: 22px 20px 16px; display: flex; align-items: center; gap: 12px; }

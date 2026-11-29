@@ -5,6 +5,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
@@ -20,65 +21,114 @@ describe('Language Core integration for plugin-owned dictionaries', () => {
     assert.match(core, /registerPlugin: registerPlugin/);
   });
 
-  it('keeps Advanced Settings dictionary local and connects its Zalo menu to Core', () => {
+  it('keeps Advanced Settings native and connects its Zalo menu to Language Core', () => {
     const main = read('plugins/advanced-settings/index.js');
     const preload = read('plugins/advanced-settings/preload.js');
-    const renderer = read('plugins/advanced-settings/settings.js');
     const menu = read('plugins/advanced-settings/inject-menu.js');
     const dictionary = JSON.parse(read('plugins/advanced-settings/locale.json'));
     assert.equal(dictionary.plugin, 'advanced-settings');
-    assert.equal(dictionary.messages['advanced-settings.title'].vi, 'Cài đặt nâng cao');
     assert.equal(dictionary.messages['advanced-settings.menu.open'].vi, 'Cài đặt nâng cao');
     assert.equal(dictionary.messages['advanced-settings.menu.open'].en, 'Advanced Settings');
-    assert.match(menu, /item\.className = 'setting-menu__item flx middle-flex clickable'/);
-    assert.doesNotMatch(menu, /reference\.className/);
-    assert.equal(dictionary.messages['advanced-settings.devModeTitle'].en, 'Developer Mode');
-    assert.equal(dictionary.messages['advanced-settings.devModeForced'].vi, 'Được bật bắt buộc bởi biến môi trường ZALO_DEV_MODE.');
-    assert.match(renderer, /renderDevModeStatus\(\)/);
-    assert.match(renderer, /'devModeEnabled'/);
-    assert.match(renderer, /'devModeDisabled'/);
-    assert.match(read('plugins/advanced-settings/index.html'), /id="dev-mode-title" data-i18n="devModeTitle"/);
-    assert.match(renderer, /devModeStatusKind = 'state'/);
-    assert.match(main, /require\('\.\/locale\.json'\)/);
-    assert.match(main, /__zaloAdvancedSettingsMessages/);
+    assert.equal(dictionary.messages['advanced-settings.withZalo'].en, 'Capture with Zalo');
+    assert.equal(dictionary.messages['advanced-settings.withoutZalo'].en, 'Capture without Zalo');
+    assert.equal(dictionary.messages['advanced-settings.withZalo'].vi, 'Chụp khi có Zalo');
+    assert.equal(dictionary.messages['advanced-settings.withoutZalo'].vi, 'Chụp khi không có Zalo');
+    assert.match(menu, /registry\.registerSlot\('settings-menu'/);
+    assert.match(menu, /render: \(React\) => React\.createElement/);
+    assert.match(menu, /function AdvancedSettingsPanel/);
+    assert.match(menu, /React\.useEffect/);
+    assert.match(menu, /function registerNativeComponents\(\)/);
+    assert.match(menu, /source\.includes\('textKey'\)/);
+    assert.match(menu, /onChange: async \(next\) =>/);
+    assert.match(menu, /scheduleSave\(kind, \(nextValue\) => saveSound\(kind, nextValue\), value\)/);
+    assert.match(menu, /scheduleSave\(statusKey,/);
+    assert.match(menu, /await flushSave\(kind\)/);
+    assert.match(menu, /const flushSave = \(key\) => \{[\s\S]*?return runScheduledSave\(key, scheduled\);[\s\S]*?return savePromises\.current\[key\]/);
+    assert.match(menu, /saveVersions\.current/);
+    assert.match(menu, /scheduledSaves\.current/);
+    assert.match(menu, /LINUX_ADVANCED_SETTINGS_RPC:/);
+    assert.doesNotMatch(menu, /openManager/);
+    assert.equal(dictionary.messages['advanced-settings.openManager'], undefined,
+      'the launcher does not retain a redundant Open translation');
+    assert.match(main, /mainWindow = win/);
+    assert.match(main, /dispatchRpc\(request\.method, request\.args\)/);
     assert.match(preload, /localeMessages/);
-    assert.match(renderer, /localeMessages\['advanced-settings\.' \+ key\]/);
-    assert.match(renderer, /onLanguageUpdate\(applyLocale\)/);
-    assert.match(menu, /id: 'advanced-settings'/);
-    assert.match(menu, /zalo-language:ready/);
-    assert.doesNotMatch(menu, /messages:/);
+    assert.match(menu, /function connectLanguageCore\(\)/);
+    assert.match(menu, /registry\.updateSlot\('settings-menu', 'advanced-settings'/);
+    assert.doesNotMatch(menu, /panel\.innerHTML|function actionButton|function toggleRow/);
+    assert.doesNotMatch(menu, /zalo-language:changed|__ZALO_LANGUAGE_BRIDGE__/);
+    assert.doesNotMatch(menu, /native\.Settings|Settings\.SectionContent|Settings\.TextWrap/);
+    assert.doesNotMatch(menu, /<input|<button/);
+    assert.equal(fs.existsSync(path.join(root, 'plugins/advanced-settings/index.html')), false);
+    assert.equal(fs.existsSync(path.join(root, 'plugins/advanced-settings/settings.js')), false);
+    assert.equal(fs.existsSync(path.join(root, 'plugins/advanced-settings/settings.css')), false,
+      'Advanced Settings reuses the stylesheet already loaded by Zalo instead of shipping local CSS');
+    assert.doesNotMatch(main, /settings\.css|menuStyles|menuStyleScript/,
+      'the plugin never injects a CSS override or resolves a randomized CSS asset name');
+    assert.match(menu, /create\(StackPage, \{ pageId: 'advanced-settings', noFirstInAnimation: true \}/);
+    assert.match(menu, /className: 'setting--bottom'/);
+    assert.match(menu, /const content = create\('div', \{ className: 'setting--bottom' \},\s*Header \? create\(Header, \{ titleTextKey: tr\('soundTitle'\), noSticky: true \}\) : null,\s*children\)/,
+      'the native Header is the first child of setting--bottom and uses the native non-sticky page-header contract');
+    assert.doesNotMatch(menu, /advanced-settings-panel|advanced-settings-scrollbar|advanced-settings-content/);
+    assert.match(menu, /justifyContent: 'flex-end', width: 280/);
   });
 
-  it('keeps the embedded Userscripts Manager on its own locale dictionary', () => {
-    const html = read('plugins/advanced-settings/index.html');
-    const settings = read('plugins/advanced-settings/settings.js');
-    const advanced = JSON.parse(read('plugins/advanced-settings/locale.json'));
+  it('keeps the standalone Userscripts Manager on its own locale dictionary', () => {
+    const html = read('plugins/userscripts/manager.html');
+    const standalone = read('plugins/userscripts/manager-standalone.js');
     const preload = read('plugins/userscripts/preload.js');
     const manager = read('plugins/userscripts/manager.js');
     const userscriptsMain = read('plugins/userscripts/index.js');
     const userscripts = JSON.parse(read('plugins/userscripts/locale.json'));
     assert.equal(userscripts.plugin, 'userscripts');
-    assert.match(html, /id="userscripts-view"[^>]*data-i18n-plugin="userscripts"/);
-    assert.match(settings, /window\.userscripts\.translate\(key, currentLocale\)/);
-    const advancedHtml = html.slice(0, html.indexOf('<section id=\"userscripts-view\"'));
-    for (const match of advancedHtml.matchAll(/data-i18n(?:-placeholder|-aria-label)?=\"([^\"]+)\"/g)) {
-      assert.ok(advanced.messages['advanced-settings.' + match[1]], 'missing Advanced Settings key: ' + match[1]);
-    }
-    assert.match(preload, /require\('\.\/locale\.json'\)/);
+    assert.match(html, /id="script-list"/);
+    assert.match(html, /id="script-code"/);
+    assert.match(html, /src="manager-standalone\.js"/);
+    assert.match(standalone, /onLanguageUpdate\(applyLocale\)/);
+    assert.match(preload, /require\('.\/locale\.json'\)/);
     assert.match(manager, /tr\('managerSaved'\)/);
-    assert.match(manager, /linuxSettings\.get\(\)/, 'manager should hydrate when opened after a locale change');
+    assert.match(manager, /linuxSettings\.get\(\)/);
     assert.match(manager, /onLanguageUpdate\(applyLocale\)/);
-    assert.match(manager, /localeRevision !== requestRevision/);
     assert.match(userscriptsMain, /advancedSettings\.getLocale\(\)/);
     for (const key of Object.keys(userscripts.messages)) {
       assert.ok(key.startsWith('userscripts.'));
       assert.deepEqual(Object.keys(userscripts.messages[key]).sort(), ['en', 'vi']);
     }
-    const managerHtml = html.split('<section id="userscripts-view"')[1].split('</section>')[0];
-    for (const match of managerHtml.matchAll(/data-i18n(?:-placeholder|-aria-label)?="([^"]+)"/g)) {
-      assert.ok(userscripts.messages['userscripts.' + match[1]], 'missing Userscripts key: ' + match[1]);
-    }
-    assert.ok(advanced.messages['advanced-settings.title']);
+  });
+
+  it('isolates standalone locale bindings from the manager classic script scope', () => {
+    const standalone = read('plugins/userscripts/manager-standalone.js');
+    const manager = read('plugins/userscripts/manager.js');
+    assert.doesNotThrow(() => new vm.Script(standalone + '\n' + manager),
+      'both classic scripts share a global lexical scope, so standalone bindings must stay private');
+  });
+
+  it('hydrates the standalone Userscripts Manager from the current Main locale', async () => {
+    const standalone = read('plugins/userscripts/manager-standalone.js');
+    let resolveSettings;
+    const label = { textContent: '', getAttribute: () => 'managerBrand' };
+    const document = {
+      title: '',
+      documentElement: { lang: '' },
+      querySelectorAll: (selector) => selector === '[data-i18n]' ? [label] : []
+    };
+    const window = {
+      userscripts: { translate: (key, locale) => locale + ':' + key },
+      linuxSettings: {
+        onLanguageUpdate() {},
+        get: () => new Promise((resolve) => { resolveSettings = resolve; })
+      }
+    };
+
+    vm.runInNewContext(standalone, { window, document, console });
+    assert.equal(document.documentElement.lang, 'vi');
+    assert.equal(label.textContent, 'vi:managerBrand');
+
+    resolveSettings({ locale: 'en' });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(document.documentElement.lang, 'en');
+    assert.equal(label.textContent, 'en:managerBrand');
+    assert.equal(document.title, 'en:managerBrand');
   });
 
   it('keeps Dev Mode on its own dictionary and fans Language Core updates to it', () => {

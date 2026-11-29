@@ -142,7 +142,10 @@ function register(context = {}) {
 
  safeRegister('recalledMessages', () => {
   if (advancedSettings && recalledMessagesPlugin && typeof recalledMessagesPlugin.register === 'function') {
-   recalledMessagesPlugin.register({ app, ipcMain, BrowserWindow, advancedSettings });
+   const recalledMessages = recalledMessagesPlugin.register({ app, ipcMain, BrowserWindow, advancedSettings });
+   if (recalledMessages && typeof recalledMessages.setKeepRecalled === 'function' && typeof advancedSettings.setKeepRecalledHandler === 'function') {
+    advancedSettings.setKeepRecalledHandler(recalledMessages.setKeepRecalled);
+   }
   }
  });
 

@@ -86,13 +86,22 @@ function normalizeScript(input, existing) {
 }
 
 function readScripts() {
+  let parsed;
   try {
-    const parsed = JSON.parse(fs.readFileSync(storePath, 'utf8'));
-    return Array.isArray(parsed.scripts) ? parsed.scripts : [];
+    parsed = JSON.parse(fs.readFileSync(storePath, 'utf8'));
   } catch (error) {
-    if (error.code !== 'ENOENT') console.error('Cannot read userscripts:', error);
-    return [];
+    if (error.code === 'ENOENT') return [];
+    console.error('Cannot read userscripts:', error);
+    throw new Error('Cannot read Userscripts store; refusing to overwrite it.');
   }
+  if (!parsed || !Array.isArray(parsed.scripts) || parsed.scripts.some((script) =>
+    !script || typeof script !== 'object' || Array.isArray(script) ||
+    typeof script.id !== 'string' || typeof script.name !== 'string' ||
+    typeof script.code !== 'string' || typeof script.enabled !== 'boolean'
+  )) {
+    throw new Error('Invalid Userscripts store; refusing to overwrite it.');
+  }
+  return parsed.scripts;
 }
 
 function writeScripts(scripts) {
@@ -116,7 +125,7 @@ function publicScript(script) {
 }
 
 function assertManagerSender(event) {
-  advancedSettings.assertSender(event);
+  advancedSettings.assertManagerSender(event);
 }
 
 function globToRegExp(glob) {
@@ -193,7 +202,13 @@ function runEnabledScripts(win) {
   const url = win.webContents.getURL();
   if (!url.includes('/pc-dist/index.html') && !url.includes('/pc-dist/child.html')) return;
 
-  for (const script of readScripts()) {
+  let scripts;
+  try { scripts = readScripts(); }
+  catch (error) {
+    console.error('[Userscripts] Skipping script injection because the store is unavailable:', error.message);
+    return;
+  }
+  for (const script of scripts) {
     if (!script.enabled || !scriptMatches(script, url)) continue;
     win.webContents.executeJavaScript(buildExecution(script), true).catch((error) => {
       console.error(`Userscript "${script.name}" failed:`, error);
@@ -227,10 +242,11 @@ function registerIpc(ipcMain) {
   });
   ipcMain.handle(IPC.toggle, (event, id, enabled) => {
     assertManagerSender(event);
+    if (typeof enabled !== 'boolean') throw new TypeError('Userscripts enabled state must be a boolean.');
     const scripts = readScripts();
     const script = scripts.find((item) => item.id === id);
     if (!script) throw createError(ERROR_CODES.SCRIPT_NOT_FOUND);
-    script.enabled = Boolean(enabled);
+    script.enabled = enabled;
     script.updatedAt = new Date().toISOString();
     writeScripts(scripts);
     return publicScript(script);

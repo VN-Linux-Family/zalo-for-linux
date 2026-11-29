@@ -49,12 +49,18 @@ function register({ app, ipcMain, BrowserWindow, advancedSettings }) {
     });
   });
 
-  ipcMain.handle('linux-settings:set-keep-recalled', (event, enabled) => {
-    advancedSettings.assertSender(event);
+  function setKeepRecalled(enabled) {
+    if (typeof enabled !== 'boolean') throw new Error('Invalid recalled-messages value.');
     const settings = store.setKeepRecalled(enabled);
     for (const win of BrowserWindow.getAllWindows()) apply(win.webContents, settings.keepRecalled);
     return settings;
+  }
+
+  ipcMain.handle('linux-settings:set-keep-recalled', (event, enabled) => {
+    advancedSettings.assertSender(event);
+    return setKeepRecalled(enabled);
   });
+  return { setKeepRecalled };
 }
 
 module.exports = { register };

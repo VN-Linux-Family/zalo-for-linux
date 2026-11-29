@@ -9,6 +9,7 @@ const { runBoundedPool } = require('./utils/patch-pipeline');
 
 const PATCHES = [
   'patch-zalo-language-bridge',
+  'patch-plugin-component-registry',
   'patch-zalo-language-transport',
   'patch-titlebar-linux',
   'patch-titlebar-linux-css',
@@ -87,7 +88,7 @@ const DISJOINT_GROUPS = [
     module: '../utils/patch-groups.js',
     exportName: 'runPcDistBundleGroup',
     args: ['compact-app-pc'],
-    patches: ['patch-zalo-language-bridge', 'patch-zcall-callgate', 'patch-disk-space', 'patch-zocr-pc-dist'],
+    patches: ['patch-zalo-language-bridge', 'patch-plugin-component-registry', 'patch-zcall-callgate', 'patch-disk-space', 'patch-zocr-pc-dist'],
   },
   {
     type: 'fn',
