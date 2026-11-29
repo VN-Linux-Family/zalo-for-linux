@@ -1024,6 +1024,7 @@ class EngineCore {
     const p = { ...parseMaybeJson(data.data), ...parseMaybeJson(data.params) };
     const setting = parseMaybeJson(p.callSetting);
     this.log('group call request answered:', JSON.stringify({ keys: Object.keys(p), status: p.status, msg: p.msg, settingKeys: Object.keys(setting) }));
+    this._groupInviteMap(p);
     const status = Number(p.status !== undefined ? p.status : data.status) || 0;
     c.hostCall = Number(data.hostCall || p.hostCall) || 0;
     c.localUid = c.hostCall;
@@ -1282,6 +1283,8 @@ class EngineCore {
       }
     }
     const next = { ...(m || { name: '' }), ...info };
+    const who = this._groupInvitee(uid);
+    if (!next.name && who) Object.assign(next, { name: who.name, avatar: next.avatar || who.avatar });
     if (!next.name && c.invitePartners && c.invitePartners.length === 1) Object.assign(next, c.invitePartners[0]);
     c.members.set(uid, next);
     if (info.state === 'incall') {
@@ -1318,9 +1321,49 @@ class EngineCore {
     for (let k = this._groupPlaceholder(); k !== undefined; k = this._groupPlaceholder()) c.members.delete(k);
     for (const uid of uids) {
       if (c.members.has(uid)) continue;
-      c.members.set(uid, { name: single ? single.name : '', avatar: single ? single.avatar : '', state: 'calling', muted: false, camOff: true });
+      const who = this._groupInvitee(uid) || single;
+      c.members.set(uid, { name: who ? who.name : '', avatar: who ? who.avatar : '', state: 'calling', muted: false, camOff: true });
     }
     this._groupStatus();
+  }
+
+  // Name and avatar of an invitee by UID, from the 12433 answer.
+  _groupInvitee(uid) {
+    const c = this.call;
+    return (c && c.inviteByUid && c.inviteByUid.get(uid)) || null;
+  }
+
+  // The 12433 answer to our group call has toId (the UIDs rung) next to noise,
+  // the Zalo ids we invited. Pair them so each UID gets the name we picked it
+  // under (the alias, e.g. "Bố"), not the generic "Member". noise is taken as
+  // a list in the order of toId, or as a map either way round; anything else
+  // leaves the names out as before.
+  _groupInviteMap(p) {
+    const c = this.call;
+    const list = (v) => {
+      const x = typeof v === 'string' ? parseMaybeJson(v) : v;
+      return x && typeof x === 'object' ? x : null;
+    };
+    const toId = list(p.toId);
+    const noise = list(p.noise);
+    const shape = (v) => (Array.isArray(v) ? `array(${v.length})` : v ? `object(${Object.keys(v).length})` : typeof v);
+    this.log('group invitees:', JSON.stringify({ toId: shape(toId), noise: shape(noise), failedId: shape(list(p.failedId)) }));
+    const byId = new Map((c.invitePartners || []).filter((x) => x.id).map((x) => [x.id, x]));
+    const map = new Map();
+    const pair = (uid, id) => {
+      const who = byId.get(String(id));
+      if (Number(uid) && who) map.set(Number(uid), who);
+    };
+    if (Array.isArray(noise) && Array.isArray(toId) && noise.length === toId.length) {
+      toId.forEach((uid, i) => pair(uid, noise[i]));
+    } else if (noise && !Array.isArray(noise)) {
+      for (const [k, v] of Object.entries(noise)) {
+        if (byId.has(String(v))) pair(k, v);
+        else if (byId.has(String(k))) pair(v, k);
+      }
+    }
+    this.log(`group invitees named: ${map.size} of ${byId.size}`);
+    if (map.size) c.inviteByUid = map;
   }
 
   _groupMembersToUi() {

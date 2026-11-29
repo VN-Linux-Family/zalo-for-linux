@@ -73,3 +73,44 @@ test('a single invitee keeps the name and avatar', () => {
   assert.equal(engine.call.members.get(B).name, 'An');
   assert.equal(engine.call.members.size, 1);
 });
+
+// 12433 lists the UIDs rung (toId) next to the Zalo ids we invited (noise).
+const names = (engine) => [A, B].map((u) => (engine.call.members.get(u) || {}).name);
+
+test('two invitees get their names from 12433 (noise in the order of toId)', () => {
+  const { engine } = outgoing(TWO);
+  engine._groupInviteMap({ toId: [B, A], noise: [TWO[1].id, TWO[0].id] });
+  engine._onRecvSignal('12434', { data: JSON.stringify({ toId: [B, A] }) });
+  assert.deepEqual(names(engine), ['An', 'Bình']);
+  assert.equal(engine.call.members.get(A).avatar, 'a.jpg');
+  engine._groupRoster([A, B]);
+  assert.deepEqual(names(engine), ['An', 'Bình']);
+});
+
+test('noise as a JSON string or a map works too', () => {
+  for (const noise of [
+    JSON.stringify([TWO[1].id, TWO[0].id]),
+    { [B]: TWO[1].id, [A]: TWO[0].id },
+    { [TWO[1].id]: B, [TWO[0].id]: A },
+  ]) {
+    const { engine } = outgoing(TWO);
+    engine._groupInviteMap({ toId: JSON.stringify([B, A]), noise });
+    engine._onRecvSignal('12434', { data: JSON.stringify({ toId: [B, A] }) });
+    assert.deepEqual(names(engine), ['An', 'Bình']);
+  }
+});
+
+test('without 12434 the members who show up still get their names', () => {
+  const { engine, tiles } = outgoing(TWO);
+  engine._groupInviteMap({ toId: [B, A], noise: [TWO[1].id, TWO[0].id] });
+  engine._groupRoster([A, B]);
+  assert.deepEqual(tiles(), [`${A}:incall`, `${B}:incall`]);
+  assert.deepEqual(names(engine), ['An', 'Bình']);
+});
+
+test('noise that does not line up with toId leaves the names out', () => {
+  const { engine } = outgoing(TWO);
+  engine._groupInviteMap({ toId: [B, A], noise: [TWO[1].id] });
+  engine._onRecvSignal('12434', { data: JSON.stringify({ toId: [B, A] }) });
+  assert.deepEqual(names(engine), ['', '']);
+});
