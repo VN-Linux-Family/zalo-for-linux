@@ -10,6 +10,7 @@ mod audio_backend;
 mod jitter_buffer;
 mod level;
 mod leveler;
+mod mixer;
 mod opus_codec;
 mod protocol;
 
@@ -23,9 +24,9 @@ use audio_backend::{
     pulse_get_source_info, pulse_normalize_own_stream, pulse_set_source_mute,
     pulse_set_source_volume, PulsePlayer, PulseRecorder,
 };
-use jitter_buffer::JitterBuffer;
 use level::compute_rfc6464_level;
 use leveler::MicLeveler;
+use mixer::Playout;
 use opus_codec::OpusEncoder;
 use protocol::{
     CHANNELS, CMD_IN_AUTO_GAIN, CMD_IN_DEVICE, CMD_IN_FRAME, CMD_IN_MUTE, CMD_IN_SPEAKER,
@@ -878,12 +879,16 @@ fn main() {
     let target_frames = config
         .min_delay_ms
         .map_or(3, |d| (d / 20).clamp(2, 4) as usize);
+    // A group call mixes one jitter buffer per member (--mix).
     let playout_jb = Arc::new(Mutex::new(
-        match JitterBuffer::new(SAMPLE_RATE as i32, CHANNELS as i32, 10) {
-            Ok(mut jb) => {
-                jb.set_min_target(target_frames);
-                jb
-            }
+        match Playout::new(
+            config.is_group,
+            SAMPLE_RATE as i32,
+            CHANNELS as i32,
+            10,
+            target_frames,
+        ) {
+            Ok(p) => p,
             Err(e) => {
                 eprintln!("[audio-io] fault: speaker: jitter buffer init failed: {e}");
                 return;
@@ -1035,9 +1040,9 @@ fn main() {
                         .unwrap_or(0);
                     let cur_mic_vol = playout_mic_vol.load(Ordering::Relaxed);
                     eprintln!(
-                        "[audio-io] diag: playout [rx={} play={} q={}/{} plc={} late_drop={} under={} write_block={}ms pa_lat={}ms] mic [vol={}%]",
+                        "[audio-io] diag: playout [rx={} play={} q={}/{} plc={} late_drop={} under={} streams={} write_block={}ms pa_lat={}ms] mic [vol={}%]",
                         stats.rx_packets, stats.played_frames, q_len, target,
-                        stats.plc_frames, stats.late_dropped, stats.underrun_count,
+                        stats.plc_frames, stats.late_dropped, stats.underrun_count, jb.streams(),
                         avg_write, pa_lat, cur_mic_vol
                     );
                 }
@@ -1088,7 +1093,7 @@ fn main() {
                 }
 
                 if let Ok(mut jb) = playout_jb.lock() {
-                    jb.push_with_ssrc(idx, ssrc, opus_data);
+                    jb.push(idx, ssrc, opus_data);
                 }
             }
             CMD_IN_MUTE => {
