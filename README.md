@@ -137,7 +137,7 @@ The compiled AppImage will be saved in `dist/`. For build pipeline details and e
 | Guide                                                         | Purpose                                                                      |
 | :------------------------------------------------------------ | :--------------------------------------------------------------------------- |
 | [**Known Issues & Workarounds**](./docs/user/known-issues.md) | Symptom-to-fix lookup table, Ubuntu sandbox fix, and call troubleshooting.   |
-| [**Feature Overview**](./docs/user/features.md)               | Offline mode, system tray autostart, custom userscripts, and ZaDark theme.   |
+| [**Feature Overview**](./docs/user/features.md)               | Offline mode, tray autostart, call sounds, screenshot delays, Userscripts, and ZaDark. |
 | [**Architecture Specs**](./docs/dev/architecture.md)          | Technical overview of Electron wrapping, patch pipeline, and native modules. |
 | [**Development Guide**](./docs/dev/development.md)            | Setup instructions, debugging workflows, and local test commands.            |
 | [**Patch Authoring Guide**](./docs/dev/patch-guide.md)        | How to write, register, and maintain resilient JavaScript patches.           |
@@ -164,7 +164,7 @@ For the native call engine, see [`native/engines/zcall/README.md`](./native/engi
 
 ## 🐛 Troubleshooting & Debugging
 
-If you encounter issues or want to inspect the app's behavior, you can easily open Chrome Developer Tools (DevTools) using the following methods:
+Enable **Settings → Advanced Settings → Developer Mode**, then open DevTools using either method:
 
 - **Keyboard Shortcut**: Press `Ctrl` + `Shift` + `I` while the Zalo window is focused.
 - **Tray Menu**: Right-click the Zalo tray icon and select **"Toggle DevTools"**.

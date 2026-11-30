@@ -176,7 +176,7 @@ Always check for the expected pattern before replacing — Zalo versions change,
 
 ## Debugging the Extracted App
 
-- **Enable Developer Mode**: Open **Settings → Advanced Settings... → Developer Mode** and turn on the switch. DevTools access is disabled by default.
+- **Enable Developer Mode**: **Settings → Advanced Settings → Developer Mode** → turn on the switch. DevTools is disabled by default.
 - **Open DevTools**: Press `Ctrl+Shift+I` in a Zalo window, or right-click the tray icon and select **Toggle DevTools**.
 - **Environment override**: Set `ZALO_DEV_MODE=1` to force Developer Mode on without changing the saved setting.
 - **Logs**: Check `~/.config/Zalo/logs/` or run with `ELECTRON_ENABLE_LOGGING=1`.

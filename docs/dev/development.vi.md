@@ -128,7 +128,7 @@ remote desktop có thể cần tới.
 
 ## Gỡ lỗi và kiểm tra ứng dụng (Debugging)
 
-- **Bật Chế độ nhà phát triển**: Mở **Cài đặt → Nâng cao... → Chế độ nhà phát triển** và bật công tắc. DevTools mặc định không được phép mở.
+- **Bật Chế độ nhà phát triển**: **Cài đặt → Cài đặt nâng cao → Chế độ nhà phát triển** → bật công tắc. DevTools mặc định bị khóa.
 - **Mở DevTools**: Nhấn `Ctrl` + `Shift` + `I` trong cửa sổ Zalo, hoặc nhấp chuột phải vào biểu tượng khay hệ thống và chọn **Bật/tắt DevTools**.
 - **Ghi đè bằng biến môi trường**: Đặt `ZALO_DEV_MODE=1` để bật cưỡng bức Chế độ nhà phát triển mà không thay đổi cấu hình đã lưu.
 - **Log terminal**: Khởi chạy với biến môi trường `ELECTRON_ENABLE_LOGGING=1`.

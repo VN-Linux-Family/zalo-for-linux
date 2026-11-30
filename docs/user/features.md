@@ -35,28 +35,41 @@ Launch Zalo hidden in the system tray on startup or from the command line.
 
 Customize call ringtones and audio playback without modifying application assets.
 
-- **How to access**: Open **Settings → Advanced Settings...**.
+- **How to access**: **Settings → Advanced Settings**.
 - **Configurable sounds**:
   - **Ringtone**: Custom audio file for incoming calls.
   - **Ringback**: Custom audio file played while waiting for outgoing calls to connect.
-- **Notes**: Supports browsing local audio files with built-in preview and reset-to-default buttons. Persists across restarts.
+- **How to use**: Enter a path or **Browse** → **Preview**. Changes save automatically; **Default** restores the original sound.
+- **Formats**: MP3, WAV, OGG, M4A, AAC, FLAC, OPUS, WEBM.
 
 ---
 
-### 🧩 4. Built-in Userscripts Manager
+### 📸 4. Screenshot Capture Delays
+
+Set a capture delay to avoid screenshots taken during Zalo window or desktop transitions.
+
+- **How to access**: Open **Settings → Advanced Settings → Screenshot**.
+- **Separate modes**: **Screenshot with Zalo window** (100 ms) and **Screenshot WITHOUT Zalo window** (500 ms).
+- **How to use**: Enter 0–10,000 ms → saved automatically. **Default** resets that row only.
+
+---
+
+### 🧩 5. Built-in Userscripts Manager
 
 Run custom Tampermonkey-compatible JavaScript extensions directly inside Zalo.
 
-- **How to access**: Open **Settings → Advanced Settings...**, then select **Open manager** in the Userscripts section.
+- **How to access**: **Settings → Advanced Settings → Userscripts manager**.
 - **Supported features**:
-  - Create, edit, paste, import (`.js`, `.user.js`), toggle, and delete scripts.
-  - Supports Tampermonkey metadata: `@name`, `@description`, `@version`, `@match`, `@include`, `@exclude`.
-  - Implemented GM APIs: `GM_info`, `GM_addStyle`, `GM_getValue`, `GM_setValue`, `GM_deleteValue`, `GM_listValues`, and `unsafeWindow`.
-- **Security warning**: Userscripts run with full DOM access to messages and chat views. Only install scripts from sources you trust.
+  - Search, **Create new**, or **Import file** (`.js`, `.user.js`).
+  - Edit a script's name, source, and **Enable** state. New scripts are enabled by default. Limits: 160-character names, 2 MB source.
+  - **Save** to apply edits; **Cancel** to discard unsaved content. **Delete** → confirm in Zalo's dialog to remove a script.
+  - Metadata: `@name`, `@description`, `@version`, `@match`, `@include`, `@exclude`, `@exclude-match`. GM APIs: `GM_info`, `GM_addStyle`, `GM_getValue`, `GM_setValue`, `GM_deleteValue`, `GM_listValues`, `unsafeWindow`.
+- **When changes apply**: Scripts use the new configuration on the next Zalo page load.
+- **Security**: Scripts can access the UI and messages. Only use trusted sources.
 
 ---
 
-### 🌙 5. Integrated ZaDark Theme
+### 🌙 6. Integrated ZaDark Theme
 
 Native dark mode, privacy enhancements, and custom UI personalization powered by [ZaDark](https://github.com/quaric/zadark).
 
@@ -67,11 +80,11 @@ Native dark mode, privacy enhancements, and custom UI personalization powered by
 
 ---
 
-### 🗂️ 6. Keep Recalled Messages
+### 🗂️ 7. Keep Recalled Messages
 
 Keeps the content of messages that others recall, so you can read them later. Off by default.
 
-- **How to enable**: Open **Settings → Advanced Settings...** and turn on **Keep recalled messages**. It applies immediately, without restarting Zalo.
+- **How to enable**: **Settings → Advanced Settings → Advanced features** → enable **Keep recalled messages**. Applies immediately; no restart needed.
 - **How to view**: When a message is recalled, a **Recalled** button appears above the message composer. The list has two tabs: **This conversation** and **All**. Photos and videos show as thumbnails; click one to view the photo full size or play the video. The delete action follows the tab: **Clear conversation** or **Clear all**.
 - **Limitations**:
   - Only messages recalled while Zalo is running on this computer are kept.
@@ -84,6 +97,6 @@ Keeps the content of messages that others recall, so you can read them later. Of
 
 Developer Mode controls whether Chrome DevTools can be opened for Zalo windows. It is disabled by default.
 
-- **How to enable**: Open **Settings → Advanced Settings... → Developer Mode** and turn on the switch.
+- **How to enable**: **Settings → Advanced Settings → Developer Mode** → enable the switch.
 - **Open DevTools**: Press `Ctrl+Shift+I` in a Zalo window, or right-click the system tray icon and select **Toggle DevTools**.
 - **Environment override**: Set `ZALO_DEV_MODE=1` to force Developer Mode on without changing the saved setting.

@@ -134,7 +134,7 @@ File AppImage hoàn chỉnh sẽ được lưu trong thư mục `dist/`. Chi ti�
 | Tài liệu                                                          | Mục đích                                                                    |
 | :---------------------------------------------------------------- | :-------------------------------------------------------------------------- |
 | [**Lỗi thường gặp & Cách xử lý**](./known-issues.vi.md)           | Bảng tra cứu lỗi nhanh, cờ sandbox Ubuntu, và khắc phục âm thanh cuộc gọi.  |
-| [**Danh sách tính năng**](./features.vi.md)                       | Chế độ offline, khởi động ẩn khay hệ thống, userscript và giao diện ZaDark. |
+| [**Danh sách tính năng**](./features.vi.md)                       | Offline, khởi động ẩn, âm thanh/chụp màn hình, Userscripts và ZaDark.        |
 | [**Kiến trúc hệ thống**](../dev/architecture.vi.md)               | Tổng quan kỹ thuật về Electron shell, patch pipeline và native addons.      |
 | [**Hướng dẫn phát triển**](../dev/development.vi.md)              | Cài đặt môi trường code, build local và debug ứng dụng.                     |
 | [**Hướng dẫn viết Patch**](../dev/patch-guide.vi.md)              | Quy chuẩn viết, kiểm thử và duy trì các bản vá JavaScript.                  |
@@ -161,7 +161,7 @@ Về engine gọi điện native, xem [`native/engines/zcall/README.md`](../../n
 
 ## 🐛 Xử lý sự cố và gỡ lỗi
 
-Để mở Chrome Developer Tools (DevTools), trước tiên hãy bật **Chế độ nhà phát triển** trong **Cài đặt → Nâng cao...**. Sau đó, dùng một trong hai cách:
+Bật **Cài đặt → Cài đặt nâng cao → Chế độ nhà phát triển**, sau đó mở DevTools bằng một trong hai cách:
 
 - **Phím tắt**: nhấn `Ctrl` + `Shift` + `I` trong cửa sổ Zalo.
 - **Menu khay hệ thống**: nhấp chuột phải vào biểu tượng Zalo và chọn **Bật/tắt DevTools**.
