@@ -139,6 +139,7 @@ struct GroupCall {
     max_users: u32,
     invited: Vec<String>,
     members: HashMap<String, GroupMember>,
+    invite_by_uid: HashMap<u32, GroupMember>,
     member_id_aliases: HashMap<String, String>,
     pending_member_ids: VecDeque<String>,
     pending_sfu_uids: VecDeque<u32>,
@@ -264,6 +265,7 @@ fn build_outgoing_group(data: &Value) -> (GroupCall, u32, String, String, u32, V
         max_users,
         invited: invited.clone(),
         members,
+        invite_by_uid: HashMap::new(),
         member_id_aliases: HashMap::new(),
         pending_member_ids: VecDeque::new(),
         pending_sfu_uids: VecDeque::new(),
@@ -292,6 +294,8 @@ struct GroupRequestAnswer {
     sess_id: String,
     servers: Vec<Value>,
     config: Value,
+    to_id: Value,
+    noise: Value,
 }
 
 struct AcceptedGroupAnswer {
@@ -386,6 +390,8 @@ fn parse_group_request_answer(data: &Value) -> Result<GroupRequestAnswer, String
         sess_id,
         servers,
         config,
+        to_id: parse_json_any_value(response.get("toId")),
+        noise: parse_json_any_value(response.get("noise")),
     })
 }
 
@@ -1280,6 +1286,82 @@ impl EngineCore {
         ));
     }
 
+    fn group_invitees(&mut self, data: &Value) {
+        let mut response = parse_json_value(data.get("data"));
+        merge_object(&mut response, &parse_json_value(data.get("params")));
+        let to_ids = parse_json_any_value(response.get("toId"));
+        let Some(to_ids) = to_ids.as_array() else {
+            return;
+        };
+        let mut changed = false;
+        if let Some(group) = self.group.as_mut() {
+            if group.role != GroupRole::Caller {
+                return;
+            }
+            let single_invitee =
+                (group.invited.len() == 1 && to_ids.len() == 1).then(|| group.invited[0].clone());
+            let single_metadata = single_invitee
+                .as_ref()
+                .and_then(|id| group.members.get(id).cloned());
+
+            for invited_id in &group.invited {
+                if group
+                    .members
+                    .get(invited_id)
+                    .is_some_and(|member| matches!(member.state.as_str(), "calling" | "ringing"))
+                {
+                    group.members.remove(invited_id);
+                }
+            }
+
+            for value in to_ids {
+                let Some(uid) = value_string(Some(value)).parse::<u32>().ok().filter(|uid| {
+                    *uid != 0
+                        && *uid != group.local_uid
+                        && *uid != group.host_call
+                        && *uid != group.share_screen_id
+                }) else {
+                    continue;
+                };
+                let key = uid.to_string();
+                let metadata = group
+                    .invite_by_uid
+                    .get(&uid)
+                    .cloned()
+                    .or_else(|| single_metadata.clone());
+                let mut member = group.members.remove(&key).unwrap_or_else(|| {
+                    metadata.clone().unwrap_or(GroupMember {
+                        name: String::new(),
+                        avatar: String::new(),
+                        state: "calling".into(),
+                        muted: false,
+                        cam_off: true,
+                    })
+                });
+                if let Some(metadata) = metadata {
+                    if member.name.is_empty() {
+                        member.name = metadata.name;
+                    }
+                    if member.avatar.is_empty() {
+                        member.avatar = metadata.avatar;
+                    }
+                }
+                group.members.insert(key.clone(), member);
+                if let Some(invited_id) = single_invitee.as_ref() {
+                    group.member_id_aliases.insert(invited_id.clone(), key);
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            self.group_update_status();
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Group answer parsing, identity mapping, and session setup form one transaction."
+    )]
     fn prepare_group_answer(&mut self, answer: GroupRequestAnswer) -> Option<AcceptedGroupAnswer> {
         let (call_id, call_type, title, avatar, max_users, invited) = {
             let group = self.group.as_mut()?;
@@ -1292,6 +1374,13 @@ impl EngineCore {
             group.sess_id.clone_from(&answer.sess_id);
             group.servers.clone_from(&answer.servers);
             group.config.clone_from(&answer.config);
+            for (uid, zalo_id) in group_invitee_pairs(&answer.to_id, &answer.noise, &group.invited)
+            {
+                if let Some(member) = group.members.get(&zalo_id).cloned() {
+                    group.invite_by_uid.insert(uid, member);
+                    group.member_id_aliases.insert(zalo_id, uid.to_string());
+                }
+            }
             group.ping_interval = answer.ping_interval;
             group.deadline = Some(Instant::now() + Duration::from_secs(60));
             (
@@ -1894,6 +1983,11 @@ impl EngineCore {
         let group = self.group.as_ref()?;
         if let Some(member) = group.members.get(uid) {
             return Some(member.clone());
+        }
+        if let Ok(uid) = uid.parse::<u32>() {
+            if let Some(member) = group.invite_by_uid.get(&uid) {
+                return Some(member.clone());
+            }
         }
         if group.role != GroupRole::Caller
             || group.invited.len() != 1
@@ -2652,6 +2746,7 @@ impl EngineCore {
             max_users: 8,
             invited: Vec::new(),
             members,
+            invite_by_uid: HashMap::new(),
             member_id_aliases: HashMap::new(),
             pending_member_ids: VecDeque::new(),
             pending_sfu_uids: VecDeque::new(),
@@ -2953,6 +3048,7 @@ impl EngineCore {
         match value_string(Some(command)).as_str() {
             "401" => self.caller_init_answer(data),
             "12433" => self.group_request_answered(data),
+            "12434" => self.group_invitees(data),
             "12044" => {
                 if self.group.as_ref().is_some_and(|group| {
                     number_at(data, "callId")
@@ -4439,6 +4535,50 @@ fn parse_json_value(value: Option<&Value>) -> Value {
         Some(Value::Object(_)) => value.cloned().unwrap_or_else(|| json!({})),
         _ => json!({}),
     }
+}
+
+fn parse_json_any_value(value: Option<&Value>) -> Value {
+    match value {
+        Some(Value::String(text)) => serde_json::from_str(text).unwrap_or(Value::Null),
+        Some(value) => value.clone(),
+        None => Value::Null,
+    }
+}
+
+fn group_invitee_pairs(to_id: &Value, noise: &Value, invited: &[String]) -> Vec<(u32, String)> {
+    let to_id = parse_json_any_value(Some(to_id));
+    let noise = parse_json_any_value(Some(noise));
+    let mut pairs = Vec::new();
+    let mut add_pair = |uid: Option<u32>, zalo_id: String| {
+        if let Some(uid) = uid.filter(|uid| *uid != 0) {
+            if invited.iter().any(|id| id == &zalo_id)
+                && !pairs.iter().any(|(existing, _)| *existing == uid)
+            {
+                pairs.push((uid, zalo_id));
+            }
+        }
+    };
+
+    if let (Some(uids), Some(ids)) = (to_id.as_array(), noise.as_array()) {
+        if uids.len() == ids.len() {
+            for (uid, id) in uids.iter().zip(ids) {
+                add_pair(
+                    value_string(Some(uid)).parse::<u32>().ok(),
+                    value_string(Some(id)),
+                );
+            }
+        }
+    } else if let Some(mapping) = noise.as_object() {
+        for (key, value) in mapping {
+            let value_id = value_string(Some(value));
+            if invited.iter().any(|id| id == &value_id) {
+                add_pair(key.parse::<u32>().ok(), value_id);
+            } else if invited.iter().any(|id| id == key) {
+                add_pair(value_string(Some(value)).parse::<u32>().ok(), key.clone());
+            }
+        }
+    }
+    pairs
 }
 
 fn merge_object(target: &mut Value, update: &Value) {

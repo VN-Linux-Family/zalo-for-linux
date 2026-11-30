@@ -24,8 +24,8 @@ use crate::audio::{
     SAMPLE_RATE,
 };
 use crate::crypto::srtp::{
-    hmac_sha1, master_from_sess_id, parse_rtp_header_len, protect_rtp, session_keys, sha1,
-    unprotect_rtp, unprotect_rtp_with_profile, SrtpKeys,
+    hmac_sha1, master_from_sess_id, parse_rtp_header_len, protect_rtp, protect_rtp_no_seq,
+    session_keys, sha1, unprotect_rtp, unprotect_rtp_no_seq, unprotect_rtp_with_profile, SrtpKeys,
 };
 use crate::media::rate::{RateTotals, SendRateController, VideoProfile};
 use crate::protocol::group::{
@@ -62,6 +62,12 @@ struct PlayoutWriteContext<'a> {
     write_count: &'a mut u32,
     max_write_ms: &'a mut u64,
     non_blocking_streak: &'a mut u32,
+}
+
+struct PlayoutAudioDiagnostics<'a> {
+    params: &'a Mutex<Option<MediaSessionParams>>,
+    jitter_buffer: Option<&'a Arc<Mutex<JitterBuffer>>>,
+    group_audio: &'a Arc<Mutex<GroupAudioMixer>>,
 }
 
 impl PlayoutWriteContext<'_> {
@@ -127,7 +133,7 @@ impl PlayoutWriteContext<'_> {
 
 fn log_playout_diagnostics(
     last_diag: &mut Instant,
-    jitter_buffer: Option<&Arc<Mutex<JitterBuffer>>>,
+    audio: &PlayoutAudioDiagnostics<'_>,
     player: Option<&AudioPlayer>,
     mic_volume: u8,
     write_block_ms: &mut u64,
@@ -137,23 +143,49 @@ fn log_playout_diagnostics(
     if last_diag.elapsed() < Duration::from_secs(5) {
         return;
     }
-    let jitter_diag = jitter_buffer
-        .and_then(|jitter| {
-            jitter.lock().ok().map(|jitter| {
-                let stats = jitter.stats();
-                format!(
-                    "rx={} play={} q={}/{} plc={} late_drop={} under={}",
-                    stats.rx_packets,
-                    stats.played_frames,
-                    jitter.queue_len(),
-                    jitter.min_target(),
-                    stats.plc_frames,
-                    stats.late_dropped,
-                    stats.underrun_count
-                )
-            })
+    let is_group = audio
+        .params
+        .lock()
+        .ok()
+        .and_then(|params| {
+            params
+                .as_ref()
+                .map(|params| params.kind == MediaKind::Group)
         })
-        .unwrap_or_else(|| "group mixer".into());
+        .unwrap_or(false);
+    let jitter_diag = if is_group {
+        audio.group_audio.lock().ok().map(|mixer| {
+            let stats = mixer.stats();
+            format!(
+                "group streams={} rx={} play={} q={}/{} plc={} late_drop={} under={}",
+                mixer.member_count(),
+                stats.rx_packets,
+                stats.played_frames,
+                mixer.queue_len(),
+                mixer.min_target(),
+                stats.plc_frames,
+                stats.late_dropped,
+                stats.underrun_count
+            )
+        })
+    } else if let Some(jitter) = audio.jitter_buffer {
+        jitter.lock().ok().map(|jitter| {
+            let stats = jitter.stats();
+            format!(
+                "rx={} play={} q={}/{} plc={} late_drop={} under={}",
+                stats.rx_packets,
+                stats.played_frames,
+                jitter.queue_len(),
+                jitter.min_target(),
+                stats.plc_frames,
+                stats.late_dropped,
+                stats.underrun_count
+            )
+        })
+    } else {
+        None
+    }
+    .unwrap_or_else(|| "audio stats unavailable".into());
     let average_write = if *write_count > 0 {
         *write_block_ms / u64::from(*write_count)
     } else {
@@ -330,7 +362,11 @@ fn spawn_playout_worker(
 
                 log_playout_diagnostics(
                     &mut last_diag,
-                    jitter_buffer.as_ref(),
+                    &PlayoutAudioDiagnostics {
+                        params: &params,
+                        jitter_buffer: jitter_buffer.as_ref(),
+                        group_audio: &group_audio,
+                    },
                     player.as_ref(),
                     mic_volume.load(Ordering::Relaxed).min(100),
                     &mut write_block_ms,
@@ -791,13 +827,23 @@ fn unprotect_group_with_candidates(
     fallback: Option<&SrtpKeys>,
     rocs: &[u32],
     profile: Option<(usize, usize)>,
+    no_seq: bool,
 ) -> Option<(crate::crypto::srtp::UnprotectedRtp, u32, bool, usize, usize)> {
+    const TAG_LENGTHS: [usize; 6] = [10, 8, 12, 4, 16, 20];
+    if no_seq {
+        let (candidate, is_fallback) = if let Some(primary) = primary {
+            (primary, false)
+        } else {
+            (fallback?, true)
+        };
+        let clear = unprotect_rtp_no_seq(rtp, candidate)?;
+        return Some((clear, 0, is_fallback, 0, 0));
+    }
     // Keep the standard HMAC-SHA1-80/no-MKI profile first. RFC 3711 makes
     // both MKI and authentication-tag lengths configurable, so discover the
     // negotiated profile on the first authenticated group packet rather
     // than assuming a short hard-coded list. The caller caches the returned
     // profile for all subsequent audio/video packets in this session.
-    const TAG_LENGTHS: [usize; 6] = [10, 8, 12, 4, 16, 20];
     for (candidate, is_fallback) in [(primary, false), (fallback, true)] {
         let Some(candidate) = candidate else {
             continue;
@@ -1780,6 +1826,7 @@ impl AudioTransmitWorker {
                         params.call_id,
                         params.role == MediaRole::Caller,
                         params.kind == MediaKind::Group,
+                        params.group_audio_no_seq(),
                     )
                 });
             let keys = self
@@ -1791,8 +1838,10 @@ impl AudioTransmitWorker {
                 .map(|keys| (keys.enc, keys.auth, keys.salt));
             (selected, params, keys)
         };
-        let (Some((server, token)), Some((uid, send_udp, call_id, is_caller, is_group))) =
-            (server_opt, p_opt)
+        let (
+            Some((server, token)),
+            Some((uid, send_udp, call_id, is_caller, is_group, audio_no_seq)),
+        ) = (server_opt, p_opt)
         else {
             return;
         };
@@ -1800,23 +1849,20 @@ impl AudioTransmitWorker {
             return;
         }
 
-        let tw_seq = self.resources.tx_twcc.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut controller) = self.resources.tx_rate.lock() {
-            if let Some(controller) = controller.as_mut() {
-                controller.on_sent(tw_seq, unix_now_ms());
+        let tw_seq = if is_group {
+            0
+        } else {
+            self.resources.tx_twcc.fetch_add(1, Ordering::Relaxed)
+        };
+        if !is_group {
+            if let Ok(mut controller) = self.resources.tx_rate.lock() {
+                if let Some(controller) = controller.as_mut() {
+                    controller.on_sent(tw_seq, unix_now_ms());
+                }
             }
         }
         let rtp_header = if is_group {
-            build_group_audio_rtp_header(
-                self.seq,
-                self.ts,
-                uid,
-                tw_seq,
-                false,
-                112,
-                unix_now_ms(),
-                level,
-            )
+            build_group_audio_rtp_header(self.seq, self.ts, uid, false, 112, unix_now_ms(), level)
         } else {
             build_audio_rtp_header(self.seq, self.ts, uid, tw_seq, false, 112).to_vec()
         };
@@ -1826,7 +1872,11 @@ impl AudioTransmitWorker {
                 auth: auth_k,
                 salt: salt_k,
             };
-            protect_rtp(&rtp_header, opus_data, &keys, self.seq, uid, self.audio_roc)
+            if is_group && audio_no_seq {
+                protect_rtp_no_seq(&rtp_header, opus_data, &keys, uid)
+            } else {
+                protect_rtp(&rtp_header, opus_data, &keys, self.seq, uid, self.audio_roc)
+            }
         } else {
             let mut plain = rtp_header;
             plain.extend_from_slice(opus_data);
@@ -2030,8 +2080,9 @@ impl ReceiveWorker {
         let marker = (rtp_body[1] & 0x80) != 0;
         let pt = rtp_body[1] & 0x7f;
         let is_group_video = params_snapshot.is_some_and(|params| params.kind == MediaKind::Group);
+        let no_seq = params_snapshot.is_some_and(MediaSessionParams::group_video_no_seq);
         if is_group_video || pt == VIDEO_PT_KEY || pt == VIDEO_PT_INTER {
-            let decoded = self.decode_video_rtp(rtp_body, ssrc, is_share, is_group_video);
+            let decoded = self.decode_video_rtp(rtp_body, ssrc, is_group_video, no_seq);
             self.record_video_auth_result(rtp_body, ssrc, pt, marker, is_group_video, &decoded);
             if let Some(packet) = decoded.packet {
                 self.deliver_video_rtp(
@@ -2615,7 +2666,8 @@ impl ReceiveWorker {
         if ssrc == local_uid {
             return false;
         }
-        let decoded = self.decode_group_audio_packet(rtp_body, ssrc, seq);
+        let no_seq = params_snapshot.is_some_and(MediaSessionParams::group_audio_no_seq);
+        let decoded = self.decode_group_audio_packet(rtp_body, ssrc, seq, no_seq);
         self.deliver_group_audio_packet(
             rtp_body,
             source.from,
@@ -2630,6 +2682,7 @@ impl ReceiveWorker {
         rtp_body: &[u8],
         ssrc: u32,
         seq: u16,
+        no_seq: bool,
     ) -> Option<(u16, u32, u32, Vec<u8>)> {
         let candidates = self
             .rx_group_audio
@@ -2657,12 +2710,15 @@ impl ReceiveWorker {
                     fallback,
                     &candidates,
                     profile_to_try,
+                    no_seq,
                 )
             {
                 decoded = Some((clear.seq, clear.ssrc, roc, clear.opus));
                 fallback_key_used = used_fallback;
                 auth_profile = (mki_len, tag_len);
-                self.group_audio_srtp_profile = Some(auth_profile);
+                if !no_seq {
+                    self.group_audio_srtp_profile = Some(auth_profile);
+                }
             }
             // Preserve legacy plain-RTP mode only when
             // zrtcConfig.srtpKey is absent. Try the
@@ -2883,7 +2939,7 @@ impl ReceiveWorker {
                 }
                 if let Some(jitter) = self.rx_jitter_buffer.as_ref() {
                     if let Ok(mut jitter) = jitter.lock() {
-                        jitter.push(ext_seq, opus);
+                        jitter.push_with_ssrc(ext_seq, clear_ssrc, opus);
                     }
                 }
             }
@@ -2895,8 +2951,8 @@ impl ReceiveWorker {
         &mut self,
         rtp_body: &[u8],
         ssrc: u32,
-        is_share: bool,
         is_group_video: bool,
+        no_seq: bool,
     ) -> VideoRtpDecode {
         let mut auth_profile = (0usize, 10usize);
         let profile_to_try = self.group_video_srtp_profile.or_else(|| {
@@ -2909,64 +2965,50 @@ impl ReceiveWorker {
         {
             self.group_video_srtp_profile_discovery_attempts += 1;
         }
-        let (decoded, fallback_key_used) = if is_share {
+        let mut fallback_key_used = false;
+        let mut decoded = None;
+        if let (Ok(keys), Ok(fallback)) = (self.rx_keys.lock(), self.rx_fallback_keys.lock()) {
             let tracker = self.video_rocs.entry(ssrc).or_default();
-            let decoded =
-                read_plain_rtp_payload(rtp_body).map(|(sequence, media_ssrc, payload)| {
-                    let roc = tracker.guess(sequence);
-                    tracker.update(sequence, roc);
-                    DecodedVideoRtp {
-                        sequence,
-                        ssrc: media_ssrc,
-                        roc,
-                        payload,
-                    }
+            let sequence = u16::from_be_bytes([rtp_body[2], rtp_body[3]]);
+            let rocs = tracker.candidates(sequence);
+            if let Some((clear, roc, used_fallback, mki_len, tag_len)) =
+                unprotect_group_with_candidates(
+                    rtp_body,
+                    keys.as_ref(),
+                    fallback.as_ref(),
+                    &rocs,
+                    profile_to_try,
+                    no_seq,
+                )
+            {
+                tracker.update(sequence, roc);
+                decoded = Some(DecodedVideoRtp {
+                    sequence: clear.seq,
+                    ssrc: clear.ssrc,
+                    roc,
+                    payload: clear.opus,
                 });
-            (decoded, false)
-        } else {
-            let mut fallback_key_used = false;
-            let mut decoded = None;
-            if let (Ok(keys), Ok(fallback)) = (self.rx_keys.lock(), self.rx_fallback_keys.lock()) {
-                let tracker = self.video_rocs.entry(ssrc).or_default();
-                let sequence = u16::from_be_bytes([rtp_body[2], rtp_body[3]]);
-                let rocs = tracker.candidates(sequence);
-                if let Some((clear, roc, used_fallback, mki_len, tag_len)) =
-                    unprotect_group_with_candidates(
-                        rtp_body,
-                        keys.as_ref(),
-                        fallback.as_ref(),
-                        &rocs,
-                        profile_to_try,
-                    )
-                {
-                    tracker.update(sequence, roc);
-                    decoded = Some(DecodedVideoRtp {
-                        sequence: clear.seq,
-                        ssrc: clear.ssrc,
-                        roc,
-                        payload: clear.opus,
-                    });
-                    fallback_key_used = used_fallback;
-                    auth_profile = (mki_len, tag_len);
+                fallback_key_used = used_fallback;
+                auth_profile = (mki_len, tag_len);
+                if !no_seq {
                     self.group_video_srtp_profile = Some(auth_profile);
                 }
-                // Legacy plain RTP is valid only if no primary SRTP key is configured.
-                if decoded.is_none() && keys.is_none() {
-                    decoded =
-                        read_plain_rtp_payload(rtp_body).map(|(sequence, media_ssrc, payload)| {
-                            let roc = tracker.guess(sequence);
-                            tracker.update(sequence, roc);
-                            DecodedVideoRtp {
-                                sequence,
-                                ssrc: media_ssrc,
-                                roc,
-                                payload,
-                            }
-                        });
-                }
             }
-            (decoded, fallback_key_used)
-        };
+            // Legacy plain RTP is valid only if no primary SRTP key is configured.
+            if decoded.is_none() && keys.is_none() {
+                decoded =
+                    read_plain_rtp_payload(rtp_body).map(|(sequence, media_ssrc, payload)| {
+                        let roc = tracker.guess(sequence);
+                        tracker.update(sequence, roc);
+                        DecodedVideoRtp {
+                            sequence,
+                            ssrc: media_ssrc,
+                            roc,
+                            payload,
+                        }
+                    });
+            }
+        }
         VideoRtpDecode {
             packet: decoded,
             fallback_key_used,
@@ -3244,6 +3286,35 @@ pub struct MediaSessionParams {
     pub p2p_candidates: Vec<SocketAddr>,
 }
 
+impl MediaSessionParams {
+    fn group_video_no_seq(&self) -> bool {
+        self.kind == MediaKind::Group && config_flag(&self.video_config, "srtpNoSeq")
+    }
+
+    fn group_audio_no_seq(&self) -> bool {
+        self.kind == MediaKind::Group
+            && self.video_config.get("audSrtpNoSeq").map_or_else(
+                || self.group_video_no_seq(),
+                |value| value_as_number(value) != 0.0,
+            )
+    }
+}
+
+fn value_as_number(value: &Value) -> f64 {
+    match value {
+        Value::Null | Value::Array(_) | Value::Object(_) => 0.0,
+        Value::Bool(value) => f64::from(u8::from(*value)),
+        Value::Number(value) => value.as_f64().unwrap_or(0.0),
+        Value::String(value) => value.trim().parse::<f64>().unwrap_or(0.0),
+    }
+}
+
+fn config_flag(config: &Value, name: &str) -> bool {
+    config
+        .get(name)
+        .is_some_and(|value| value_as_number(value) != 0.0)
+}
+
 type VideoHistory = Arc<Mutex<VecDeque<(u16, Vec<u8>)>>>;
 
 #[derive(Default)]
@@ -3261,6 +3332,7 @@ struct VideoTxContext<'a> {
     token: u32,
     keys: Option<&'a SrtpKeys>,
     group_plain: bool,
+    group_video_no_seq: bool,
     plan: Option<&'a GroupVideoPlan>,
     chunks: &'a [Vec<u8>],
     key: bool,
@@ -3270,18 +3342,23 @@ struct VideoTxContext<'a> {
 #[derive(Clone, Copy)]
 struct VideoHeaderContext<'a> {
     params: &'a MediaSessionParams,
-    group_plain: bool,
     plan: Option<&'a GroupVideoPlan>,
     payload_type: u8,
     capture_ms: u64,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "These flags describe independent RTP share transport states."
+)]
 struct GroupSharePeer {
     socket: Arc<UdpSocket>,
     server: SocketAddr,
     uid: u32,
     token: u32,
     sess_id: Vec<u8>,
+    keys: Option<SrtpKeys>,
+    no_seq: bool,
     call_id: u32,
     active: Arc<AtomicBool>,
     seq: u16,
@@ -3363,12 +3440,11 @@ fn build_video_rtp_header(
 ) -> Vec<u8> {
     let VideoHeaderContext {
         params,
-        group_plain,
         plan,
         payload_type,
         capture_ms,
     } = context;
-    if group_plain {
+    if params.kind == MediaKind::Group {
         if let Some(plan) = plan.filter(|plan| plan.sfu_id.is_some()) {
             *layer_sequence = layer_sequence.wrapping_add(1);
             build_group_video_rtp_header(
@@ -4309,6 +4385,10 @@ impl ZrtcMediaBackend {
     /// Send one encoded H.264 Annex-B frame through the active relay. Group
     /// calls use the SFU RTP extension and plain RTP when the negotiated group
     /// session has no SRTP key, matching the existing Zalo group transport.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Packetization, RTP protection, and pacing are one ordered send operation."
+    )]
     fn send_video_chunks(&self, context: VideoTxContext<'_>) -> Result<usize, String> {
         let VideoTxContext {
             params,
@@ -4316,6 +4396,7 @@ impl ZrtcMediaBackend {
             token,
             keys,
             group_plain,
+            group_video_no_seq,
             plan,
             chunks,
             key,
@@ -4342,7 +4423,6 @@ impl ZrtcMediaBackend {
             let header = build_video_rtp_header(
                 VideoHeaderContext {
                     params,
-                    group_plain,
                     plan,
                     payload_type,
                     capture_ms,
@@ -4357,6 +4437,13 @@ impl ZrtcMediaBackend {
                 let mut payload = header;
                 payload.extend_from_slice(chunk);
                 payload
+            } else if group_video_no_seq {
+                protect_rtp_no_seq(
+                    &header,
+                    chunk,
+                    keys.expect("SRTP keys required for encrypted group video"),
+                    params.uid,
+                )
             } else {
                 protect_rtp(
                     &header,
@@ -4470,6 +4557,7 @@ impl ZrtcMediaBackend {
             token,
             keys,
             group_plain,
+            group_video_no_seq: params.group_video_no_seq(),
             plan: plan.as_ref(),
             chunks: &chunks,
             key,
@@ -4612,6 +4700,10 @@ impl ZrtcMediaBackend {
     }
 
     /// Open the dedicated SFU peer used by group screen sharing.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Group share peer negotiation and worker initialization must stay coordinated."
+    )]
     pub fn start_group_share(&self, share_uid: u32) -> Result<(), String> {
         if share_uid == 0 {
             return Err("invalid group share UID".into());
@@ -4648,6 +4740,7 @@ impl ZrtcMediaBackend {
             .lock()
             .map_err(|e| e.to_string())?
             .clone();
+        let share_keys = self.keys.lock().map_err(|e| e.to_string())?.clone();
         let max_shr_screen_br = params
             .video_config
             .get("maxShrScreenBr")
@@ -4669,6 +4762,8 @@ impl ZrtcMediaBackend {
             uid: share_uid,
             token: 0,
             sess_id: params.sess_id.clone(),
+            keys: share_keys,
+            no_seq: params.group_video_no_seq(),
             call_id: params.call_id,
             active: active.clone(),
             seq: (unix_now_ms() as u16) & 0x7fff,
@@ -4805,8 +4900,17 @@ impl ZrtcMediaBackend {
                 capture_ms,
                 unix_now_ms(),
             );
-            let mut payload = header;
-            payload.extend_from_slice(chunk);
+            let payload = if let Some(keys) = peer.keys.as_ref() {
+                if peer.no_seq {
+                    protect_rtp_no_seq(&header, chunk, keys, peer.uid)
+                } else {
+                    protect_rtp(&header, chunk, keys, peer.seq, peer.uid, 0)
+                }
+            } else {
+                let mut payload = header;
+                payload.extend_from_slice(chunk);
+                payload
+            };
             peer.queue.push_back(wrap_media_packet(
                 msg_types::VIDEO_RTP,
                 peer.token,

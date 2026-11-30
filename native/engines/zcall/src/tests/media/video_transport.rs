@@ -1,5 +1,7 @@
 use super::*;
-use crate::crypto::srtp::{session_keys, unprotect_rtp};
+use crate::crypto::srtp::{
+    protect_rtp, protect_rtp_no_seq, session_keys, unprotect_rtp, unprotect_rtp_no_seq,
+};
 use crate::media::{MediaKind, MediaRole};
 use crate::protocol::rtp::build_group_audio_rtp_header;
 
@@ -240,6 +242,10 @@ fn assert_group_camera_uplink(relay: &UdpSocket, local_frame: &[u8]) -> SrtpKeys
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The loopback test exercises group camera negotiation, SRTP profiles, and bidirectional media."
+)]
 fn group_camera_media_is_bidirectional_and_reports_remote_ssrc() {
     let relay = UdpSocket::bind("127.0.0.1:0").expect("bind group relay");
     relay
@@ -348,6 +354,32 @@ fn group_camera_media_is_bidirectional_and_reports_remote_ssrc() {
         .any(|frame| frame.src == Some(223) && frame.data == fallback_frame));
     assert!(events.contains(&GroupMediaEvent::MemberVideo(222)));
     assert!(events.contains(&GroupMediaEvent::MemberVideo(223)));
+
+    backend
+        .params
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .video_config["srtpNoSeq"] = serde_json::json!(true);
+    assert_eq!(backend.send_video_frame(true, &local_frame).unwrap(), 1);
+    let mut camera_packet = None;
+    for _ in 0..16 {
+        let mut buffer = [0u8; 1500];
+        let (len, _) = relay.recv_from(&mut buffer).unwrap();
+        if buffer[0] == msg_types::VIDEO_RTP
+            && len > 17
+            && u32::from_be_bytes(buffer[13..17].try_into().unwrap()) == 111
+        {
+            camera_packet = Some(buffer[5..len].to_vec());
+            break;
+        }
+    }
+    let camera_packet = camera_packet.expect("encrypted group camera RTP reaches the SFU");
+    let clear = unprotect_rtp_no_seq(&camera_packet, &primary_keys)
+        .expect("group camera no-seq profile decrypts");
+    assert_eq!(clear.ssrc, 111);
+    assert_eq!(clear.opus, local_frame);
     backend.stop();
 }
 
@@ -806,6 +838,10 @@ fn establish_group_share_peer(relay: &UdpSocket, backend: &ZrtcMediaBackend, mai
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The loopback test verifies the complete share transport lifecycle and wire packet."
+)]
 fn group_screen_share_uses_a_second_socket_uid_token_and_rtp_stream() {
     use crate::protocol::zrtp::{
         build_control_header, commands, msg_types as zrtp_types, MAGIC_BYTE,
@@ -857,6 +893,8 @@ fn group_screen_share_uses_a_second_socket_uid_token_and_rtp_stream() {
                 video_enabled: false,
                 video_config: serde_json::json!({
                     "maxShrScreenBr":1400,
+                    "srtpKey":"012345678901234567890123456789",
+                    "srtpNoSeq":true,
                     "groupcall":{"codec":60,"temporalNum":1,"spatialLayers":[
                         {"factorNum":1,"factorDen":2,"bitrateKbps":700,"fps":24}
                     ]}
@@ -898,6 +936,10 @@ fn group_screen_share_uses_a_second_socket_uid_token_and_rtp_stream() {
     let rtp = &video[5..];
     assert_eq!(u32::from_be_bytes(rtp[8..12].try_into().unwrap()), 777);
     assert_eq!(rtp[23] >> 4, 12);
+    let share_keys = session_keys(b"012345678901234567890123456789").unwrap();
+    let clear = unprotect_rtp_no_seq(rtp, &share_keys).expect("screen-share SRTP no-seq decrypts");
+    assert_eq!(clear.ssrc, 777);
+    assert_eq!(clear.opus, [0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0xa0]);
 
     backend.stop_group_share();
     let mut end = [0u8; 1500];
@@ -974,8 +1016,7 @@ fn member_speaking_uses_four_of_ten_audio_levels_and_expires_after_silence() {
 
 #[test]
 fn plain_group_audio_parser_handles_header_extensions_and_padding() {
-    let header =
-        build_group_audio_rtp_header(42, 320, 0x1234, 7, false, 112, 1_700_000_000_000, 35);
+    let header = build_group_audio_rtp_header(42, 320, 0x1234, false, 112, 1_700_000_000_000, 35);
     let mut packet = header;
     packet.extend_from_slice(&[0xf8, 0xff, 0xfe, 0x01]);
     packet.extend_from_slice(&[0, 2]); // RTP padding count = 2
@@ -1264,7 +1305,7 @@ fn incoming_h264_frame_is_srtp_verified_and_foreign_sources_are_dropped() {
 }
 
 #[test]
-fn remote_group_share_is_plain_rtp_even_when_camera_peer_has_srtp_keys() {
+fn remote_group_share_no_seq_is_decrypted_with_camera_group_srtp_keys() {
     use std::thread;
 
     let relay = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -1280,18 +1321,19 @@ fn remote_group_share_is_plain_rtp_even_when_camera_peer_has_srtp_keys() {
         kind: MediaKind::Group,
         send_udp: true,
         video_enabled: false,
-        video_config: Value::Null,
+        video_config: serde_json::json!({"srtpNoSeq":true}),
         p2p_candidates: Vec::new(),
     });
     *backend.selected_server.lock().unwrap() = Some((relay_addr, 0xaabb_ccdd));
-    *backend.keys.lock().unwrap() = Some(session_keys(&[0x42; 30]).unwrap());
+    let keys = session_keys(&[0x42; 30]).unwrap();
+    *backend.keys.lock().unwrap() = Some(keys.clone());
     backend.set_group_share_remote_uid(777);
     let bound = backend.socket.local_addr().unwrap();
     let local = SocketAddr::from(([127, 0, 0, 1], bound.port()));
     backend.start_with_audio(false);
 
     let annex_b = [0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0x01];
-    let mut rtp = build_group_video_rtp_header(
+    let rtp = build_group_video_rtp_header(
         7,
         9000,
         777,
@@ -1304,9 +1346,9 @@ fn remote_group_share_is_plain_rtp_even_when_camera_peer_has_srtp_keys() {
         unix_now_ms(),
         unix_now_ms(),
     );
-    rtp.extend_from_slice(&annex_b);
+    let protected = protect_rtp_no_seq(&rtp, &annex_b, &keys, 777);
     let mut packet = vec![msg_types::VIDEO_DOWN];
-    packet.extend_from_slice(&rtp);
+    packet.extend_from_slice(&protected);
     relay.send_to(&packet, local).unwrap();
 
     let mut received = Vec::new();

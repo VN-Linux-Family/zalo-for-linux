@@ -1,18 +1,23 @@
 //! Per-member group audio jitter buffers and software mixer.
 
-use super::JitterBuffer;
-use super::FRAME_SAMPLES;
+use super::clip_guard::apply_soft_limiter;
+use super::jitter::JitterStats;
+use super::{JitterBuffer, FRAME_SAMPLES};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
 
-const MAX_GROUP_AUDIO_MEMBERS: usize = 64;
-const MEMBER_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Match the native zcall-audio playout cap; the SFU normally forwards fewer
+/// simultaneous speakers than this.
+const MAX_GROUP_AUDIO_MEMBERS: usize = 16;
+/// Retire a member after 3 seconds (150 × 20 ms) without a packet.
+const MEMBER_IDLE_TICKS: u32 = 150;
+const GROUP_JITTER_DEPTH: usize = 10;
+const GROUP_MIN_TARGET: usize = 3;
 
 struct MemberAudio {
     jitter: JitterBuffer,
     roc: u32,
     last_seq: Option<u16>,
-    last_rx: Instant,
+    idle_ticks: u32,
     primed: bool,
 }
 
@@ -20,6 +25,10 @@ struct MemberAudio {
 /// then mixes one decoded frame from each active member into a mono output.
 pub struct GroupAudioMixer {
     members: HashMap<u32, MemberAudio>,
+    acc: Vec<i32>,
+    scratch: Vec<i16>,
+    idle: Vec<u32>,
+    retired: JitterStats,
 }
 
 impl GroupAudioMixer {
@@ -27,6 +36,10 @@ impl GroupAudioMixer {
     pub fn new() -> Self {
         Self {
             members: HashMap::new(),
+            acc: vec![0; FRAME_SAMPLES],
+            scratch: vec![0; FRAME_SAMPLES],
+            idle: Vec::new(),
+            retired: JitterStats::default(),
         }
     }
 
@@ -63,29 +76,35 @@ impl GroupAudioMixer {
         values
     }
 
-    /// Queue one authenticated/decoded RTP payload. Returns false when the
-    /// member cap is reached and a new SSRC cannot be admitted.
+    /// Queue one authenticated/decoded RTP payload. Returns false for an
+    /// invalid payload or when a new member's decoder cannot be initialized.
     pub fn push_packet(&mut self, ssrc: u32, seq: u16, roc: u32, opus: Vec<u8>) -> bool {
         if ssrc == 0 || opus.is_empty() {
             return false;
         }
         if !self.members.contains_key(&ssrc) && self.members.len() >= MAX_GROUP_AUDIO_MEMBERS {
-            self.expire_idle();
-            if self.members.len() >= MAX_GROUP_AUDIO_MEMBERS {
-                return false;
+            // Make room by dropping the member that has been silent longest.
+            if let Some(oldest) = self
+                .members
+                .iter()
+                .max_by_key(|(_, member)| member.idle_ticks)
+                .map(|(&key, _)| key)
+            {
+                self.retire(oldest);
             }
         }
         let member = if let Some(member) = self.members.get_mut(&ssrc) {
             member
         } else {
-            let Ok(jitter) = JitterBuffer::new(16_000, 1, 10) else {
+            let Ok(mut jitter) = JitterBuffer::new(16_000, 1, GROUP_JITTER_DEPTH) else {
                 return false;
             };
+            jitter.set_min_target(GROUP_MIN_TARGET);
             self.members.entry(ssrc).or_insert(MemberAudio {
                 jitter,
                 roc: 0,
                 last_seq: None,
-                last_rx: Instant::now(),
+                idle_ticks: 0,
                 primed: false,
             })
         };
@@ -101,36 +120,52 @@ impl GroupAudioMixer {
             member.roc = roc;
             member.last_seq = Some(seq);
         }
-        member.last_rx = Instant::now();
+        member.idle_ticks = 0;
         member.primed |= member.jitter.is_ready();
         true
     }
 
-    /// Decode and sum one frame per primed member. Samples are clamped to the
-    /// i16 range to prevent integer wrap when several users speak at once.
+    /// Decode and sum one frame per primed member using a wide accumulator,
+    /// then apply the same soft limiter as the native zcall-audio mixer.
     /// Returns the number of member streams mixed into this frame.
     pub fn mix_frame(&mut self, output: &mut [i16]) -> usize {
         if output.len() < FRAME_SAMPLES {
             return 0;
         }
         output[..FRAME_SAMPLES].fill(0);
-        self.expire_idle();
+        self.acc.fill(0);
         let mut mixed = 0usize;
-        let mut frame = [0i16; FRAME_SAMPLES];
-        for member in self.members.values_mut() {
+        self.idle.clear();
+        for (&ssrc, member) in &mut self.members {
+            member.idle_ticks = member.idle_ticks.saturating_add(1);
             if !member.primed {
                 member.primed = member.jitter.is_ready();
                 if !member.primed {
+                    if member.idle_ticks > MEMBER_IDLE_TICKS {
+                        self.idle.push(ssrc);
+                    }
                     continue;
                 }
             }
-            if !member.jitter.pop_frame(&mut frame) {
+            if !member.jitter.pop_frame(&mut self.scratch) {
+                if member.idle_ticks > MEMBER_IDLE_TICKS {
+                    self.idle.push(ssrc);
+                }
                 continue;
             }
             mixed += 1;
-            for (out, sample) in output[..FRAME_SAMPLES].iter_mut().zip(frame.iter()) {
-                *out = out.saturating_add(*sample);
+            for (sum, sample) in self.acc.iter_mut().zip(self.scratch.iter()) {
+                *sum += i32::from(*sample);
             }
+        }
+        while let Some(ssrc) = self.idle.pop() {
+            self.retire(ssrc);
+        }
+        for (out, sum) in output[..FRAME_SAMPLES].iter_mut().zip(self.acc.iter()) {
+            *out = (*sum).clamp(-32767, 32767) as i16;
+        }
+        if mixed > 1 {
+            apply_soft_limiter(&mut output[..FRAME_SAMPLES]);
         }
         mixed
     }
@@ -140,10 +175,46 @@ impl GroupAudioMixer {
         self.members.len()
     }
 
-    fn expire_idle(&mut self) {
-        let now = Instant::now();
+    /// Configured prebuffer target shared by every member's jitter buffer.
+    #[must_use]
+    pub const fn min_target(&self) -> usize {
+        GROUP_MIN_TARGET
+    }
+
+    /// Deepest member queue, matching the native playout diagnostics.
+    #[must_use]
+    pub fn queue_len(&self) -> usize {
         self.members
-            .retain(|_, member| now.duration_since(member.last_rx) < MEMBER_IDLE_TIMEOUT);
+            .values()
+            .map(|member| member.jitter.queue_len())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Totals include members already retired from the active mixer.
+    #[must_use]
+    pub fn stats(&self) -> JitterStats {
+        let mut total = self.retired.clone();
+        for member in self.members.values() {
+            let stats = member.jitter.stats();
+            total.rx_packets += stats.rx_packets;
+            total.played_frames += stats.played_frames;
+            total.plc_frames += stats.plc_frames;
+            total.late_dropped += stats.late_dropped;
+            total.underrun_count += stats.underrun_count;
+        }
+        total
+    }
+
+    fn retire(&mut self, ssrc: u32) {
+        if let Some(member) = self.members.remove(&ssrc) {
+            let stats = member.jitter.stats();
+            self.retired.rx_packets += stats.rx_packets;
+            self.retired.played_frames += stats.played_frames;
+            self.retired.plc_frames += stats.plc_frames;
+            self.retired.late_dropped += stats.late_dropped;
+            self.retired.underrun_count += stats.underrun_count;
+        }
     }
 }
 

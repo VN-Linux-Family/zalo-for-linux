@@ -78,6 +78,47 @@ fn protects_and_unprotects_an_rtp_payload() {
 }
 
 #[test]
+fn group_no_seq_matches_upstream_node_wire_vector_without_authentication_tag() {
+    let keys = session_keys(&[0x42; 30]).unwrap();
+    let header = hex_bytes("8062000134567890deadbeef");
+    let payload = b"group-no-seq-interoperability-vector";
+    let expected = hex_bytes(
+        "8062000134567890deadbeefdfc2e969937e1634a7264f89050bec6101f381a280efeb39539859c85953a9fa41f49279",
+    );
+
+    let protected = protect_rtp_no_seq(&header, payload, &keys, 0xdead_beef);
+    assert_eq!(
+        protected, expected,
+        "must match upstream Node AES-CM/null-auth bytes"
+    );
+    assert_eq!(protected.len(), header.len() + payload.len());
+
+    let clear = unprotect_rtp_no_seq(&expected, &keys).expect("no-seq packet decrypts");
+    assert_eq!(clear.seq, 1);
+    assert_eq!(clear.ssrc, 0xdead_beef);
+    assert_eq!(clear.opus, payload);
+}
+
+#[test]
+fn group_no_seq_uses_ssrc_but_not_rtp_sequence_for_the_packet_iv() {
+    let keys = session_keys(&[0x43; 30]).unwrap();
+    let payload = b"same packet index";
+    let header = |seq: u16, ssrc: u32| {
+        let mut value = [0u8; 12];
+        value[0] = 0x80;
+        value[2..4].copy_from_slice(&seq.to_be_bytes());
+        value[8..12].copy_from_slice(&ssrc.to_be_bytes());
+        value
+    };
+    let first = protect_rtp_no_seq(&header(1, 77), payload, &keys, 77);
+    let next_seq = protect_rtp_no_seq(&header(2, 77), payload, &keys, 77);
+    let other_ssrc = protect_rtp_no_seq(&header(1, 78), payload, &keys, 78);
+
+    assert_eq!(&first[12..], &next_seq[12..]);
+    assert_ne!(&first[12..], &other_ssrc[12..]);
+}
+
+#[test]
 fn matches_legacy_node_srtp_wire_vector() {
     let keys = session_keys(&[0x42; 30]).unwrap();
     let header = hex_bytes("80620001000ea600deadbeef");

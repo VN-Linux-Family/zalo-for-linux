@@ -74,35 +74,28 @@ pub fn build_audio_rtp_header(
     h
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The RTP wire-header fields are intentionally passed explicitly to match the protocol layout."
-)]
 #[must_use]
 pub fn build_group_audio_rtp_header(
     seq: u16,
     ts: u32,
     ssrc: u32,
-    tw_seq: u16,
     marker: bool,
     pt: u8,
     capture_ms: u64,
     level: u8,
 ) -> Vec<u8> {
-    let mut h = vec![0u8; 12 + 4 + 16];
+    let mut h = vec![0u8; 12 + 4 + 12];
     h[0] = 0x90;
     h[1] = if marker { 0x80 } else { 0 } | (pt & 0x7f);
     h[2..4].copy_from_slice(&seq.to_be_bytes());
     h[4..8].copy_from_slice(&ts.to_be_bytes());
     h[8..12].copy_from_slice(&ssrc.to_be_bytes());
     h[12..14].copy_from_slice(&0xbedeu16.to_be_bytes());
-    h[14..16].copy_from_slice(&4u16.to_be_bytes()); // 4 words (16 bytes)
+    h[14..16].copy_from_slice(&3u16.to_be_bytes()); // 3 words (12 bytes)
 
     h[16] = AUDIO_LEVEL_EXT_ID << 4; // id=2, len=1
     h[17] = level.min(127);
-    h[18] = (TWCC_EXT_ID << 4) | 1; // id=5, len=2
-    h[19..21].copy_from_slice(&tw_seq.to_be_bytes());
-    write_capture_ntp(&mut h, 21, capture_ms);
+    write_capture_ntp(&mut h, 18, capture_ms);
     h
 }
 

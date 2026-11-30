@@ -633,7 +633,6 @@ fn incoming_one_to_one_call_does_not_replace_an_active_group_call() {
 #[test]
 fn group_single_invitee_is_rekeyed_to_sfu_uid_without_duplicate_tile() {
     let mut engine = group_engine();
-    engine.media = None;
     engine.on_zalo_frame(&json!({
         "type":"update","command":"init","data":{"local":{"id":111}}
     }));
@@ -677,6 +676,61 @@ fn group_single_invitee_is_rekeyed_to_sfu_uid_without_duplicate_tile() {
     assert_eq!(ui.len(), 1);
     assert_eq!(ui[0]["src"], "222");
     assert_eq!(ui[0]["name"], "Alice");
+}
+
+#[test]
+fn group_12433_pairs_each_invitee_name_and_avatar_with_its_sfu_uid() {
+    let mut engine = group_engine();
+    engine.on_zalo_frame(&json!({
+        "type":"update","command":"init","data":{"local":{"id":111}}
+    }));
+    let invited = [
+        ("zalo-a-long-id", "Alice", "alice.png"),
+        ("zalo-b-long-id", "Bob", "bob.png"),
+    ];
+    engine.group_outgoing(&json!({
+        "groupInfo":{"name":"12433 invite mapping"},
+        "partner":[
+            {"id":invited[0].0,"name":invited[0].1,"avatar":invited[0].2},
+            {"id":invited[1].0,"name":invited[1].1,"avatar":invited[1].2}
+        ]
+    }));
+
+    let answer = parse_group_request_answer(&json!({
+        "hostCall":111,
+        "data":{
+            "status":0,"callId":123_456,"groupId":789,"interval":10,
+            "toId":[333,222],
+            "noise":["zalo-b-long-id","zalo-a-long-id"],
+            "callSetting":{
+                "session":"012345678901234567890123456789",
+                "servers":[{"rtpaddr":"127.0.0.1:9100","rtcpaddr":"127.0.0.1:9101"}],
+                "zrtcConfig":{}
+            }
+        }
+    }))
+    .unwrap();
+    {
+        let group = engine.group.as_mut().unwrap();
+        for (uid, zalo_id) in group_invitee_pairs(&answer.to_id, &answer.noise, &group.invited) {
+            group
+                .invite_by_uid
+                .insert(uid, group.members[&zalo_id].clone());
+            group.member_id_aliases.insert(zalo_id, uid.to_string());
+        }
+    }
+    engine.group_invitees(&json!({"data":{"toId":[333,222]}}));
+
+    let group = engine.group.as_ref().unwrap();
+    assert_eq!(group.members.len(), 2);
+    assert!(!group.members.contains_key("zalo-a-long-id"));
+    assert!(!group.members.contains_key("zalo-b-long-id"));
+    assert_eq!(group.member_id_aliases["zalo-a-long-id"], "222");
+    assert_eq!(group.member_id_aliases["zalo-b-long-id"], "333");
+    assert_eq!(group.members["222"].name, "Alice");
+    assert_eq!(group.members["222"].avatar, "alice.png");
+    assert_eq!(group.members["333"].name, "Bob");
+    assert_eq!(group.members["333"].avatar, "bob.png");
 }
 
 #[test]

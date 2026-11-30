@@ -48,30 +48,34 @@ function getSteps(content) {
     ['engine path on Linux (close)',
       /([$\w]+=[$\w]+\.join\([$\w]+,"Contents","MacOS","ZaloCall"\)\)),([$\w]+)\}\(\);/,
       '$1),$2}();'],
-    // A failed or ended engine must not leave "started" set, or no call
-    // would start it again until Zalo restarts.
-    ['restart after the engine ends',
-      /([$\w]+)\.on\("error",\((\w+)=>\{([$\w.]+)\((\d+),"([^"]+)",\["client error","([^"]+)"\],\2\)\}\)\)/,
-      '$1.on("error",($2=>{L=!1,$3($4,"$5",["client error","$6"],$2)})),$1.on("exit",(()=>{L=!1}))'],
-    // The helper rejects makeCall (-11 "init_error") before it has seen init:
-    // send init first (same stream, order kept). $1 is the send function,
-    // $2 is the cached init payload (they swap names between Zalo versions).
-    ['init before makeCall',
-      /\.on\("call-send-to-native",\(\(e,t\)=>\{t\._optional\?delete t\._optional:([$\w]+)\(\),([$\w]+)\(t\)\}\)\)\.on\("call-init",\(\(e,t\)=>\{t&&t\._optional&&delete t\._optional,([$\w]+)=t\}\)\)/,
-      '.on("call-send-to-native",((e,t)=>{t._optional?delete t._optional:$1(),t&&"makeCall"===t.command&&$3&&$2($3),$2(t)})).on("call-init",((e,t)=>{t&&t._optional&&delete t._optional,$3=t}))'],
-    // Off Windows the "sending" flag is only cleared when the helper writes on
-    // the send channel, which it hardly ever does: every message after the
-    // first stalled. Clear it shortly after each write.
-    ['send queue stall',
-      /,([$\w]+)=e=>\{if\(([$\w]+)\)if\(([$\w]+)\)[\s\S]{0,1000}?\3=!0,([$\w]+)\.write\(([$\w]+)\)/,
-      '$&,setTimeout((()=>{$3=!1,$1($4)}),100)'],
-    // An engine that ended leaves a destroyed socket: queue instead of writing.
-    ['no write to a closed socket',
-      /([$\w]+)=([$\w]+)=>\{([$\w]+)\?([$\w]+)\(([$\w]+),\2\):([$\w]+)\(\5,\2\)/,
-      `$1=$2=>{$3?$4($5,$2):$5&&!$5.destroyed?$6($5,$2):${queueVar}.push($2)`],
-    ['no write to a closed socket (queue)',
-      /else if\(([$\w]+)\)\{if\(([$\w]+)\.length\)\{const ([$\w]+)=\2\.shift\(\);([$\w]+)\(\1,\3\)/,
-      'else if($1&&!$1.destroyed){if($2.length){const $3=$2.shift();$4($1,$3)'],
+  // A failed or ended engine must not leave "started" set, or no call
+  // would start it again until Zalo restarts.
+  ['restart after the engine ends',
+   /([$\w]+)\.on\("error",(\(?)(\w+)(\)?=>\{)(?:([$\w]+)=!1,)?([$\w.]+)\((\d+),"([^"]+)",\["client error","([^"]+)"\],\3\)\}\)/,
+   (m, proc, openParen, errVar, arrow, startedVar, logFn, lvl, id, msg) => {
+    const flag = startedVar || 'L';
+    const closeParen = openParen ? ')' : '';
+    return `${proc}.on("error",${openParen}${errVar}${arrow}${flag}=!1,${logFn}(${lvl},"${id}",["client error","${msg}"],${errVar})}${closeParen}),${proc}.on("exit",(()=>{${flag}=!1}))`;
+   }],
+  // The helper rejects makeCall (-11 "init_error") before it has seen init:
+  // send init first (same stream, order kept). $1 is the send function,
+  // $2 is the cached init payload (they swap names between Zalo versions).
+  ['init before makeCall',
+   /\.on\("call-send-to-native",\(?\(e,t\)=>\{t\._optional\?delete t\._optional:([$\w]+)\(\),([$\w]+)\(t\)\}\)?\)\.on\("call-init",\(?\(e,t\)=>\{t&&t\._optional&&delete t\._optional,([$\w]+)=t\}\)?\)/,
+   '.on("call-send-to-native",((e,t)=>{t._optional?delete t._optional:$1(),t&&"makeCall"===t.command&&$3&&$2($3),$2(t)})).on("call-init",((e,t)=>{t&&t._optional&&delete t._optional,$3=t}))'],
+  // Off Windows the "sending" flag is only cleared when the helper writes on
+  // the send channel, which it hardly ever does: every message after the
+  // first stalled. Clear it shortly after each write.
+  ['send queue stall',
+   /,([$\w]+)=e=>\{if\(([$\w]+)\)if\(([$\w]+)\)[\s\S]{0,1000}?\3=!0,([$\w]+)\.write\(([$\w]+)\)/,
+   '$&,setTimeout((()=>{$3=!1,$1($4)}),100)'],
+  // An engine that ended leaves a destroyed socket: queue instead of writing.
+  ['no write to a closed socket',
+   /([$\w]+)=([$\w]+)=>\{([$\w]+)\?([$\w]+)\(([$\w]+),\2\):([$\w]+)\(\5,\2\)/,
+   `$1=$2=>{$3?$4($5,$2):$5&&!$5.destroyed?$6($5,$2):${queueVar}.push($2)`],
+  ['no write to a closed socket (queue)',
+   /else if\(([$\w]+)\)\{if\(([$\w]+)\.length\)\{const ([$\w]+)=\2\.shift\(\);([$\w]+)\(\1,\3\)/,
+   'else if($1&&!$1.destroyed){if($2.length){const $3=$2.shift();$4($1,$3)'],
   ];
 }
 
@@ -131,6 +135,8 @@ async function main(mainJs = MAIN_JS) {
   // A partial patch would leave calls half wired: keep main.js as it was.
   throw new Error('native call patch not applied, Zalo changed: ' + missing.join('; '));
  }
+ const vm = require('vm');
+ new vm.Script(content, { filename: mainJs });
  fs.writeFileSync(mainJs, content, 'utf8');
  logger.success('native Rust call patch applied');
  return deployedBinary;

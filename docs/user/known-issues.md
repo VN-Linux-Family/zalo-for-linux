@@ -7,8 +7,7 @@ Quick diagnostic lookup table for common runtime and configuration issues on Lin
 | Symptom / Error | Root Cause | Quick Fix |
 | :--- | :--- | :--- |
 | **Crash on launch (Ubuntu 23.10+)** | Unprivileged user namespaces restricted by AppArmor | Add `--no-sandbox` to Zalo launcher command or `.desktop` entry, or follow [AM Ubuntu Troubleshooting](https://github.com/ivan-hc/AM/blob/main/docs/troubleshooting.md#ubuntu-mess) to disable the restriction completely. |
-| **Calls fail (Audio / Mic / Video)** | PulseAudio-compatible server unavailable or inaccessible | **With the default native Rust engine**: A running PulseAudio or PipeWire-Pulse server is required for audio streaming, volume/mute controls, and device discovery:<br>• **Debian / Ubuntu**: use the system PulseAudio or PipeWire-Pulse server<br>• **Arch Linux**: `sudo pacman -S pulseaudio` or `pipewire-pulse`<br>• **Fedora / RHEL**: `sudo dnf install pulseaudio` or `pipewire-pulseaudio` |
-| **Cannot paste images (`Ctrl+V`)** | Missing clipboard tool for Wayland/X11 | Install `wl-clipboard` (Wayland) or `xclip` (X11). |
+| **Calls fail (Audio / Mic / Video)** | PulseAudio-compatible server unavailable or inaccessible | **With the default native Rust engine**: a running PulseAudio or PipeWire-Pulse server is required for audio streaming, volume/mute controls, and device discovery. Install the runtime libraries if missing:<br>• **Debian / Ubuntu**: `sudo apt install libopus0 libpulse0`<br>• **Arch Linux**: `sudo pacman -S opus libpulse` and use PulseAudio or PipeWire-Pulse<br>• **Fedora / RHEL**: `sudo dnf install opus pulseaudio-libs` and use PulseAudio or PipeWire-Pulse |
 | **Dark mode does not follow system** | Application defaults to static theme | Built-in real-time detection via GNOME D-Bus and XDG Desktop Portal is enabled in current builds. |
 | **Missing desktop shortcut** | Manual AppImage execution without integration | If installed via AM, run `am reinstall zalo`. Otherwise, use [Gear Lever](https://flathub.org/en/apps/it.mijorus.gearlever) to integrate into desktop menu, or create `~/.local/share/applications/zalo.desktop`. |
 
@@ -42,8 +41,8 @@ Quick diagnostic lookup table for common runtime and configuration issues on Lin
   - **Credits:** [@realdtn2](https://github.com/realdtn2), [@DMKha241](https://github.com/DMKha241). See [PR #24](https://github.com/VN-Linux-Family/zalo-for-linux/pull/24), [Issue #15](https://github.com/VN-Linux-Family/zalo-for-linux/issues/15).
 
 - **Pasting & Sending Images:**
-  - **Issue:** Pressing `Ctrl+V` failed to paste copied images, and sending images defaulted to raw file attachments instead of inline photos.
-  - **Solution:** Clipboard image files are pasted via `wl-clipboard` (Wayland) and `xclip` (X11).
+  - **Issue:** Pressing `Ctrl+V` failed to paste copied images on Linux because Zalo's paste handler waited on the Windows/macOS `ZaloCap` helper (`get-clipboard` IPC), and file manager copies (`text/uri-list`) were not exposed as `File` items.
+  - **Solution:** Implemented `get-clipboard` / `rewrite-clipboard` and renderer clipboard handling directly via Electron's native `clipboard` API (`readBuffer`, `readImage`, `availableFormats`) and `ClipboardEvent('paste')`.
   - **Credits:** [@realdtn2](https://github.com/realdtn2), [@DMKha241](https://github.com/DMKha241) ([PR #25](https://github.com/VN-Linux-Family/zalo-for-linux/pull/25)), [@brucenguyen1102](https://github.com/brucenguyen1102) ([PR #34](https://github.com/VN-Linux-Family/zalo-for-linux/pull/34)).
 
 - **Linux Auto-Launch on Startup:**

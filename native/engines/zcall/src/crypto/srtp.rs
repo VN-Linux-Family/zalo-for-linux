@@ -3,6 +3,7 @@
 use aes::cipher::{BlockEncrypt, KeyInit};
 use aes::Aes128;
 
+#[derive(Clone)]
 pub struct SrtpKeys {
     pub enc: [u8; 16],
     pub auth: [u8; 20],
@@ -116,6 +117,28 @@ pub fn unprotect_rtp(rtp_buf: &[u8], keys: &SrtpKeys, roc: u32) -> Option<Unprot
     unprotect_rtp_with_profile(rtp_buf, keys, roc, 0, 10)
 }
 
+/// Decrypt the group-call profile used when `srtpNoSeq` is enabled.
+/// The RTP sequence remains visible in the header, but the SRTP packet index
+/// is always zero and the profile carries no authentication tag.
+#[must_use]
+pub fn unprotect_rtp_no_seq(rtp_buf: &[u8], keys: &SrtpKeys) -> Option<UnprotectedRtp> {
+    let header_len = parse_rtp_header_len(rtp_buf)?;
+    if header_len >= rtp_buf.len() {
+        return None;
+    }
+    let seq = u16::from_be_bytes([rtp_buf[2], rtp_buf[3]]);
+    let ssrc = u32::from_be_bytes([rtp_buf[8], rtp_buf[9], rtp_buf[10], rtp_buf[11]]);
+    let body = &rtp_buf[header_len..];
+    let iv = packet_iv(&keys.salt, ssrc, 0, 0);
+    let stream = aes_cm_expand(&keys.enc, &iv, body.len());
+    let opus = body
+        .iter()
+        .zip(stream)
+        .map(|(byte, key)| byte ^ key)
+        .collect();
+    Some(UnprotectedRtp { seq, ssrc, opus })
+}
+
 /// Authenticate and decrypt SRTP with an optional RFC 3711 MKI field.
 ///
 /// Wire order is RTP header | encrypted payload | MKI | authentication tag.
@@ -190,6 +213,23 @@ pub fn protect_rtp(
     out.extend_from_slice(rtp_header_and_ext);
     out.extend_from_slice(&body);
     out.extend_from_slice(&tag);
+    out
+}
+
+/// Protect RTP with the group-call `srtpNoSeq` profile: AES-CM packet index
+/// zero, no authentication tag, and the original RTP header left intact.
+#[must_use]
+pub fn protect_rtp_no_seq(
+    rtp_header_and_ext: &[u8],
+    payload: &[u8],
+    keys: &SrtpKeys,
+    ssrc: u32,
+) -> Vec<u8> {
+    let iv = packet_iv(&keys.salt, ssrc, 0, 0);
+    let stream = aes_cm_expand(&keys.enc, &iv, payload.len());
+    let mut out = Vec::with_capacity(rtp_header_and_ext.len() + payload.len());
+    out.extend_from_slice(rtp_header_and_ext);
+    out.extend(payload.iter().zip(stream).map(|(byte, key)| byte ^ key));
     out
 }
 

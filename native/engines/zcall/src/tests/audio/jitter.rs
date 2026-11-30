@@ -177,11 +177,16 @@ fn test_jitter_buffer_backward_sequence_reset_and_ssrc_change() {
 
     // Simulate network handover where sequence resets backward to 10
     jb.push_with_ssrc(10, 111, pkt.clone());
-    jb.push_with_ssrc(11, 111, pkt);
+    jb.push_with_ssrc(11, 111, pkt.clone());
     assert_eq!(jb.state(), JitterState::Playing);
     assert!(jb.pop_frame(&mut out));
     assert!(jb.pop_frame(&mut out));
     assert_eq!(jb.stats().late_dropped, 0);
+
+    jb.push_with_ssrc(12, 111, pkt.clone());
+    jb.push_with_ssrc(1, 222, pkt);
+    assert_eq!(jb.queue_len(), 1);
+    assert_eq!(jb.state(), JitterState::Buffering);
 }
 
 #[test]

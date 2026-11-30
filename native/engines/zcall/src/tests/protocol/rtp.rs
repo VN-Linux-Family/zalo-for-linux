@@ -16,7 +16,7 @@ fn builds_and_parses_audio_rtp_header_with_twcc() {
 #[test]
 fn parses_rfc6464_audio_level_extension_and_rejects_malformed_headers() {
     let mut packet =
-        build_group_audio_rtp_header(1, 320, 42, 7, false, AUDIO_PT, 1_700_000_000_000, 43);
+        build_group_audio_rtp_header(1, 320, 42, false, AUDIO_PT, 1_700_000_000_000, 43);
     packet.extend_from_slice(&[0xf8, 0xf9]);
     assert_eq!(parse_rfc6464_audio_level(&packet), Some(43));
     assert_eq!(parse_rfc6464_audio_level(&packet[..15]), None);
@@ -25,6 +25,26 @@ fn parses_rfc6464_audio_level_extension_and_rejects_malformed_headers() {
     assert_eq!(parse_rfc6464_audio_level(&no_level), None);
     no_level[0] = 0x10;
     assert_eq!(parse_rfc6464_audio_level(&no_level), None);
+}
+
+#[test]
+fn group_audio_header_matches_phone_layout_without_transport_cc() {
+    let header = build_group_audio_rtp_header(
+        0x3bcd,
+        320,
+        0x0764_2455,
+        false,
+        AUDIO_PT,
+        1_700_000_000_000,
+        80,
+    );
+    assert_eq!(header.len(), 28);
+    assert_eq!(u16::from_be_bytes([header[12], header[13]]), 0xbede);
+    assert_eq!(u16::from_be_bytes([header[14], header[15]]), 3);
+    assert_eq!(header[16], AUDIO_LEVEL_EXT_ID << 4);
+    assert_eq!(header[17], 80);
+    assert_eq!(header[18] >> 4, CAPTURE_NTP_EXT_ID);
+    assert_ne!(header[18] >> 4, TWCC_EXT_ID);
 }
 
 #[test]

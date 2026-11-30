@@ -9,6 +9,7 @@ pub mod jitter;
 pub mod level;
 pub mod leveler;
 pub mod meter;
+pub mod mixer;
 mod pipewire;
 mod pulse;
 
