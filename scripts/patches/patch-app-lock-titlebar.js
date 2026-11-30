@@ -6,14 +6,14 @@ const logger = require('../utils/logger');
 const { parseAst, applyEdits, extractEnclosingBlock } = require('../utils/ast-transform');
 const { APP_PC_DIST } = require('../utils/paths');
 
-const MARKER = 'fa-Lock_24_Line';
+const MARKER = '/*zalo-app-lock-titlebar*/';
 const HOVER_MARKER = '/* app-lock-titlebar-hover */';
 const LOCK_TITLE_MARKER = '/* app-lock-title-left */';
 const HOVER_RULE = `${HOVER_MARKER}.btn.titlebar__menu__btn.fa-Lock_24_Line:hover{background:var(--button-secondary-neutral-hover)}.btn.titlebar__menu__btn.fa-Lock_24_Line:active{background:var(--button-secondary-neutral-hover);transition:none}`;
-const LOCK_TITLE_RULE = `${LOCK_TITLE_MARKER}#titleBar.locked .title-name{padding-left:0!important}`;
+const LOCK_TITLE_RULE = `${LOCK_TITLE_MARKER}:root.wco-enabled #titleBar.locked:not(.image-show__title){left:0!important;right:var(--zalo-wco-right-width)!important;width:auto!important}:root.wco-enabled #titleBar.locked:not(.image-show__title) .title-name{padding-left:var(--zalo-wco-left-width)!important;padding-right:var(--zalo-wco-right-width)!important;box-sizing:border-box}`;
 const INSERTION = ',null,this.state.pendingUpdate?';
 function buildLockButton(react) {
-  return `this.props.isPopupWindow||!this.props.status||this.props.status.isAppLock?null:${react}.createElement("i",{className:"btn titlebar__menu__btn fa fa-Lock_24_Line",style:{position:"fixed",left:"calc(env(titlebar-area-width) - 46px)",top:"0",width:"46px",minWidth:"46px",flex:"0 0 46px",height:"32px",maxHeight:"32px",display:"flex",alignItems:"center",justifyContent:"center",zIndex:3},onClick:this._showAppLock.bind(this)})`;
+  return `this.props.isPopupWindow||!this.props.status||this.props.status.isAppLock?null:${MARKER}${react}.createElement("i",{className:"btn titlebar__menu__btn fa fa-Lock_24_Line",style:{position:"fixed",left:"calc(100vw - var(--zalo-wco-right-width,0px) - 46px)",top:"0",width:"46px",minWidth:"46px",flex:"0 0 46px",height:"32px",maxHeight:"32px",display:"flex",alignItems:"center",justifyContent:"center",zIndex:3},onClick:this._showAppLock.bind(this)})`;
 }
 
 function enclosingClass(node) {
@@ -34,20 +34,11 @@ function findRenders(root) {
 
 function patchContent(content) {
   if (content.includes(MARKER)) {
-    if (!content.includes('_showAppLock')) throw new Error('patch-app-lock-titlebar: lock marker exists without app-lock handler');
-    if (content.includes('className:"btn titlebar__menu__btn fa fa-Lock_24_Line"') && content.includes('left:"calc(env(titlebar-area-width) - 46px)"') && content.includes('maxHeight:"32px"')) {
+    if (content.includes('className:"btn titlebar__menu__btn fa fa-Lock_24_Line"') && content.includes('--zalo-wco-right-width,0px') && content.includes('maxHeight:"32px"') && content.includes('_showAppLock.bind(this)')) {
       return { content, status: 'already' };
     }
-    const button = /([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.createElement\("i",\{className:"btn titlebar__menu__btn (?:fa )?fa-Lock_24_Line"(?:,style:\{[^}]*\})?,onClick:this\._showAppLock\.bind\(this\)\}\)/;
-    if (button.test(content)) {
-      const upgraded = content.replace(button, (_, react) => `${react}.createElement("i",{className:"btn titlebar__menu__btn fa fa-Lock_24_Line",style:{position:"fixed",left:"calc(env(titlebar-area-width) - 46px)",top:"0",width:"46px",minWidth:"46px",flex:"0 0 46px",height:"32px",maxHeight:"32px",display:"flex",alignItems:"center",justifyContent:"center",zIndex:3},onClick:this._showAppLock.bind(this)})`);
-      parseAst(upgraded);
-      return { content: upgraded, status: 'upgraded' };
-    }
-    parseAst(content);
-    return { content, status: 'already' };
+    throw new Error('patch-app-lock-titlebar: existing App Lock marker does not match the expected patch');
   }
-
   const lockMethod = content.indexOf('_showAppLock(');
   const block = lockMethod < 0 ? null : extractEnclosingBlock(content, lockMethod, { levels: 1 });
   let root = null;
@@ -89,8 +80,8 @@ function patchContent(content) {
 
 function patchStylesheet(content) {
   const missing = [!content.includes(HOVER_MARKER) && HOVER_RULE, !content.includes(LOCK_TITLE_MARKER) && LOCK_TITLE_RULE].filter(Boolean);
-  if (!missing.length) return { content, status: 'already' };
-  return { content: `${content}\n${missing.join('\n')}\n`, status: 'patched' };
+  const updated = missing.length ? `${content}\n${missing.join('\n')}\n` : content;
+  return { content: updated, status: updated === content ? 'already' : 'patched' };
 }
 
 function resolvePrimaryLoginSharedWorkerTarget(directory, entries) {
@@ -146,4 +137,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });
-module.exports = { main, patchContent, patchStylesheet, findTargets, resolvePrimaryLoginSharedWorkerTarget, MARKER, HOVER_MARKER, LOCK_TITLE_MARKER, buildLockButton };
+module.exports = { main, patchContent, patchStylesheet, findTargets, resolvePrimaryLoginSharedWorkerTarget, MARKER, HOVER_MARKER, LOCK_TITLE_MARKER, LOCK_TITLE_RULE, buildLockButton };

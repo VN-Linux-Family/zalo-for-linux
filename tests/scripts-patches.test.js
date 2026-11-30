@@ -106,6 +106,19 @@ describe('Scripts & Patches Integration', () => {
     assert.throws(() => patch.patchContent(result.content.replace('applyModule(a,t,i)', 'applyModule(__zaloPluginModule,t,i)')), /intermediate patch/);
   });
 
+  it('patches large PC bundles through compact runtime and Settings AST scopes', () => {
+    const patch = require(path.join(__dirname, '..', 'scripts', 'patches', 'patch-plugin-component-registry'));
+    const padding = `/*${'x'.repeat(1024 * 1024)}*/`;
+    const runtime = '(function(){var cache={},factories={};function requireModule(id){if(cache[id])return cache[id].exports;var module=cache[id]={exports:{}};factories[id].call(module.exports,module,module.exports,requireModule);return module.exports;}requireModule.e=()=>Promise.resolve([]),requireModule.m=factories,requireModule.c=cache,requireModule.d=()=>{};})();';
+    const settings = '(function(){function SettingsPanel(){const menuItems=[];const prefix="";Object(hooks.useState)(0);Object(hooks.useEffect)(()=>{},[]);const active=menuItems.find(({id:entryId})=>prefix.startsWith(entryId));return menuItems;}})();';
+    const source = padding + runtime + settings;
+    const result = patch.patchContent(source);
+    assert.equal(result.status, 'patched');
+    assert.match(result.content, /window\.ZaloPluginRegistry&&window\.ZaloPluginRegistry\.attach\(requireModule\)/);
+    assert.match(result.content, /__pluginSettingsRevision/);
+    assert.equal(patch.patchContent(result.content).status, 'already');
+  });
+
   it('retains a webpack runtime attached before its module cache is initialized', () => {
     const patch = require(path.join(__dirname, '..', 'scripts', 'patches', 'patch-plugin-component-registry'));
     const window = {};

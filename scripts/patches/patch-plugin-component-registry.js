@@ -5,7 +5,7 @@ const path = require('path');
 const vm = require('vm');
 const logger = require('../utils/logger');
 const { APP_PC_DIST } = require('../utils/paths');
-const { parseAst, applyEdits } = require('../utils/ast-transform');
+const { parseAst, applyEdits, extractEnclosingBlock } = require('../utils/ast-transform');
 
 const MARKER = '/* plugin-component-registry */';
 const SETTINGS_INJECT = 'const [__pluginSettingsRevision,__setPluginSettingsRevision]=s.a.useState(0);s.a.useEffect(()=>{const __registry=window.ZaloPluginRegistry;if(!__registry||typeof __registry.subscribeSlot!=="function")return;const __unsubscribe=__registry.subscribeSlot("settings-menu",()=>__setPluginSettingsRevision(value=>value+1));if(__registry.getSlot("settings-menu").length)__setPluginSettingsRevision(value=>value+1);return __unsubscribe},[]);if(window.ZaloPluginRegistry){const __pluginSettingsItems=window.ZaloPluginRegistry.getSlot("settings-menu");for(const __pluginSettingsItem of __pluginSettingsItems){if(!te.some(__entry=>__entry.id===__pluginSettingsItem.id))te.push({id:__pluginSettingsItem.id,title:__pluginSettingsItem.title,icon:__pluginSettingsItem.icon,content:typeof __pluginSettingsItem.render==="function"?__pluginSettingsItem.render(s.a):__pluginSettingsItem.content})}};';
@@ -117,16 +117,64 @@ function findSettingsAnchor(root) {
   return { statement, react: reactAliases[0], items: declaration.field('value')?.field('function')?.field('object')?.text() };
 }
 
+// The PC bundles are 17–23 MiB. Parsing the entire webpack bundle builds a
+// multi-million-node tree even though this patch only edits the bootstrap
+// runtime and (optionally) one Settings-menu declaration. Extract those scopes
+// first and keep the full-file parser as the small-fixture path only.
+function findWebpackRuntimeSnippet(source) {
+  const declarations = /function\s+([A-Za-z_$][\w$]*)\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{/g;
+  let match;
+  while ((match = declarations.exec(source))) {
+    const preview = source.slice(match.index, match.index + 4096);
+    if (!preview.includes('.call(') || !preview.includes('exports')) continue;
+    const block = extractEnclosingBlock(source, match.index, { levels: 1 });
+    if (!block || block.snippet.length > 512 * 1024) continue;
+    const root = parseAst(block.snippet);
+    try {
+      const runtime = findWebpackRuntime(root);
+      return { root, block, runtime };
+    } catch (_) {
+      // This candidate's enclosing scope is not the webpack runtime; inspect
+      // the next compact function scope without parsing the whole bundle.
+    }
+  }
+  throw new Error('Plugin component registry: webpack module runtime not found in compact scopes');
+}
+
+function findSettingsAnchorSnippet(source) {
+  const candidates = [];
+  const pattern = /\.find\(\s*\(\s*\{\s*id\s*:\s*[A-Za-z_$][\w$]*\s*\}\s*\)\s*=>/g;
+  let match;
+  while ((match = pattern.exec(source))) {
+    const startsWithIndex = source.indexOf('startsWith', match.index);
+    if (startsWithIndex < 0) continue;
+    const block = extractEnclosingBlock(source, startsWithIndex, { levels: 2 });
+    if (!block || block.snippet.length > 512 * 1024) continue;
+    const root = parseAst(block.snippet);
+    const anchor = findSettingsAnchor(root);
+    if (anchor) candidates.push({ root, block, anchor });
+  }
+  if (candidates.length !== 1) {
+    throw new Error(`Plugin component registry: expected one compact native Settings menu scope, found ${candidates.length}`);
+  }
+  return candidates[0];
+}
+
 function transformWebpackBundle(source, { settings = false, root: parsedRoot, settingsAnchor: parsedSettingsAnchor } = {}) {
   if (typeof source !== 'string') throw new TypeError('Bundle source must be a string');
   const markerCount = source.split(MARKER).length - 1;
-  const root = parsedRoot || parseAst(source);
+  const useSnippets = !parsedRoot && source.length > 1024 * 1024;
+  const runtimeContext = useSnippets
+    ? findWebpackRuntimeSnippet(source)
+    : { root: parsedRoot || parseAst(source), block: null };
+  const root = runtimeContext.root;
+  const runtime = runtimeContext.runtime || findWebpackRuntime(root);
   if (markerCount > 1) throw new Error('Duplicate plugin registry markers; refusing to continue');
   if (markerCount === 1) {
     if (source.includes('applyModule(__zaloPluginModule')) throw new Error('Existing plugin registry is an intermediate patch; only original Zalo bundles are supported');
     new vm.Script(source);
-    const runtime = findWebpackRuntime(root);
-    const hasCall = (method, args) => root.findAll({ rule: { kind: 'call_expression' } }).some(call => {
+    const calls = root.findAll({ rule: { kind: 'call_expression' } });
+    const hasCall = (method, args) => calls.some(call => {
       const fn = call.field('function');
       return fn?.kind() === 'member_expression' && fn.field('property')?.text() === method &&
         fn.field('object')?.text().includes('ZaloPluginRegistry') &&
@@ -140,9 +188,13 @@ function transformWebpackBundle(source, { settings = false, root: parsedRoot, se
     }
     return { content: source, status: 'already' };
   }
-  const runtime = findWebpackRuntime(root);
   const attach = findRuntimeAttach(root, runtime);
-  const settingsAnchor = settings ? parsedSettingsAnchor || findSettingsAnchor(root) : null;
+  const settingsContext = settings && useSnippets
+    ? findSettingsAnchorSnippet(source)
+    : null;
+  const settingsAnchor = settings
+    ? parsedSettingsAnchor || settingsContext?.anchor || findSettingsAnchor(root)
+    : null;
   if (settings && !settingsAnchor) throw new Error('Plugin component registry: native Settings menu anchor not found');
   const beforeRuntime = runtime.fn.prev();
   if (!beforeRuntime) throw new Error('Plugin component registry: cannot place registry before the webpack runtime');
@@ -151,11 +203,30 @@ function transformWebpackBundle(source, { settings = false, root: parsedRoot, se
     runtime.factoryCall.replace(`${runtime.factoryCall.text()},window.ZaloPluginRegistry&&window.ZaloPluginRegistry.applyModule(${runtime.moduleName},${runtime.moduleId},${runtime.requireName})`),
     attach.replace(`${attach.text()}window.ZaloPluginRegistry&&window.ZaloPluginRegistry.attach(${runtime.requireName});`),
   ];
+  const settingsEdits = [];
   if (settingsAnchor) {
     const inject = SETTINGS_INJECT.replaceAll('s.a', settingsAnchor.react).replace(/\bte\b/g, settingsAnchor.items);
-    edits.push(settingsAnchor.statement.replace(`${inject}${settingsAnchor.statement.text()}`));
+    settingsEdits.push(settingsAnchor.statement.replace(`${inject}${settingsAnchor.statement.text()}`));
   }
-  const updated = applyEdits(root, edits);
+  let updated;
+  if (!useSnippets) {
+    updated = applyEdits(root, [...edits, ...settingsEdits]);
+  } else {
+    const replacements = [{ block: runtimeContext.block, content: applyEdits(root, edits) }];
+    if (settingsContext && settingsEdits.length) {
+      replacements.push({ block: settingsContext.block, content: applyEdits(settingsContext.root, settingsEdits) });
+    }
+    replacements.sort((a, b) => b.block.start - a.block.start);
+    for (let i = 1; i < replacements.length; i++) {
+      if (replacements[i - 1].block.start < replacements[i].block.end) {
+        throw new Error('Plugin component registry: runtime and Settings AST scopes overlap');
+      }
+    }
+    updated = source;
+    for (const replacement of replacements) {
+      updated = updated.slice(0, replacement.block.start) + replacement.content + updated.slice(replacement.block.end);
+    }
+  }
   new vm.Script(updated);
   if (updated.split(MARKER).length - 1 !== 1 || !updated.includes(`attach(${runtime.requireName})`) ||
       !updated.includes(`applyModule(${runtime.moduleName},${runtime.moduleId},${runtime.requireName})`)) {

@@ -229,7 +229,7 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
     const appLock = require('../scripts/patches/patch-app-lock-titlebar');
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-titlebar-group-')), 'bundle.js');
     const theme = 'var modules={"theme-module-v2":function(e,t,n){const a=n("react");function getThemeSetting(){return {theme:"dark"}}const events={SETTING_UPDATED:"app_theme_setting_updated"};const THEME={DARK:"dark"};const useTheme=()=>{const[state,setState]=Object(a.useState)(()=>getThemeSetting());Object(a.useEffect)(()=>events.SETTING_UPDATED);const{theme:o}=state||{};return{themeSetting:state,theme:o,themeSettingOpt:1,token:null,isDark:o===THEME.DARK}};return useTheme()}};';
-    const source = theme + 'class Titlebar{_showAppLock(){}render(){return r.a.createElement("div",{id:"titleBar"},null,this.state.pendingUpdate?r.a.createElement("div",null):null)}}';
+    const source = theme + 'class Titlebar{_showAppLock(){}render(){const s=this.state.isFocus?"":"unfocus";return r.a.createElement("div",{id:"titleBar"},null,this.state.pendingUpdate?r.a.createElement("div",null):null)}}';
     fs.writeFileSync(file, source);
     const readFileSync = fs.readFileSync, writeFileSync = fs.writeFileSync;
     let reads = 0, writes = 0;
@@ -559,6 +559,34 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
 
     assert.ok(executed.includes('t2'));
     assert.ok(progressEvents.length <= tasks.length);
+  });
+
+  it('serializes tasks sharing a heavy-bundle resource group without blocking other work', async () => {
+    const activeHeavy = new Set();
+    let maxHeavy = 0;
+    const completed = [];
+    const tasks = [
+      { name: 'compact-app-pc', resourceGroup: 'large-pc-dist-ast' },
+      { name: 'lazy-login', resourceGroup: 'large-pc-dist-ast' },
+      { name: 'small-independent-task' },
+    ];
+    await runBoundedPool(tasks, {
+      maxWorkers: 3,
+      executor: async task => {
+        const heavy = task.resourceGroup === 'large-pc-dist-ast';
+        if (heavy) {
+          assert.equal(activeHeavy.size, 0, 'large PC bundle AST jobs must not overlap');
+          activeHeavy.add(task.name);
+          maxHeavy = Math.max(maxHeavy, activeHeavy.size);
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+        if (heavy) activeHeavy.delete(task.name);
+        completed.push(task.name);
+        return { ok: true };
+      },
+    });
+    assert.equal(maxHeavy, 1);
+    assert.deepEqual(new Set(completed), new Set(tasks.map(task => task.name)));
   });
 
   it('Snippet AST extractor skips braces inside strings, templates, comments, and regex literals (including after keywords)', () => {

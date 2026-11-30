@@ -12,9 +12,14 @@ const {
   patchPreloadContent,
   patchReactContent,
   patchLoginStartupContent,
+  patchWcoTitlebarContent,
+  buildWcoTitlebarSync,
   IPC_CHANNEL,
   MAIN_MARKER,
+  MAIN_LISTENER,
+  ZALO_WCO_WINDOW_PATTERN,
   THEME_HOOK_MARKER,
+  WCO_TITLEBAR_SYNC_MARKER,
   findThemeHookModuleId,
   findCompactTargets,
   findLazyTargets,
@@ -24,6 +29,7 @@ const { resolveLazyLoginBundles } = require('../scripts/utils/paths');
 
 const THEME_HOOK_MODULE = 'var modules={"theme-module-v2":function(e,t,n){const a=n("react");function getThemeSetting(){return {theme:"dark"}}const events={SETTING_UPDATED:"app_theme_setting_updated"};const THEME={DARK:"dark"};const useTheme=()=>{const[state,setState]=Object(a.useState)(()=>getThemeSetting());Object(a.useEffect)(()=>events.SETTING_UPDATED);const{theme:o}=state||{};return{themeSetting:state,theme:o,themeSettingOpt:1,token:null,isDark:o===THEME.DARK}};return useTheme()}};'
 const withThemeHook = source => `${THEME_HOOK_MODULE}${source}`;
+const TITLEBAR_RENDER = 'class Titlebar{render(){if(this.props.className&&this.props.className.includes("image-show__title"))return r.a.createElement("div",{className:this.props.className});const s=this.state.isFocus?"":"unfocus";return r.a.createElement("div",{id:"titleBar",className:"titlebar"},r.a.createElement("div",{className:"title-name"}))}}';
 
 describe('patch-wco-react', () => {
   it('adds the main-process WCO theme IPC listener once', () => {
@@ -34,6 +40,7 @@ describe('patch-wco-react', () => {
     assert.ok(first.content.includes('setTitleBarOverlay'));
     assert.doesNotThrow(() => new vm.Script(first.content));
     assert.equal(patchMainContent(first.content).status, 'already');
+    assert.throws(() => patchMainContent('const unrelated=true;'), /expected the original Electron main bundle/);
   });
 
   it('validates WCO theme IPC colors and skips unsupported or destroyed windows', () => {
@@ -85,12 +92,198 @@ describe('patch-wco-react', () => {
   it('syncs WCO from Zalo theme state inside the theme hook before titlebar render', () => {
     const result = patchReactContent(THEME_HOOK_MODULE);
     assert.equal(result.status, 'patched');
-    assert.ok(result.content.includes('window.$zapp.setWcoTheme(o===THEME.DARK?\"#ffffff\":\"#000000\")'));
+    assert.ok(result.content.includes('window.__zaloWcoThemeDark=o===THEME.DARK'));
+    assert.ok(result.content.includes('window.$zapp.setWcoTheme(window.__zaloWcoThemeDark?"#ffffff":"#000000")'));
+    assert.doesNotMatch(result.content, /setBackgroundColor|titleBarColor/);
+    assert.ok(result.content.includes('window.__zaloWcoLoginSync=__zaloWcoLoginSync'));
+    assert.ok(result.content.includes('r.classList.toggle("wco-login-menu-below",l>0&&q>0)'));
     assert.ok(result.content.indexOf('useWcoThemeSync') === -1);
-    assert.ok(result.content.includes('__zaloWcoThemeHookSync'));
+    assert.ok(result.content.includes(THEME_HOOK_MARKER));
     assert.ok(result.content.indexOf('useEffect)(()=>{if(window.$zapp') < result.content.indexOf('return{themeSetting'));
     assert.doesNotThrow(() => new Function(result.content));
     assert.equal(patchReactContent(result.content).status, 'already');
+  });
+
+  it('owns main titlebar geometry sync and leaves AppLock injection outside WCO patch', () => {
+    const result = patchWcoTitlebarContent(TITLEBAR_RENDER);
+    assert.equal(result.status, 'patched');
+    assert.ok(result.content.includes(WCO_TITLEBAR_SYNC_MARKER));
+    assert.ok(result.content.includes('window.navigator&&window.navigator.windowControlsOverlay'));
+    assert.ok(result.content.includes('w.visible'));
+    assert.ok(result.content.includes('geometrychange'));
+    assert.ok(result.content.includes('new ResizeObserver'));
+    assert.ok(result.content.includes('if(!this.props.isPopupWindow){'));
+    assert.ok(result.content.includes('image-show__title'));
+    assert.doesNotMatch(result.content, /fa-Lock_24_Line/);
+    assert.doesNotThrow(() => new Function(result.content));
+    assert.equal(patchWcoTitlebarContent(result.content).status, 'already');
+  });
+
+  it('fails when existing WCO markers do not match the expected patch', () => {
+    const titlebar = `${TITLEBAR_RENDER}/*wco-titlebar-layout-sync*/`;
+    assert.throws(() => patchWcoTitlebarContent(titlebar), /existing titlebar sync marker does not match/);
+    const theme = `${THEME_HOOK_MODULE}${THEME_HOOK_MARKER}`;
+    assert.throws(() => patchReactContent(theme), /existing theme hook marker does not match/);
+  });
+
+  it('fails instead of upgrading a theme-hook-only intermediate bundle', () => {
+    const themePatched = patchReactContent(THEME_HOOK_MODULE).content;
+    assert.throws(
+      () => patchReactContent(`${themePatched}${TITLEBAR_RENDER}`),
+      /titlebar sync unexpectedly missing from an already patched theme bundle/
+    );
+  });
+
+  it('applies titlebar geometry sync alongside the existing WCO theme hook', () => {
+    const result = patchReactContent(withThemeHook(TITLEBAR_RENDER));
+    assert.equal(result.status, 'patched');
+    assert.ok(result.content.includes(THEME_HOOK_MARKER));
+    assert.ok(result.content.includes(WCO_TITLEBAR_SYNC_MARKER));
+  });
+
+  it('updates both WCO sides on geometrychange, tracks main-tab resize, and skips Picture Viewer', () => {
+    let left = 32;
+    let areaWidth = 900;
+    let areaHeight = 38;
+    let visible = true;
+    const listeners = new Map();
+    const overlayListeners = new Map();
+    const frames = [];
+    const observers = [];
+    const makeElement = (width, classes = []) => {
+      const names = new Set(classes);
+      const element = {
+        width,
+        isConnected: false,
+        style: { cssText: '' },
+        classList: {
+          add: (...values) => values.forEach(value => names.add(value)),
+          remove: (...values) => values.forEach(value => names.delete(value)),
+          contains: value => names.has(value),
+          toggle: (value, force) => force ? names.add(value) : names.delete(value),
+        },
+        getBoundingClientRect: () => ({ width: element.width, left, right: left + areaWidth }),
+        has: value => names.has(value),
+      };
+      return element;
+    };
+    const titleBar = makeElement(800);
+    const mainTab = makeElement(70);
+    const root = makeElement(1000);
+    const cssProperties = new Map();
+    root.style = { setProperty: (key, value) => cssProperties.set(key, value), removeProperty: key => cssProperties.delete(key) };
+    root.appendChild = element => { element.isConnected = true; };
+    const elements = { titleBar, 'main-tab': mainTab };
+    class TestResizeObserver {
+      constructor(callback) { this.callback = callback; this.observed = new Set(); observers.push(this); }
+      observe(element) { this.observed.add(element); }
+      unobserve(element) { this.observed.delete(element); }
+    }
+    const themes = [];
+    const windowObject = {
+      innerWidth: 1000,
+      navigator: { windowControlsOverlay: { get visible() { return visible; }, getTitlebarAreaRect: () => ({ height: areaHeight }), addEventListener: (name, callback) => overlayListeners.set(name, callback) } },
+      addEventListener: (name, callback) => listeners.set(name, callback),
+      $zapp: { setWcoTheme: color => themes.push(color) },
+      __zaloWcoThemeDark: false,
+    };
+    const context = {
+      window: windowObject,
+      document: { documentElement: root, getElementById: id => elements[id] || null, createElement: () => makeElement(0) },
+      getComputedStyle: () => ({ getPropertyValue: key => cssProperties.get(key) || '0px' }),
+      requestAnimationFrame: callback => frames.push(callback),
+      ResizeObserver: TestResizeObserver,
+    };
+    const runSync = () => vm.runInNewContext(`(()=>{${buildWcoTitlebarSync()}})()`, context);
+    runSync();
+    frames.shift()();
+    assert.equal(root.has('wco-enabled'), true);
+    assert.equal(titleBar.has('wco-main-titlebar'), true);
+    assert.equal(titleBar.has('wco-left-within-main-tab'), true);
+    assert.equal(titleBar.has('wco-left-overflow'), false);
+    assert.equal(root.has('wco-left-present'), true);
+    assert.equal(root.has('wco-right-present'), true);
+    assert.equal(root.has('wco-login-menu-below'), true);
+    assert.equal(cssProperties.get('--zalo-wco-height'), '38px', 'Login offset must use the actual WCO titlebar height');
+    assert.equal(themes.at(-1), '#000000', 'left WCO fitting main-tab must retain the light-theme symbol color');
+
+    left = 64;
+    areaWidth = 936;
+    overlayListeners.get('geometrychange')();
+    assert.equal(titleBar.has('wco-left-within-main-tab'), true, '64px left WCO fits inside the 70px main-tab');
+    assert.equal(titleBar.has('wco-left-overflow'), false);
+    windowObject.__zaloWcoThemeDark = true;
+    overlayListeners.get('geometrychange')();
+    assert.equal(themes.at(-1), '#ffffff', 'fitting left WCO must still follow dark theme');
+    windowObject.__zaloWcoThemeDark = false;
+    overlayListeners.get('geometrychange')();
+    assert.equal(themes.at(-1), '#000000', 'fitting left WCO must return to light theme');
+
+    left = 70;
+    areaWidth = 930;
+    overlayListeners.get('geometrychange')();
+    assert.equal(titleBar.has('wco-left-within-main-tab'), false, 'an exact 70px match uses the boundary layout');
+    assert.equal(titleBar.has('wco-left-overflow'), false, 'equality must not be treated as overflow');
+
+    left = 96;
+    areaWidth = 904;
+    overlayListeners.get('geometrychange')();
+    assert.equal(titleBar.has('wco-left-overflow'), true);
+    assert.equal(titleBar.has('wco-left-within-main-tab'), false);
+    assert.equal(root.has('wco-no-right-controls'), true, 'left-only WCO is detected');
+    assert.equal(root.has('wco-right-present'), false);
+    assert.equal(root.has('wco-login-menu-below'), false, 'a menu moved to the right must not be shifted below left-side controls');
+
+    areaWidth = 800;
+    overlayListeners.get('geometrychange')();
+    assert.equal(root.has('wco-right-present'), true, 'both WCO sides are detected');
+    assert.equal(root.has('wco-login-menu-below'), true, 'a menu kept on the left must move below left-side controls when right WCO also exists');
+
+    mainTab.width = 100;
+    observers[0].callback();
+    assert.equal(titleBar.has('wco-left-overflow'), false);
+    assert.equal(titleBar.has('wco-left-within-main-tab'), true);
+
+    left = 100;
+    listeners.get('resize')();
+    assert.equal(titleBar.has('wco-left-overflow'), false);
+    assert.equal(titleBar.has('wco-left-within-main-tab'), false);
+    assert.equal(themes.at(-1), '#000000', 'equal width uses the normal theme color');
+
+    left = 0;
+    areaWidth = 900;
+    listeners.get('resize')();
+    assert.equal(root.has('wco-left-present'), false);
+    assert.equal(root.has('wco-right-present'), true, 'right-only WCO is detected');
+    assert.equal(root.has('wco-login-menu-below'), false);
+
+    areaWidth = 1000;
+    listeners.get('resize')();
+    assert.equal(root.has('wco-left-present'), false);
+    assert.equal(root.has('wco-right-present'), false, 'no WCO controls are detected');
+    assert.equal(root.has('wco-no-right-controls'), true, 'Login menu falls back to the right when neither side has WCO');
+    assert.equal(root.has('wco-login-menu-below'), false, 'no controls must not shift the Login menu down');
+
+    titleBar.classList.add('image-show__title');
+    observers[0].callback();
+    assert.equal(titleBar.has('wco-main-titlebar'), false);
+    assert.equal(titleBar.has('wco-left-overflow'), false);
+    assert.equal(titleBar.has('wco-left-within-main-tab'), false);
+
+    titleBar.classList.remove('image-show__title');
+    titleBar.classList.add('locked');
+    observers[0].callback();
+    assert.equal(root.has('wco-enabled'), true);
+    assert.equal(titleBar.has('wco-main-titlebar'), false, 'Lock screen geometry belongs to AppLock patch');
+
+    visible = false;
+    listeners.get('resize')();
+    assert.equal(root.has('wco-enabled'), false);
+    assert.equal(root.has('wco-no-right-controls'), true, 'Login falls back to right when WCO is not visible');
+    assert.equal(cssProperties.has('--zalo-wco-left-width'), false);
+    assert.equal(cssProperties.has('--zalo-wco-right-width'), false);
+    assert.equal(cssProperties.has('--zalo-wco-left-width'), false);
+    assert.equal(cssProperties.has('--zalo-wco-right-width'), false);
   });
 
   it('discovers compact-app-pc bundles by filename pattern rather than a build hash', () => {
@@ -131,11 +324,9 @@ describe('patch-wco-react', () => {
           path.join(lazy, 'default-login-main-startup-shared-worker-znotification.legacy.js'),
         ]);
         assert.deepEqual(findLazyTargets(lazy, entries).map(file => path.basename(file)).sort(), [
-          'default-login-main-startup-shared-worker.hash.js', 'login-startup.hash.js',
+          'default-login-main-startup-shared-worker.hash.js',
         ]);
-        assert.deepEqual(findLoginStartupFallbackTargets(lazy, entries).map(file => path.basename(file)), [
-          'login-startup.hash.js',
-        ]);
+        assert.deepEqual(findLoginStartupFallbackTargets(lazy, entries), []);
       } finally {
         fs.readdirSync = readdirSync;
       }
@@ -157,9 +348,9 @@ describe('patch-wco-react', () => {
     assert.throws(() => patchReactContent('const unrelated = "useState useEffect";'), /found 0/);
   });
 
-  it('keeps the login-startup fallback optional without hiding ambiguous theme hooks', () => {
+  it('fails when a login-startup bundle does not match the expected theme/titlebar source', () => {
     const unrelated = 'const startup = true;';
-    assert.deepEqual(patchLoginStartupContent(unrelated), { content: unrelated, status: 'skipped' });
+    assert.throws(() => patchLoginStartupContent(unrelated), /expected one main titlebar render method, found 0/);
     assert.equal(patchLoginStartupContent(THEME_HOOK_MODULE).status, 'patched');
     assert.throws(() => patchLoginStartupContent(
       THEME_HOOK_MODULE + THEME_HOOK_MODULE.replace('theme-module-v2', 'another-theme-module').replace('theme:"dark"', 'theme:"light"')

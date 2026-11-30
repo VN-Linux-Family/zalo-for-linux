@@ -89,19 +89,21 @@ const DISJOINT_GROUPS = [
   {
     type: 'fn',
     name: 'pc-dist-compact-app-pc',
-    label: 'pc-dist: compact-app-pc (shared AST)',
+    label: 'pc-dist: compact-app-pc (single pass, memory-bounded)',
     module: '../utils/patch-groups.js',
     exportName: 'runPcDistBundleGroup',
     args: ['compact-app-pc'],
+    resourceGroup: 'large-pc-dist-ast',
     patches: ['patch-plugin-component-registry', 'patch-zalo-language-bridge', 'patch-zcall-callgate', 'patch-disk-space', 'patch-zocr-pc-dist', 'patch-wco-react', 'patch-app-lock-titlebar', 'patch-call-signal-fix', 'patch-xdg-user-dirs', 'patch-network-and-sync-fix'],
   },
   {
     type: 'fn',
     name: 'pc-dist-lazy-login',
-    label: 'pc-dist: lazy/default-login (shared AST)',
+    label: 'pc-dist: lazy/default-login (single pass, memory-bounded)',
     module: '../utils/patch-groups.js',
     exportName: 'runPcDistBundleGroup',
     args: ['lazy-login'],
+    resourceGroup: 'large-pc-dist-ast',
     patches: ['patch-plugin-component-registry', 'patch-zalo-language-bridge', 'patch-zcall-callgate', 'patch-disk-space', 'patch-zocr-pc-dist', 'patch-wco-react', 'patch-app-lock-titlebar', 'patch-offline-startup', 'patch-call-signal-fix', 'patch-xdg-user-dirs', 'patch-network-and-sync-fix'],
   },
   {

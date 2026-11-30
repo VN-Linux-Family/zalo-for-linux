@@ -9,6 +9,8 @@ const { APP_MAIN_DIST, APP_PC_DIST } = require('../utils/paths');
 const IPC_CHANNEL = 'zalo-wco-theme';
 const MAIN_MARKER = '__zaloWcoIpcMain';
 const REACT_MARKER = '__zaloWcoThemeBridge';
+const ZALO_WCO_WINDOW_PATTERN = /\/pc-dist\/(?:index|login|compact-app)\.html(?:[?#]|$)/;
+const WCO_TITLEBAR_SYNC_MARKER = '/*wco-titlebar-layout-sync*/';
 function buildReactBridge(themeModuleId) {
   return `
 const __zaloWcoUseTheme=n(${JSON.stringify(themeModuleId)}).a;
@@ -88,7 +90,10 @@ function findThemeHookModuleId(content, root) {
 const MAIN_LISTENER = `\n;(() => {\n  const { ipcMain: ${MAIN_MARKER}, BrowserWindow: __zaloWcoBrowserWindow } = require('electron');\n  ${MAIN_MARKER}.on('${IPC_CHANNEL}', (_event, symbolColor) => {\n    if (typeof symbolColor !== 'string' || !/^(#[0-9a-f]{3,8}|rgba?\\([^)]*\\)|hsla?\\([^)]*\\))$/i.test(symbolColor)) return;\n    for (const win of __zaloWcoBrowserWindow.getAllWindows()) {\n      try {\n        if (!win || win.isDestroyed() || win.__zaloPhotoViewer === true || typeof win.setTitleBarOverlay !== 'function') continue;\n        win.setTitleBarOverlay({ color: 'rgba(0,0,0,0)', symbolColor });\n      } catch (_) {}\n    }\n  });\n})();\n`;
 
 function patchMainContent(content) {
-  if (content.includes(MAIN_MARKER)) return { content, status: 'already' };
+  if (content.includes(MAIN_LISTENER.trim())) return { content, status: 'already' };
+  if (!/require\(["']electron["']\)/.test(content)) {
+    throw new Error('WCO React patch: expected the original Electron main bundle');
+  }
   const updated = content + MAIN_LISTENER;
   return { content: updated, status: 'patched' };
 }
@@ -149,10 +154,102 @@ function findModuleFunction(method) {
   return null;
 }
 
-const THEME_HOOK_MARKER = '__zaloWcoThemeHookSync';
+const THEME_HOOK_MARKER = '/*zalo-wco-theme-hook*/';
+
+function findWcoTitlebarRenders(root) {
+  return root.findAll({ rule: { kind: 'method_definition' } }).filter(method => {
+    const name = method.field('name')?.text().replace(/["']/g, '');
+    if (name !== 'render') return false;
+    const source = method.text();
+    return source.includes('id:"titleBar"') && source.includes('title-name') && source.includes('this.state.isFocus');
+  });
+}
+
+function buildWcoTitlebarSync() {
+  return `const __zaloWcoTitlebarSync=()=>{
+    const e=document.getElementById("titleBar"),t=document.getElementById("main-tab"),r=document.documentElement,w=window.navigator&&window.navigator.windowControlsOverlay;
+    const clear=()=>{r.classList.remove("wco-enabled","wco-left-present","wco-right-present","wco-no-right-controls","wco-login-menu-below");r.classList.add("wco-no-right-controls");if(e)e.classList.remove("wco-main-titlebar","wco-left-overflow","wco-left-within-main-tab");if(t)t.classList.remove("wco-left-overflow");["--zalo-wco-left-width","--zalo-wco-right-width","--zalo-wco-height","--zalo-main-tab-width","--zalo-wco-left-excess"].forEach(k=>r.style.removeProperty(k));};
+    if(!w||!w.visible){clear();if(typeof window.__zaloWcoSyncTheme==="function")window.__zaloWcoSyncTheme();return;}
+    r.classList.add("wco-enabled");
+    const p=window.__zaloWcoAreaProbe||(window.__zaloWcoAreaProbe=document.createElement("div"));
+    p.style.cssText="position:fixed;visibility:hidden;pointer-events:none;left:env(titlebar-area-x,0px);top:0;width:env(titlebar-area-width,100vw);height:1px";
+    if(!p.isConnected)r.appendChild(p);
+    const g=p.getBoundingClientRect(),n=Math.max(0,g.left),a=Math.max(0,window.innerWidth-g.right),h=Math.max(0,Number(w.getTitlebarAreaRect().height)||0);
+    r.style.setProperty("--zalo-wco-left-width",n+"px");r.style.setProperty("--zalo-wco-right-width",a+"px");r.style.setProperty("--zalo-wco-height",h+"px");
+    r.classList.toggle("wco-left-present",n>0);r.classList.toggle("wco-right-present",a>0);r.classList.toggle("wco-no-right-controls",a<=0);r.classList.toggle("wco-login-menu-below",n>0&&a>0);
+    if(e&&e.classList.contains("image-show__title")){e.classList.remove("wco-main-titlebar","wco-left-overflow","wco-left-within-main-tab");}
+    else if(e&&e.classList.contains("locked")){e.classList.remove("wco-main-titlebar","wco-left-overflow","wco-left-within-main-tab");}
+    else if(e&&t){
+      const b=t.getBoundingClientRect().width,o=n>b;
+      e.classList.add("wco-main-titlebar");e.classList.toggle("wco-left-overflow",o);e.classList.toggle("wco-left-within-main-tab",n<b);t.classList.toggle("wco-left-overflow",o);
+      r.style.setProperty("--zalo-main-tab-width",b+"px");r.style.setProperty("--zalo-wco-left-excess",Math.max(0,n-b)+"px");
+      const c=window.__zaloWcoTitlebarResizeObserver;if(c){if(window.__zaloWcoObservedTitlebar!==e){if(window.__zaloWcoObservedTitlebar)c.unobserve(window.__zaloWcoObservedTitlebar);c.observe(e);window.__zaloWcoObservedTitlebar=e;}if(window.__zaloWcoObservedMainTab!==t){if(window.__zaloWcoObservedMainTab)c.unobserve(window.__zaloWcoObservedMainTab);c.observe(t);window.__zaloWcoObservedMainTab=t;}}
+    }
+    if(typeof window.__zaloWcoSyncTheme==="function")window.__zaloWcoSyncTheme();
+  };
+  window.__zaloWcoSyncTheme=()=>{const color=window.__zaloWcoThemeDark?"#ffffff":"#000000";if(color!==window.__zaloWcoThemeColor&&window.$zapp&&typeof window.$zapp.setWcoTheme==="function"){window.__zaloWcoThemeColor=color;window.$zapp.setWcoTheme(color);}};
+  if(!window.__zaloWcoTitlebarSyncBound){window.__zaloWcoTitlebarSyncBound=!0;window.addEventListener("resize",__zaloWcoTitlebarSync);const w=window.navigator&&window.navigator.windowControlsOverlay;if(w&&w.addEventListener)w.addEventListener("geometrychange",__zaloWcoTitlebarSync);if(typeof ResizeObserver==="function")window.__zaloWcoTitlebarResizeObserver=new ResizeObserver(__zaloWcoTitlebarSync);}
+  requestAnimationFrame(__zaloWcoTitlebarSync);${WCO_TITLEBAR_SYNC_MARKER}`;
+}
+
+function addWcoTitlebarSync(source) {
+  if (source.includes(WCO_TITLEBAR_SYNC_MARKER)) return source;
+  const syncBlock = `if(!this.props.isPopupWindow){${buildWcoTitlebarSync()}}`;
+  const focusState = /const\s+([A-Za-z_$][\w$]*)=this\.state\.isFocus\?"":"unfocus";/;
+  if (!focusState.test(source)) throw new Error('WCO React patch: cannot locate titlebar focus-state insertion point');
+  return source.replace(focusState, `$&${syncBlock}`);
+}
+
+function patchWcoTitlebarContent(content) {
+  if (content.includes(WCO_TITLEBAR_SYNC_MARKER)) {
+    if (content.includes(buildWcoTitlebarSync())) return { content, status: 'already' };
+    throw new Error('WCO React patch: existing titlebar sync marker does not match the expected patch');
+  }
+  return { content: patchWcoTitlebarSnippet(content), status: 'patched' };
+}
+
+function patchWcoTitlebarSnippet(content, required = true) {
+  const matches = [];
+  const seenBlocks = new Set();
+  let anchor = -1;
+  while ((anchor = content.indexOf('id:"titleBar"', anchor + 1)) !== -1) {
+    const block = extractEnclosingBlock(content, anchor, { levels: 3 });
+    if (!block) continue;
+    const blockKey = `${block.start}:${block.end}`;
+    if (seenBlocks.has(blockKey)) continue;
+    seenBlocks.add(blockKey);
+    const root = parseAst(block.snippet);
+    const renders = findWcoTitlebarRenders(root);
+    if (renders.length) matches.push({ block, root, renders });
+  }
+  const count = matches.reduce((total, match) => total + match.renders.length, 0);
+  if (count === 0 && !required) return null;
+  if (count !== 1) throw new Error(`WCO React patch: expected one main titlebar render method, found ${count}`);
+  const { block, root, renders } = matches[0];
+  const output = applyEdits(root, [renders[0].replace(addWcoTitlebarSync(renders[0].text()))]);
+  parseAst(output);
+  return content.slice(0, block.start) + output + content.slice(block.end);
+}
 
 function patchReactContent(content) {
-  if (content.includes(THEME_HOOK_MARKER)) return { content, status: 'already' };
+  if (content.includes(THEME_HOOK_MARKER)) {
+    if (!content.includes('r.classList.toggle("wco-login-menu-below",l>0&&q>0)')) {
+      throw new Error('WCO React patch: existing theme hook marker does not match the expected patch');
+    }
+    if (content.includes(WCO_TITLEBAR_SYNC_MARKER)) {
+      if (!content.includes(buildWcoTitlebarSync())) {
+        throw new Error('WCO React patch: existing titlebar sync marker does not match the expected patch');
+      }
+      return { content, status: 'already' };
+    }
+    if (!content.includes('id:"titleBar"') || !content.includes('title-name') || !content.includes('this.state.isFocus')) {
+      return { content, status: 'already' };
+    }
+    if (!content.includes('id:"titleBar"') || !patchWcoTitlebarSnippet(content, false)) {
+      return { content, status: 'already' };
+    }
+    throw new Error('WCO React patch: titlebar sync unexpectedly missing from an already patched theme bundle');
+  }
   if (!hasThemeHookSignature(content)) {
     throw new Error('WCO React patch: expected one unique Zalo theme hook implementation, found 0');
   }
@@ -172,15 +269,14 @@ function patchReactContent(content) {
 
   const themeValue = themeAlias[1];
   const darkExpression = themeAlias[2];
-  const effect = `Object(${reactAlias}.useEffect)(()=>{if(window.$zapp&&typeof window.$zapp.setWcoTheme==="function")window.$zapp.setWcoTheme(${themeValue}===${darkExpression}?"#ffffff":"#000000")},[${themeValue}]);`;
+  const effect = `Object(${reactAlias}.useEffect)(()=>{window.__zaloWcoThemeDark=${themeValue}===${darkExpression};const __zaloWcoLoginSync=()=>{const r=document.documentElement,w=window.navigator&&window.navigator.windowControlsOverlay;if(!w||!w.visible){r.classList.remove("wco-enabled","wco-left-present","wco-right-present","wco-no-right-controls","wco-login-menu-below");r.classList.add("wco-no-right-controls");["--zalo-wco-left-width","--zalo-wco-right-width","--zalo-wco-height"].forEach(k=>r.style.removeProperty(k));return;}const p=window.__zaloWcoLoginProbe||(window.__zaloWcoLoginProbe=document.createElement("div"));p.style.cssText="position:fixed;visibility:hidden;pointer-events:none;left:env(titlebar-area-x,0px);top:0;width:env(titlebar-area-width,100vw);height:1px";if(!p.isConnected)r.appendChild(p);const g=p.getBoundingClientRect(),l=Math.max(0,g.left),q=Math.max(0,window.innerWidth-g.right),h=Math.max(0,Number(w.getTitlebarAreaRect().height)||0);r.classList.add("wco-enabled");r.classList.toggle("wco-left-present",l>0);r.classList.toggle("wco-right-present",q>0);r.classList.toggle("wco-no-right-controls",q<=0);r.classList.toggle("wco-login-menu-below",l>0&&q>0);r.style.setProperty("--zalo-wco-left-width",l+"px");r.style.setProperty("--zalo-wco-right-width",q+"px");r.style.setProperty("--zalo-wco-height",h+"px");};window.__zaloWcoLoginSync=__zaloWcoLoginSync;if(!window.__zaloWcoLoginGeometryBound){window.__zaloWcoLoginGeometryBound=!0;window.addEventListener("resize",__zaloWcoLoginSync);const w=window.navigator&&window.navigator.windowControlsOverlay;if(w&&w.addEventListener)w.addEventListener("geometrychange",__zaloWcoLoginSync);}requestAnimationFrame(__zaloWcoLoginSync);if(typeof window.__zaloWcoSyncTheme==="function")window.__zaloWcoSyncTheme();else if(window.$zapp&&typeof window.$zapp.setWcoTheme==="function")window.$zapp.setWcoTheme(window.__zaloWcoThemeDark?"#ffffff":"#000000")},[${themeValue}]);`;
   const returnAt = hookSource.indexOf(returnStatement.text());
   if (returnAt < 0) throw new Error('WCO React patch: cannot locate theme hook return');
-  const updatedHook = hookSource.slice(0, returnAt) + effect + returnStatement.text() + `/*${THEME_HOOK_MARKER}*/` + hookSource.slice(returnAt + returnStatement.text().length);
+  const updatedHook = hookSource.slice(0, returnAt) + effect + returnStatement.text() + THEME_HOOK_MARKER + hookSource.slice(returnAt + returnStatement.text().length);
   const moduleSource = module.text();
   const hookAt = moduleSource.indexOf(hookSource);
   if (hookAt < 0) throw new Error('WCO React patch: cannot locate theme hook source');
   const updatedModule = moduleSource.slice(0, hookAt) + updatedHook + moduleSource.slice(hookAt + hookSource.length);
-  parseAst(updatedModule);
   let updated;
   if (block) {
     const updatedBody = updatedModule.slice(header.length);
@@ -192,21 +288,15 @@ function patchReactContent(content) {
     if (moduleAt < 0) throw new Error('WCO React patch: cannot locate theme module source');
     const updatedPair = pairSource.slice(0, moduleAt) + updatedModule + pairSource.slice(moduleAt + moduleSource.length);
     updated = applyEdits(root, [modulePair.replace(updatedPair)]);
-    parseAst(updated);
   }
-  return { content: updated, status: 'patched' };
+  const titlebarOutput = updated.includes('id:"titleBar"') ? patchWcoTitlebarSnippet(updated, false) : null;
+  const output = titlebarOutput || updated;
+  return { content: output, status: 'patched' };
 }
 
 function patchLoginStartupContent(content) {
-  if (!hasThemeHookSignature(content)) return { content, status: 'skipped' };
-  try {
-    return patchReactContent(content);
-  } catch (error) {
-    if (String(error && error.message).includes('expected one unique Zalo theme hook implementation, found 0')) {
-      return { content, status: 'skipped' };
-    }
-    throw error;
-  }
+  if (!hasThemeHookSignature(content)) return patchWcoTitlebarContent(content);
+  return patchReactContent(content);
 }
 
 function patchFile(filePath, transform) {
@@ -231,7 +321,7 @@ function findLazyTargets(directory, entries) {
     const file = path.join(directory, entry.name);
     if (entry.isDirectory()) return findLazyTargets(file);
     return entry.isFile() && entry.name.endsWith('.js') &&
-      (/^login-startup\./.test(entry.name) || /^default-login-main-startup-shared-worker\.[^.]+\.js$/.test(entry.name)) ? [file] : [];
+      /^default-login-main-startup-shared-worker\.[^.]+\.js$/.test(entry.name) ? [file] : [];
   });
 }
 
@@ -250,10 +340,6 @@ async function main() {
   let patched = 0;
   for (const file of targets) {
     const status = patchFile(file, patchLoginStartupContent);
-    if (status === 'skipped') {
-      logger.dim(`WCO React theme hook skipped (not present): ${path.relative(APP_PC_DIST, file)}`);
-      continue;
-    }
     if (status === 'patched') patched++;
     logger.dim(`WCO React bridge ${status}: ${path.relative(APP_PC_DIST, file)}`);
   }
@@ -264,4 +350,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });
-module.exports = { main, patchMainContent, patchPreloadContent, patchReactContent, patchLoginStartupContent, findCompactTargets, findLazyTargets, findLoginStartupFallbackTargets, findThemeHookModuleId, hasThemeHookSignature, IPC_CHANNEL, MAIN_MARKER, MAIN_LISTENER, THEME_HOOK_MARKER };
+module.exports = { main, patchMainContent, patchPreloadContent, patchReactContent, patchLoginStartupContent, patchWcoTitlebarContent, buildWcoTitlebarSync, findCompactTargets, findLazyTargets, findLoginStartupFallbackTargets, findThemeHookModuleId, hasThemeHookSignature, IPC_CHANNEL, MAIN_MARKER, MAIN_LISTENER, ZALO_WCO_WINDOW_PATTERN, THEME_HOOK_MARKER, WCO_TITLEBAR_SYNC_MARKER };

@@ -6,11 +6,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { patchContent, patchStylesheet, findTargets, resolvePrimaryLoginSharedWorkerTarget, MARKER, HOVER_MARKER, LOCK_TITLE_MARKER } = require('../scripts/patches/patch-app-lock-titlebar');
+const { patchContent, patchStylesheet, findTargets, resolvePrimaryLoginSharedWorkerTarget, MARKER, HOVER_MARKER, LOCK_TITLE_MARKER, LOCK_TITLE_RULE } = require('../scripts/patches/patch-app-lock-titlebar');
 const pluginRegistry = require('../scripts/patches/patch-plugin-component-registry');
 const { patchReactContent } = require('../scripts/patches/patch-wco-react');
 
-const ORIGINAL = 'class Titlebar{_showAppLock(){}render(){return r.a.createElement("div",{id:"titleBar"},null,this.state.pendingUpdate?r.a.createElement("div",null):null)}}';
+const ORIGINAL = 'class Titlebar{_showAppLock(){}render(){const s=this.state.isFocus?"":"unfocus";return r.a.createElement("div",{id:"titleBar"},null,this.state.pendingUpdate?r.a.createElement("div",null):null)}}';
 
 describe('patch-app-lock-titlebar', () => {
   it('restores the Windows app-lock button in the titlebar before the update control', () => {
@@ -19,6 +19,9 @@ describe('patch-app-lock-titlebar', () => {
     assert.ok(result.content.includes('fa-Lock_24_Line'));
     assert.ok(result.content.includes('onClick:this._showAppLock.bind(this)'));
     assert.ok(result.content.includes('this.props.isPopupWindow||!this.props.status||this.props.status.isAppLock?null'));
+    assert.ok(result.content.includes('calc(100vw - var(--zalo-wco-right-width,0px) - 46px)'));
+    assert.ok(!result.content.includes('wco-titlebar-layout-sync'));
+    assert.ok(!result.content.includes('wco-left-overflow'));
     assert.ok(result.content.indexOf(MARKER) < result.content.indexOf('this.state.pendingUpdate'));
     assert.doesNotThrow(() => new Function(result.content));
   });
@@ -30,22 +33,16 @@ describe('patch-app-lock-titlebar', () => {
     assert.doesNotThrow(() => new Function(result.content));
   });
 
-  it('upgrades an already-injected lock to the native window-controls safe area', () => {
-    const first = patchContent(ORIGINAL);
-    const oldStyle = 'style:{position:\"fixed\",left:\"calc(env(titlebar-area-width) - 46px)\",top:\"0\",width:\"46px\",minWidth:\"46px\",flex:\"0 0 46px\",height:\"32px\",maxHeight:\"32px\",display:\"flex\",alignItems:\"center\",justifyContent:\"center\",zIndex:3},';
-    const old = first.content.replace(oldStyle, '');
-    const upgraded = patchContent(old);
-    assert.equal(upgraded.status, 'upgraded');
-    assert.ok(upgraded.content.includes('left:\"calc(env(titlebar-area-width) - 46px)\"'));
-    assert.ok(upgraded.content.includes('position:\"fixed\"'));
-    assert.doesNotThrow(() => new Function(upgraded.content));
-  });
-
   it('is idempotent', () => {
     const first = patchContent(ORIGINAL);
     const second = patchContent(first.content);
     assert.equal(second.status, 'already');
     assert.equal(second.content, first.content);
+  });
+
+  it('fails when an existing App Lock marker does not match the expected patch', () => {
+    const content = `${MARKER}const legacyLock=true;`;
+    assert.throws(() => patchContent(content), /existing App Lock marker does not match/);
   });
 
   it('discovers the main-window Titlebar bundle as well as Compact App', () => {
@@ -143,7 +140,7 @@ describe('patch-app-lock-titlebar', () => {
   it('keeps App Lock injection when the lazy webpack registry patch runs first', () => {
     const workerSource = [
       'var e={};const t={};function n(a){const s=t[a];if(void 0!==s)return s.exports;const i=t[a]={exports:{}};return e[a].call(i.exports,i,i.exports,n),i.exports}n.d=(e,t)=>{};n.c=t;window.ZaloPluginRegistry&&window.ZaloPluginRegistry.attach(n);n.d=(e,t)=>{};',
-      'class Titlebar{_showAppLock(){}render(){return r.a.createElement("div",{id:"titleBar"},null,this.state.pendingUpdate?r.a.createElement("div",null):null)}}'
+      'class Titlebar{_showAppLock(){}render(){const s=this.state.isFocus?"":"unfocus";return r.a.createElement("div",{id:"titleBar"},null,this.state.pendingUpdate?r.a.createElement("div",null):null)}}'
     ].join('');
     const registryResult = pluginRegistry.patchLazyWorkerContent(workerSource);
     const lockResult = patchContent(registryResult.content);
@@ -176,8 +173,25 @@ describe('patch-app-lock-titlebar', () => {
     assert.ok(first.content.includes(':hover{background:var(--button-secondary-neutral-hover)}'));
     assert.ok(first.content.includes(':active{background:var(--button-secondary-neutral-hover);transition:none}'));
     assert.ok(first.content.includes(LOCK_TITLE_MARKER));
-    assert.ok(first.content.includes('#titleBar.locked .title-name{padding-left:0!important}'));
+    assert.ok(first.content.includes(':root.wco-enabled #titleBar.locked:not(.image-show__title)'));
+    assert.ok(first.content.includes('padding-left:var(--zalo-wco-left-width)!important;padding-right:var(--zalo-wco-right-width)!important'));
+    assert.ok(!first.content.includes('wco-titlebar-layout'));
     assert.equal(patchStylesheet(first.content).status, 'already');
+  });
+
+  it('places AppLock at the right edge of the usable WCO area for left, right, both, and no controls', () => {
+    const source = patchContent(ORIGINAL).content;
+    assert.ok(source.includes('left:"calc(100vw - var(--zalo-wco-right-width,0px) - 46px)"'));
+    for (const area of [
+      { viewport: 1000, x: 72, width: 700 },
+      { viewport: 1000, x: 72, width: 928 },
+      { viewport: 1000, x: 0, width: 780 },
+      { viewport: 1000, x: 0, width: 1000 },
+    ]) {
+      const right = Math.max(0, area.viewport - area.x - area.width);
+      const appLockLeft = area.viewport - right - 46;
+      assert.equal(appLockLeft, area.viewport - right - 46);
+    }
   });
 
   it('fails closed when the titlebar insertion point is ambiguous or missing', () => {

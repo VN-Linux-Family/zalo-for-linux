@@ -6,14 +6,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { patchContent, patchStylesheetContent, patchStylesheets, iterateFiles, ORIGINAL_RULE, LOGIN_TITLEBAR_RULE } = require('../scripts/patches/patch-titlebar-linux-css');
+const { patchContent, patchWcoTitlebarStylesheet, patchStylesheetContent, patchStylesheets, iterateFiles, ORIGINAL_RULE, LOGIN_TITLEBAR_RULE, WCO_LAYOUT_MARKER, WCO_LAYOUT_RULE } = require('../scripts/patches/patch-titlebar-linux-css');
 const { patchStylesheet } = require('../scripts/patches/patch-app-lock-titlebar');
 
 describe('patch-titlebar-linux-css', () => {
   it('applies the login settings-button adjustment to the original Zalo CSS', () => {
     const result = patchContent(ORIGINAL_RULE);
     assert.equal(result.status, 'patched');
-    assert.equal(result.content, ORIGINAL_RULE + LOGIN_TITLEBAR_RULE);
+    assert.ok(result.content.includes(ORIGINAL_RULE + LOGIN_TITLEBAR_RULE));
+    assert.ok(result.content.includes(WCO_LAYOUT_RULE));
   });
 
   it('is idempotent for the final patched bundle', () => {
@@ -25,6 +26,52 @@ describe('patch-titlebar-linux-css', () => {
 
   it('fails closed if the original Zalo CSS rule changes', () => {
     assert.throws(() => patchContent('.titlebar{left:70px}'), /expected original Zalo titlebar rule not found/);
+  });
+
+  it('extends overflow titlebar across the usable window without absolute stacking and keeps Login menu left by default', () => {
+    const css = patchContent(ORIGINAL_RULE).content;
+    assert.ok(css.includes('--zalo-wco-left-width:0px;--zalo-wco-right-width:0px;--zalo-main-tab-width:0px'));
+    assert.ok(css.includes(':root.wco-enabled #titleBar.wco-left-overflow:not(.locked):not(.image-show__title){left:0!important;right:0!important;width:auto!important;max-width:none!important;box-sizing:border-box!important;position:relative!important;z-index:12!important;overflow:visible!important;padding-left:calc(var(--zalo-wco-left-width) + 16px)!important}'));
+    assert.doesNotMatch(css, /#titleBar\.wco-left-overflow[^}]*position:absolute/);
+    assert.doesNotMatch(WCO_LAYOUT_RULE, /#main-tab|nav__tabs__header/,
+      'the titlebar may paint over main-tab only in its 32px row; it must not change main-tab or header layout');
+    assert.match(WCO_LAYOUT_RULE, /position:relative!important;z-index:12!important/,
+      'overflow titlebar remains in flow and paints above main-tab');
+    assert.ok(css.includes(':root.wco-enabled #titleBar.wco-main-titlebar:not(.wco-left-overflow):not(.locked):not(.image-show__title){right:0!important;width:auto!important}'));
+    assert.ok(css.includes(':root.wco-enabled #titleBar.wco-left-overflow:not(.locked):not(.image-show__title){left:0!important;right:0!important;width:auto!important;'));
+    assert.doesNotMatch(WCO_LAYOUT_RULE, /width:calc\([^}]*--zalo-wco-right-width/,
+      'the titlebar must reach the window right edge without subtracting the WCO width');
+    assert.ok(css.includes('.login-title-bar__setting-button{left:0!important;right:auto!important;top:0!important;z-index:1000!important;pointer-events:auto!important;-webkit-app-region:no-drag!important}'));
+    assert.ok(css.includes('.login-title-bar__setting-button *{pointer-events:auto!important;-webkit-app-region:no-drag!important}'));
+    assert.ok(css.includes(':root.wco-no-right-controls .login-title-bar__setting-button{left:auto!important;right:0!important;top:0!important}'));
+    assert.ok(css.includes(':root.wco-login-menu-below .login-title-bar__setting-button{top:var(--zalo-wco-height,0px)!important}'));
+    assert.doesNotMatch(css, /login-title-bar__setting-button:has\(/);
+    assert.doesNotMatch(css, /\.title-name\{color:#fff!important\}/);
+    assert.ok(css.includes(LOGIN_TITLEBAR_RULE));
+  });
+
+  it('accepts original Zalo Login selectors and recognizes the exact final WCO rule', () => {
+    assert.equal(patchWcoTitlebarStylesheet(WCO_LAYOUT_RULE).status, 'already');
+    const originalLoginCss = `${ORIGINAL_RULE}.login-title-bar__setting-button{top:0;padding:0;position:fixed;-webkit-app-region:no-drag}`;
+    const patched = patchContent(originalLoginCss);
+    assert.equal(patched.status, 'patched');
+    assert.ok(patched.content.includes('.login-title-bar__setting-button{top:0;padding:0;position:fixed;-webkit-app-region:no-drag}'));
+    assert.ok(patched.content.includes(LOGIN_TITLEBAR_RULE));
+  });
+
+  it('fails when an existing WCO stylesheet marker does not match the expected patch', () => {
+    const content = `${WCO_LAYOUT_MARKER}:root{--legacy-layout:1}`;
+    assert.throws(() => patchWcoTitlebarStylesheet(content), /existing WCO marker does not match/);
+  });
+
+  it('accepts the original Login setting-button selector', () => {
+    const originalLoginCss = `${ORIGINAL_RULE}.login-title-bar__setting-button{top:0;padding:0;position:fixed;-webkit-app-region:no-drag}`;
+    const result = patchStylesheetContent(originalLoginCss, 'login-startup.test.css', true);
+    assert.equal(result.titlebarTarget, true);
+    assert.equal(result.appLockTarget, true);
+    assert.ok(result.content.includes(LOGIN_TITLEBAR_RULE));
+    assert.ok(result.content.includes(WCO_LAYOUT_RULE));
+    assert.ok(result.content.includes('/* app-lock-title-left */'));
   });
 
   it('preserves the standalone CLI contract without requiring or applying App Lock CSS', () => {
@@ -47,6 +94,14 @@ describe('patch-titlebar-linux-css', () => {
     }
   });
 
+  it('adds Login WCO geometry to startup CSS even when it has no main titlebar rule', () => {
+    const result = patchStylesheetContent('.login-startup{}', 'default-login-startup.test.css', true);
+    assert.equal(result.titlebarTarget, false);
+    assert.equal(result.appLockTarget, true);
+    assert.ok(result.content.includes(LOGIN_TITLEBAR_RULE));
+    assert.ok(result.content.includes(WCO_LAYOUT_RULE));
+  });
+
   it('walks nested CSS files lazily without materializing a path list', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-titlebar-css-'));
     try {
@@ -66,7 +121,7 @@ describe('patch-titlebar-linux-css', () => {
     const result = patchStylesheetContent(ORIGINAL_RULE, 'compact-app-pc.test.css', true);
     assert.equal(result.titlebarTarget, true);
     assert.equal(result.appLockTarget, true);
-    assert.equal(result.content, patchStylesheet(ORIGINAL_RULE + LOGIN_TITLEBAR_RULE).content);
+    assert.equal(result.content, patchStylesheet(patchContent(ORIGINAL_RULE).content).content);
     assert.equal(patchStylesheetContent(ORIGINAL_RULE, 'nested.css').appLockTarget, false);
   });
 
@@ -98,10 +153,11 @@ describe('patch-titlebar-linux-css', () => {
     };
     try {
       assert.deepEqual(patchStylesheets(directory), {
-        titlebarTargets: 4, compactAppLockCss: true, defaultLoginAppLockCss: true,
+        titlebarTargets: 3, compactAppLockCss: true, defaultLoginAppLockCss: true,
       });
-      assert.deepEqual([...reads.values()], [1, 1, 1, 1, 1]);
-      assert.equal(writes.size, 4);
+      assert.deepEqual([...reads.values()], [1, 1, 1]);
+      assert.equal(reads.size, 3, 'only the three known top-level Zalo titlebar CSS bundles are read');
+      assert.equal(writes.size, 3);
       assert.ok([...writes.values()].every(count => count === 1));
       reads.clear();
       writes.clear();
@@ -113,9 +169,10 @@ describe('patch-titlebar-linux-css', () => {
       fs.readdirSync = readdirSync;
       fs.rmSync(directory, { recursive: true, force: true });
     }
-    assert.deepEqual([...reads.values()], [1, 1, 1, 1, 1]);
+    assert.deepEqual([...reads.values()], [1, 1, 1]);
+    assert.equal(reads.size, 3);
     assert.equal(writes.size, 0, 'the second pass must not rewrite patched stylesheets');
     assert.equal(readdir.get(directory), 1);
-    assert.equal(readdir.get(nested), 1);
+    assert.equal(readdir.has(nested), false, 'the CSS patcher must not recursively scan unrelated directories');
   });
 });
