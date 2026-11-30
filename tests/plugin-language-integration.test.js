@@ -28,10 +28,10 @@ describe('Language Core integration for plugin-owned dictionaries', () => {
     assert.equal(dictionary.plugin, 'advanced-settings');
     assert.equal(dictionary.messages['advanced-settings.menu.open'].vi, 'Cài đặt nâng cao');
     assert.equal(dictionary.messages['advanced-settings.menu.open'].en, 'Advanced Settings');
-    assert.equal(dictionary.messages['advanced-settings.withZalo'].en, 'Capture with Zalo');
-    assert.equal(dictionary.messages['advanced-settings.withoutZalo'].en, 'Capture without Zalo');
-    assert.equal(dictionary.messages['advanced-settings.withZalo'].vi, 'Chụp khi có Zalo');
-    assert.equal(dictionary.messages['advanced-settings.withoutZalo'].vi, 'Chụp khi không có Zalo');
+    assert.equal(dictionary.messages['advanced-settings.withZalo'].en, 'Screenshot with Zalo window');
+    assert.equal(dictionary.messages['advanced-settings.withoutZalo'].en, 'Screenshot WITHOUT Zalo window');
+    assert.equal(dictionary.messages['advanced-settings.withZalo'].vi, 'Chụp kèm với cửa sổ Zalo');
+    assert.equal(dictionary.messages['advanced-settings.withoutZalo'].vi, 'Chụp KHÔNG kèm cửa sổ Zalo');
     assert.match(menu, /registry\.registerSlot\('settings-menu'/);
     assert.match(menu, /render: \(React\) => React\.createElement/);
     assert.match(menu, /function AdvancedSettingsPanel/);

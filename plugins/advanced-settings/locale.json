@@ -63,16 +63,16 @@
       "en": "Capture delay in milliseconds."
     },
     "advanced-settings.withZalo": {
-      "vi": "Chụp khi có Zalo",
-      "en": "Capture with Zalo"
+      "vi": "Chụp kèm với cửa sổ Zalo",
+      "en": "Screenshot with Zalo window"
     },
     "advanced-settings.withZaloDescription": {
       "vi": "Khi cửa sổ Zalo đang hiển thị.",
       "en": "When the Zalo window is visible."
     },
     "advanced-settings.withoutZalo": {
-      "vi": "Chụp khi không có Zalo",
-      "en": "Capture without Zalo"
+      "vi": "Chụp KHÔNG kèm cửa sổ Zalo",
+      "en": "Screenshot WITHOUT Zalo window"
     },
     "advanced-settings.withoutZaloDescription": {
       "vi": "Sau khi ẩn cửa sổ Zalo.",
