@@ -104,7 +104,7 @@
       "category": "Network",
       "desktop": {
         "entry": {
-          "StartupWMClass": "Zalo"
+          "StartupWMClass": "zalo"
         }
       },
       "synopsis": "Zalo messaging app for Linux",
