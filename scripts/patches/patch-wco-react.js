@@ -178,12 +178,13 @@ function buildWcoTitlebarSync() {
     r.style.setProperty("--zalo-wco-left-width",n+"px");r.style.setProperty("--zalo-wco-right-width",a+"px");r.style.setProperty("--zalo-wco-height",h+"px");
     r.classList.toggle("wco-left-present",n>0);r.classList.toggle("wco-right-present",a>0);r.classList.toggle("wco-no-right-controls",a<=0);r.classList.toggle("wco-login-menu-below",n>0&&a>0);
     if(e&&e.classList.contains("image-show__title")){e.classList.remove("wco-main-titlebar","wco-left-overflow","wco-left-within-main-tab");}
-    else if(e&&e.classList.contains("locked")){e.classList.remove("wco-main-titlebar","wco-left-overflow","wco-left-within-main-tab");}
-    else if(e&&t){
-      const b=t.getBoundingClientRect().width,o=n>b;
-      e.classList.add("wco-main-titlebar");e.classList.toggle("wco-left-overflow",o);e.classList.toggle("wco-left-within-main-tab",n<b);t.classList.toggle("wco-left-overflow",o);
-      r.style.setProperty("--zalo-main-tab-width",b+"px");r.style.setProperty("--zalo-wco-left-excess",Math.max(0,n-b)+"px");
-      const c=window.__zaloWcoTitlebarResizeObserver;if(c){if(window.__zaloWcoObservedTitlebar!==e){if(window.__zaloWcoObservedTitlebar)c.unobserve(window.__zaloWcoObservedTitlebar);c.observe(e);window.__zaloWcoObservedTitlebar=e;}if(window.__zaloWcoObservedMainTab!==t){if(window.__zaloWcoObservedMainTab)c.unobserve(window.__zaloWcoObservedMainTab);c.observe(t);window.__zaloWcoObservedMainTab=t;}}
+    else if(e){
+      const m=t?Math.max(0,t.getBoundingClientRect().width):0,b=m||window.__zaloWcoMainTabWidth||0,o=b>0&&n>b;
+      if(m>0)window.__zaloWcoMainTabWidth=m;
+      const locked=e.classList.contains("locked");if(locked)e.classList.remove("wco-main-titlebar");else e.classList.add("wco-main-titlebar");
+      e.classList.toggle("wco-left-overflow",o);e.classList.toggle("wco-left-within-main-tab",b>0&&n>0&&n<b);if(t)t.classList.toggle("wco-left-overflow",o);
+      if(b>0)r.style.setProperty("--zalo-main-tab-width",b+"px");r.style.setProperty("--zalo-wco-left-excess",Math.max(0,n-b)+"px");
+      const c=window.__zaloWcoTitlebarResizeObserver;if(c){if(window.__zaloWcoObservedTitlebar!==e){if(window.__zaloWcoObservedTitlebar)c.unobserve(window.__zaloWcoObservedTitlebar);c.observe(e);window.__zaloWcoObservedTitlebar=e;}if(t&&window.__zaloWcoObservedMainTab!==t){if(window.__zaloWcoObservedMainTab)c.unobserve(window.__zaloWcoObservedMainTab);c.observe(t);window.__zaloWcoObservedMainTab=t;}}
     }
     if(typeof window.__zaloWcoSyncTheme==="function")window.__zaloWcoSyncTheme();
   };

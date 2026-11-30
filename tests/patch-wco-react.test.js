@@ -234,6 +234,16 @@ describe('patch-wco-react', () => {
     assert.equal(root.has('wco-right-present'), false);
     assert.equal(root.has('wco-login-menu-below'), false, 'a menu moved to the right must not be shifted below left-side controls');
 
+    titleBar.classList.add('locked');
+    elements['main-tab'] = null;
+    overlayListeners.get('geometrychange')();
+    assert.equal(titleBar.has('wco-left-overflow'), true, 'lock screen keeps the overflow state when left WCO exceeds main-tab');
+    assert.equal(titleBar.has('wco-left-within-main-tab'), false);
+    assert.equal(cssProperties.get('--zalo-main-tab-width'), '70px', 'lock screen reuses the measured main-tab width');
+    elements['main-tab'] = mainTab;
+    titleBar.classList.remove('locked');
+    overlayListeners.get('geometrychange')();
+
     areaWidth = 800;
     overlayListeners.get('geometrychange')();
     assert.equal(root.has('wco-right-present'), true, 'both WCO sides are detected');
@@ -274,7 +284,16 @@ describe('patch-wco-react', () => {
     titleBar.classList.add('locked');
     observers[0].callback();
     assert.equal(root.has('wco-enabled'), true);
-    assert.equal(titleBar.has('wco-main-titlebar'), false, 'Lock screen geometry belongs to AppLock patch');
+    assert.equal(titleBar.has('wco-main-titlebar'), false, 'lock screen must not use main-titlebar sizing');
+    assert.equal(titleBar.has('wco-left-within-main-tab'), false, 'zero left WCO is not treated as a left-side gap');
+
+    left = 32;
+    areaWidth = 968;
+    elements['main-tab'] = null;
+    overlayListeners.get('geometrychange')();
+    assert.equal(titleBar.has('wco-left-within-main-tab'), true, 'lock screen detects left WCO narrower than main-tab');
+    assert.equal(titleBar.has('wco-left-overflow'), false);
+    elements['main-tab'] = mainTab;
 
     visible = false;
     listeners.get('resize')();

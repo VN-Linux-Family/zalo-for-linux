@@ -60,7 +60,7 @@ describe('patch-titlebar-linux-css', () => {
   });
 
   it('fails when an existing WCO stylesheet marker does not match the expected patch', () => {
-    const content = `${WCO_LAYOUT_MARKER}:root{--legacy-layout:1}`;
+    const content = `${WCO_LAYOUT_MARKER}:root{--unexpected-layout:1}`;
     assert.throws(() => patchWcoTitlebarStylesheet(content), /existing WCO marker does not match/);
   });
 
@@ -71,7 +71,7 @@ describe('patch-titlebar-linux-css', () => {
     assert.equal(result.appLockTarget, true);
     assert.ok(result.content.includes(LOGIN_TITLEBAR_RULE));
     assert.ok(result.content.includes(WCO_LAYOUT_RULE));
-    assert.ok(result.content.includes('/* app-lock-title-left */'));
+    assert.ok(result.content.includes('/* app-lock-title-layout */'));
   });
 
   it('preserves the standalone CLI contract without requiring or applying App Lock CSS', () => {

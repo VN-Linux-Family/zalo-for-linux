@@ -17,6 +17,8 @@ describe('patch-app-lock-titlebar', () => {
     const result = patchContent(ORIGINAL);
     assert.equal(result.status, 'patched');
     assert.ok(result.content.includes('fa-Lock_24_Line'));
+    assert.ok(result.content.includes('className:"btn titlebar__menu__btn fa fa-Lock_24_Line "+s'));
+    assert.ok(result.content.includes('this.state.isFocus?"":"unfocus"'));
     assert.ok(result.content.includes('onClick:this._showAppLock.bind(this)'));
     assert.ok(result.content.includes('this.props.isPopupWindow||!this.props.status||this.props.status.isAppLock?null'));
     assert.ok(result.content.includes('calc(100vw - var(--zalo-wco-right-width,0px) - 46px)'));
@@ -29,7 +31,14 @@ describe('patch-app-lock-titlebar', () => {
   it('discovers the React alias instead of depending on a minified variable name', () => {
     const source = ORIGINAL.replaceAll('r.a', 'ReactAlias.a');
     const result = patchContent(source);
-    assert.ok(result.content.includes('ReactAlias.a.createElement(\"i\",{className:\"btn titlebar__menu__btn fa fa-Lock_24_Line\"'));
+    assert.ok(result.content.includes('ReactAlias.a.createElement(\"i\",{className:\"btn titlebar__menu__btn fa fa-Lock_24_Line \"+s'));
+    assert.doesNotThrow(() => new Function(result.content));
+  });
+
+  it('reuses the titlebar focus-state variable when webpack minifies it differently', () => {
+    const source = ORIGINAL.replace('const s=this.state.isFocus?"":"unfocus"', 'const o=this.state.isFocus?"":"unfocus"');
+    const result = patchContent(source);
+    assert.ok(result.content.includes('className:"btn titlebar__menu__btn fa fa-Lock_24_Line "+o'));
     assert.doesNotThrow(() => new Function(result.content));
   });
 
@@ -41,7 +50,7 @@ describe('patch-app-lock-titlebar', () => {
   });
 
   it('fails when an existing App Lock marker does not match the expected patch', () => {
-    const content = `${MARKER}const legacyLock=true;`;
+    const content = `${MARKER}const unexpectedLock=true;`;
     assert.throws(() => patchContent(content), /existing App Lock marker does not match/);
   });
 
@@ -170,11 +179,17 @@ describe('patch-app-lock-titlebar', () => {
     const first = patchStylesheet(css);
     assert.equal(first.status, 'patched');
     assert.ok(first.content.includes(HOVER_MARKER));
-    assert.ok(first.content.includes(':hover{background:var(--button-secondary-neutral-hover)}'));
+    assert.ok(first.content.includes(':hover{background:var(--button-secondary-neutral-hover);color:var(--text-primary)}'));
     assert.ok(first.content.includes(':active{background:var(--button-secondary-neutral-hover);transition:none}'));
     assert.ok(first.content.includes(LOCK_TITLE_MARKER));
     assert.ok(first.content.includes(':root.wco-enabled #titleBar.locked:not(.image-show__title)'));
-    assert.ok(first.content.includes('padding-left:var(--zalo-wco-left-width)!important;padding-right:var(--zalo-wco-right-width)!important'));
+    assert.ok(first.content.includes('#titleBar.locked:not(.image-show__title){left:0!important;right:var(--zalo-wco-right-width)!important;width:auto!important;padding-left:var(--zalo-wco-left-width)!important}'));
+    assert.ok(first.content.includes('.title-name{padding-left:0!important;padding-right:var(--zalo-wco-right-width)!important'));
+    assert.ok(first.content.includes('#titleBar.locked.wco-left-within-main-tab:not(.image-show__title){padding-left:calc(var(--zalo-main-tab-width) + 16px)!important}'));
+    assert.ok(!first.content.includes('.title-name{padding-left:calc(var(--zalo-main-tab-width) + 16px)'));
+    assert.ok(first.content.includes('#titleBar.wco-left-overflow:not(.image-show__title) .title-name'));
+    assert.ok(first.content.includes('left:50vw!important'));
+    assert.ok(first.content.includes('max-width:min(calc(100vw - var(--zalo-wco-left-width) - var(--zalo-wco-left-width) - 32px)'));
     assert.ok(!first.content.includes('wco-titlebar-layout'));
     assert.equal(patchStylesheet(first.content).status, 'already');
   });
@@ -192,6 +207,11 @@ describe('patch-app-lock-titlebar', () => {
       const appLockLeft = area.viewport - right - 46;
       assert.equal(appLockLeft, area.viewport - right - 46);
     }
+  });
+
+  it('moves AppLock to the left after overflowing left WCO only, keeping a WCO-sized gap', () => {
+    const css = patchStylesheet('.login{}').content;
+    assert.ok(css.includes(':root.wco-enabled.wco-no-right-controls #titleBar.wco-left-overflow:not(.locked):not(.image-show__title) .fa-Lock_24_Line{left:var(--zalo-wco-left-width)!important;right:auto!important}'));
   });
 
   it('fails closed when the titlebar insertion point is ambiguous or missing', () => {

@@ -8,12 +8,12 @@ const { APP_PC_DIST } = require('../utils/paths');
 
 const MARKER = '/*zalo-app-lock-titlebar*/';
 const HOVER_MARKER = '/* app-lock-titlebar-hover */';
-const LOCK_TITLE_MARKER = '/* app-lock-title-left */';
-const HOVER_RULE = `${HOVER_MARKER}.btn.titlebar__menu__btn.fa-Lock_24_Line:hover{background:var(--button-secondary-neutral-hover)}.btn.titlebar__menu__btn.fa-Lock_24_Line:active{background:var(--button-secondary-neutral-hover);transition:none}`;
-const LOCK_TITLE_RULE = `${LOCK_TITLE_MARKER}:root.wco-enabled #titleBar.locked:not(.image-show__title){left:0!important;right:var(--zalo-wco-right-width)!important;width:auto!important}:root.wco-enabled #titleBar.locked:not(.image-show__title) .title-name{padding-left:var(--zalo-wco-left-width)!important;padding-right:var(--zalo-wco-right-width)!important;box-sizing:border-box}`;
+const LOCK_TITLE_MARKER = '/* app-lock-title-layout */';
+const HOVER_RULE = `${HOVER_MARKER}.btn.titlebar__menu__btn.fa-Lock_24_Line:hover{background:var(--button-secondary-neutral-hover);color:var(--text-primary)}.btn.titlebar__menu__btn.fa-Lock_24_Line:active{background:var(--button-secondary-neutral-hover);transition:none}`;
+const LOCK_TITLE_RULE = `${LOCK_TITLE_MARKER}:root.wco-enabled #titleBar.locked:not(.image-show__title){left:0!important;right:var(--zalo-wco-right-width)!important;width:auto!important;padding-left:var(--zalo-wco-left-width)!important}:root.wco-enabled #titleBar.locked:not(.image-show__title) .title-name{padding-left:0!important;padding-right:var(--zalo-wco-right-width)!important;box-sizing:border-box}:root.wco-enabled #titleBar.locked.wco-left-within-main-tab:not(.image-show__title){padding-left:calc(var(--zalo-main-tab-width) + 16px)!important}:root.wco-enabled #titleBar.wco-left-overflow:not(.image-show__title) .title-name{position:absolute!important;left:50vw!important;right:auto!important;top:0!important;bottom:0!important;width:max-content!important;max-width:min(calc(100vw - var(--zalo-wco-left-width) - var(--zalo-wco-left-width) - 32px),calc(100vw - var(--zalo-wco-right-width) - var(--zalo-wco-right-width) - 32px))!important;padding-left:0!important;padding-right:0!important;box-sizing:border-box!important;transform:translateX(-50%)!important;text-align:center!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;display:flex!important;align-items:center!important;justify-content:center!important}:root.wco-enabled.wco-no-right-controls #titleBar.wco-left-overflow:not(.locked):not(.image-show__title) .fa-Lock_24_Line{left:var(--zalo-wco-left-width)!important;right:auto!important}:root.wco-enabled.wco-no-right-controls #titleBar.wco-left-overflow:not(.locked):not(.image-show__title) .title-name{max-width:min(calc(100vw - var(--zalo-wco-left-width) - var(--zalo-wco-left-width) - 124px),calc(100vw - var(--zalo-wco-right-width) - var(--zalo-wco-right-width) - 32px))!important}:root.wco-enabled.wco-right-present #titleBar.wco-left-overflow:not(.locked):not(.image-show__title) .title-name{max-width:min(calc(100vw - var(--zalo-wco-left-width) - var(--zalo-wco-left-width) - 32px),calc(100vw - var(--zalo-wco-right-width) - var(--zalo-wco-right-width) - 124px))!important}`;
 const INSERTION = ',null,this.state.pendingUpdate?';
-function buildLockButton(react) {
-  return `this.props.isPopupWindow||!this.props.status||this.props.status.isAppLock?null:${MARKER}${react}.createElement("i",{className:"btn titlebar__menu__btn fa fa-Lock_24_Line",style:{position:"fixed",left:"calc(100vw - var(--zalo-wco-right-width,0px) - 46px)",top:"0",width:"46px",minWidth:"46px",flex:"0 0 46px",height:"32px",maxHeight:"32px",display:"flex",alignItems:"center",justifyContent:"center",zIndex:3},onClick:this._showAppLock.bind(this)})`;
+function buildLockButton(react, focusClass) {
+  return `this.props.isPopupWindow||!this.props.status||this.props.status.isAppLock?null:${MARKER}${react}.createElement("i",{className:"btn titlebar__menu__btn fa fa-Lock_24_Line "+${focusClass},style:{position:"fixed",left:"calc(100vw - var(--zalo-wco-right-width,0px) - 46px)",top:"0",width:"46px",minWidth:"46px",flex:"0 0 46px",height:"32px",maxHeight:"32px",display:"flex",alignItems:"center",justifyContent:"center",zIndex:3},onClick:this._showAppLock.bind(this)})`;
 }
 
 function enclosingClass(node) {
@@ -34,7 +34,7 @@ function findRenders(root) {
 
 function patchContent(content) {
   if (content.includes(MARKER)) {
-    if (content.includes('className:"btn titlebar__menu__btn fa fa-Lock_24_Line"') && content.includes('--zalo-wco-right-width,0px') && content.includes('maxHeight:"32px"') && content.includes('_showAppLock.bind(this)')) {
+    if (content.includes('className:"btn titlebar__menu__btn fa fa-Lock_24_Line "+') && content.includes('this.state.isFocus') && content.includes('--zalo-wco-right-width,0px') && content.includes('maxHeight:"32px"') && content.includes('_showAppLock.bind(this)')) {
       return { content, status: 'already' };
     }
     throw new Error('patch-app-lock-titlebar: existing App Lock marker does not match the expected patch');
@@ -65,7 +65,9 @@ function patchContent(content) {
   );
   const react = createElement?.field('function')?.text().replace(/\.createElement$/, '');
   if (!react) throw new Error('patch-app-lock-titlebar: cannot identify React createElement alias');
-  const updated = source.replace(INSERTION, `,${buildLockButton(react)},this.state.pendingUpdate?`);
+  const focusClass = source.match(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*this\.state\.isFocus\s*\?\s*(["'])\2\s*:\s*(["'])unfocus\3/)?.[1];
+  if (!focusClass) throw new Error('patch-app-lock-titlebar: cannot identify titlebar focus-state class');
+  const updated = source.replace(INSERTION, `,${buildLockButton(react, focusClass)},this.state.pendingUpdate?`);
   const transformed = applyEdits(root, [render.replace(updated)]);
   const output = useSnippet
     ? content.slice(0, block.start) + transformed.slice('class '.length) + content.slice(block.end)
