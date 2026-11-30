@@ -125,6 +125,7 @@ function register(context = {}) {
     ipcMain,
     BrowserWindow,
     dialog,
+    appDir,
     screenshotPlugin,
     devMode
    });
@@ -136,7 +137,7 @@ function register(context = {}) {
 
  safeRegister('userscripts', () => {
   if (userscriptsPlugin && typeof userscriptsPlugin.register === 'function') {
-   userscriptsPlugin.register({ app, ipcMain, advancedSettings, dialog });
+   userscriptsPlugin.register({ app, ipcMain, advancedSettings, dialog, appDir });
   }
  });
 

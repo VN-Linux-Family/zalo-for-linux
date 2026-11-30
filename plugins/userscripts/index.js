@@ -305,11 +305,14 @@ function dispatch(method, args) {
   throw new Error('Unknown Userscripts request.');
 }
 
-function register({ app, ipcMain, advancedSettings: settings, dialog }) {
+function register({ app, ipcMain, advancedSettings: settings, dialog, appDir }) {
   advancedSettings = settings;
   if (dialog) injectedDialog = dialog;
-  const appRoot = typeof app.getAppPath === 'function' ? app.getAppPath() : path.resolve(__dirname, '..', '..');
-  allowedZaloPages = new Set(['index.html', 'child.html'].map((file) => path.resolve(appRoot, 'app', 'pc-dist', file)));
+  const zaloAppDir = appDir || path.join(
+    typeof app.getAppPath === 'function' ? app.getAppPath() : path.resolve(__dirname, '..', '..'),
+    'app'
+  );
+  allowedZaloPages = new Set(['index.html', 'child.html'].map((file) => path.resolve(zaloAppDir, 'pc-dist', file)));
   storePath = path.join(app.getPath('userData'), 'userscripts.json');
   registerIpc(ipcMain);
   if (advancedSettings && typeof advancedSettings.setUserscriptsHandler === 'function') {

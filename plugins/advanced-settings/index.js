@@ -5,7 +5,7 @@ const path = require('path');
 const { pathToFileURL, fileURLToPath } = require('url');
 const { createStore, AUDIO_EXTENSIONS, defaultSoundUrl, ERROR_CODES, createError } = require('./store');
 
-function register({ app, ipcMain, dialog, devMode }) {
+function register({ app, ipcMain, dialog, devMode, appDir }) {
   const store = createStore(app.getPath('userData'));
   if (!devMode || typeof devMode.getStatus !== 'function' || typeof devMode.setEnabled !== 'function') {
     throw new Error('Advanced Settings requires the Dev Mode plugin.');
@@ -106,9 +106,12 @@ function register({ app, ipcMain, dialog, devMode }) {
   const localeMessages = require('./locale.json').messages;
   const menuMessages = JSON.stringify({ ...localeMessages, ...require('../userscripts/locale.json').messages });
   const translate = (key) => { const entry = localeMessages['advanced-settings.' + key]; return entry ? entry[currentLocale] : key; };
-  const appRoot = typeof app.getAppPath === 'function' ? app.getAppPath() : path.resolve(__dirname, '..', '..');
+  const zaloAppDir = appDir || path.join(
+    typeof app.getAppPath === 'function' ? app.getAppPath() : path.resolve(__dirname, '..', '..'),
+    'app'
+  );
   const allowedZaloPages = new Set(['index.html', 'child.html'].map((file) =>
-    path.resolve(appRoot, 'app', 'pc-dist', file)));
+    path.resolve(zaloAppDir, 'pc-dist', file)));
   const isZaloPageUrl = (url) => {
     try {
       const parsed = new URL(url);
@@ -158,7 +161,7 @@ function register({ app, ipcMain, dialog, devMode }) {
     win.webContents.on('dom-ready', () => {
       const url = win.webContents.getURL();
       if (!isZaloPageUrl(url)) return;
-      if (path.resolve(fileURLToPath(url)) === path.resolve(appRoot, 'app', 'pc-dist', 'index.html') || !mainWindow || mainWindow.isDestroyed()) mainWindow = win;
+      if (path.resolve(fileURLToPath(url)) === path.resolve(zaloAppDir, 'pc-dist', 'index.html') || !mainWindow || mainWindow.isDestroyed()) mainWindow = win;
       const localizedMenuScript = 'window.__zaloAdvancedSettingsMessages = ' + menuMessages + ';\n' + menuScript;
       win.webContents.executeJavaScript(localizedMenuScript, true).catch((error) => {
         console.error('[advanced-settings] Cannot inject menu:', error.message);

@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { pathToFileURL } = require('node:url');
 const vm = require('node:vm');
 const { register } = require('../plugins/advanced-settings');
 const userscriptsPlugin = require('../plugins/userscripts');
@@ -16,6 +17,59 @@ function findPcDistAsset(pattern) {
   if (!fs.existsSync(pcDistDirectory)) return null;
   return fs.readdirSync(pcDistDirectory).find((name) => pattern.test(name)) || null;
 }
+
+test('Advanced Settings and Userscripts inject from the external AppImage app directory', () => {
+  const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-appimage-layout-'));
+  const appDir = path.join(runtimeDir, 'app');
+  const userData = path.join(runtimeDir, 'user-data');
+  const pagePath = path.join(appDir, 'pc-dist', 'index.html');
+  fs.mkdirSync(path.dirname(pagePath), { recursive: true });
+  fs.mkdirSync(userData, { recursive: true });
+  fs.writeFileSync(pagePath, '<!doctype html>');
+
+  try {
+    const app = new EventEmitter();
+    app.getPath = () => userData;
+    app.getAppPath = () => path.join(runtimeDir, 'resources', 'app.asar');
+    const handlers = new Map();
+    const ipcMain = { handle: (channel, handler) => handlers.set(channel, handler) };
+    const injected = [];
+    const webContents = new EventEmitter();
+    webContents.mainFrame = {};
+    webContents.getURL = () => pathToFileURL(pagePath).href;
+    webContents.executeJavaScript = (source) => {
+      injected.push(source);
+      return Promise.resolve();
+    };
+    const win = new EventEmitter();
+    win.webContents = webContents;
+    win.isDestroyed = () => false;
+    const advancedSettings = register({
+      app,
+      ipcMain,
+      appDir,
+      devMode: { getStatus: () => ({}), setEnabled: async () => ({}) }
+    });
+    const script = userscriptsPlugin.normalizeScript({
+      name: 'AppImage fixture',
+      code: '// ==UserScript==\n// @match https://chat.zalo.me/*\n// ==/UserScript==\nconsole.log("appimage");'
+    });
+    fs.writeFileSync(path.join(userData, 'userscripts.json'), JSON.stringify({ version: 1, scripts: [script] }));
+    userscriptsPlugin.register({ app, ipcMain, advancedSettings, appDir });
+
+    app.emit('browser-window-created', {}, win);
+    webContents.emit('dom-ready');
+
+    assert.equal(advancedSettings.getWindow(), win,
+      'the packaged Zalo index page is accepted as the native Settings window');
+    assert.ok(injected.some((source) => source.includes('__zaloAdvancedMenuInstalled')),
+      'Advanced Settings injects its native menu into the packaged renderer');
+    assert.ok(injected.some((source) => source.includes('console.log("appimage")')),
+      'Userscripts injects enabled scripts into the same packaged renderer');
+  } finally {
+    fs.rmSync(runtimeDir, { recursive: true, force: true });
+  }
+});
 
 test('native Settings RPC attaches to the Zalo window after DOM ready', async () => {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-advanced-settings-'));

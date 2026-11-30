@@ -23,6 +23,7 @@ describe('Language Core integration for plugin-owned dictionaries', () => {
 
   it('keeps Advanced Settings native and connects its Zalo menu to Language Core', () => {
     const main = read('plugins/advanced-settings/index.js');
+    const orchestrator = read('plugins/index.js');
     const menu = read('plugins/advanced-settings/inject-menu.js');
     const dictionary = JSON.parse(read('plugins/advanced-settings/locale.json'));
     assert.equal(dictionary.plugin, 'advanced-settings');
@@ -50,6 +51,8 @@ describe('Language Core integration for plugin-owned dictionaries', () => {
     assert.equal(dictionary.messages['advanced-settings.openManager'], undefined,
       'the launcher does not retain a redundant Open translation');
     assert.match(main, /mainWindow = win/);
+    assert.match(orchestrator, /advancedSettingsPlugin\.register\(\{[\s\S]*?appDir,/,
+      'Advanced Settings receives the resolved external Zalo app directory');
     assert.match(main, /dispatchRpc\(request\.method, request\.args\)/);
     assert.match(main, /\.\.\.require\('\.\.\/userscripts\/locale\.json'\)\.messages/);
     assert.match(menu, /function connectLanguageCore\(\)/);
@@ -76,6 +79,7 @@ describe('Language Core integration for plugin-owned dictionaries', () => {
     const menu = read('plugins/advanced-settings/inject-menu.js');
     const advanced = read('plugins/advanced-settings/index.js');
     const userscriptsMain = read('plugins/userscripts/index.js');
+    const orchestrator = read('plugins/index.js');
     const userscripts = JSON.parse(read('plugins/userscripts/locale.json'));
     assert.equal(userscripts.plugin, 'userscripts');
     assert.match(advanced, /\.\.\.require\('\.\.\/userscripts\/locale\.json'\)\.messages/);
@@ -94,6 +98,8 @@ describe('Language Core integration for plugin-owned dictionaries', () => {
     }
     assert.match(advanced, /setUserscriptsHandler/);
     assert.match(userscriptsMain, /advancedSettings\.getLocale\(\)/);
+    assert.match(orchestrator, /userscriptsPlugin\.register\(\{ app, ipcMain, advancedSettings, dialog, appDir \}\)/,
+      'Userscripts receives the same resolved Zalo app directory as Advanced Settings');
     assert.doesNotMatch(advanced, /new BrowserWindow\(/, 'the Userscripts page does not create its own window');
     assert.doesNotMatch(menu, /manager\.css|userscripts-manager\.css/);
     assert.match(userscriptsMain, /advancedSettings\.getLocale\(\)/);
