@@ -5,8 +5,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { patchContent, patchStylesheet, MARKER, HOVER_MARKER, LOCK_TITLE_MARKER } = require('../scripts/patches/patch-app-lock-titlebar');
+const { spawnSync } = require('node:child_process');
+const { patchContent, patchStylesheet, findTargets, resolvePrimaryLoginSharedWorkerTarget, MARKER, HOVER_MARKER, LOCK_TITLE_MARKER } = require('../scripts/patches/patch-app-lock-titlebar');
 const pluginRegistry = require('../scripts/patches/patch-plugin-component-registry');
+const { patchReactContent } = require('../scripts/patches/patch-wco-react');
 
 const ORIGINAL = 'class Titlebar{_showAppLock(){}render(){return r.a.createElement("div",{id:"titleBar"},null,this.state.pendingUpdate?r.a.createElement("div",null):null)}}';
 
@@ -52,12 +54,89 @@ describe('patch-app-lock-titlebar', () => {
       fs.mkdirSync(path.join(temp, 'lazy'));
       fs.writeFileSync(path.join(temp, 'compact-app-pc.test.js'), 'compact');
       fs.writeFileSync(path.join(temp, 'lazy', 'default-login-main-startup-shared-worker.test.js'), 'main');
+      fs.writeFileSync(path.join(temp, 'lazy', 'default-login-main-startup-shared-worker-znotification.test.js'), 'notification');
+      const entries = fs.readdirSync(temp, { withFileTypes: true });
+      const readdirSync = fs.readdirSync;
+      fs.readdirSync = (directory, ...args) => {
+        assert.notEqual(path.resolve(directory), path.resolve(temp), 'App Lock target lookup must reuse the PC root listing');
+        return readdirSync.call(fs, directory, ...args);
+      };
+      let targets;
+      try { targets = require('../scripts/patches/patch-app-lock-titlebar').findTargets(temp, entries); }
+      finally { fs.readdirSync = readdirSync; }
       assert.deepEqual(
-        require('../scripts/patches/patch-app-lock-titlebar').findTargets(temp).map(file => path.relative(temp, file)),
+        targets.map(file => path.relative(temp, file)),
         ['compact-app-pc.test.js', path.join('lazy', 'default-login-main-startup-shared-worker.test.js')]
       );
+      const primary = path.join(temp, 'lazy', 'default-login-main-startup-shared-worker.test.js');
+      fs.renameSync(primary, `${primary}.bak`);
+      assert.throws(() => findTargets(temp), /Expected one primary login shared-worker bundle/);
     } finally {
       fs.rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('validates exactly one primary login worker in the App Lock target resolver without rescanning supplied entries', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-app-lock-primary-resolver-'));
+    const lazy = path.join(directory, 'lazy');
+    try {
+      fs.mkdirSync(lazy);
+      const primary = 'default-login-main-startup-shared-worker.hash.js';
+      const notification = 'default-login-main-startup-shared-worker-znotification.hash.js';
+      const otherPrimary = 'default-login-main-startup-shared-worker.other.js';
+      fs.writeFileSync(path.join(lazy, primary), '');
+      fs.writeFileSync(path.join(lazy, notification), '');
+      fs.mkdirSync(path.join(lazy, 'default-login-main-startup-shared-worker-directory.js'));
+      const entries = fs.readdirSync(lazy, { withFileTypes: true });
+      const originalReaddir = fs.readdirSync;
+      fs.readdirSync = (target, ...args) => {
+        assert.notEqual(path.resolve(target), path.resolve(lazy), 'supplied lazy entries must avoid another directory scan');
+        return originalReaddir.call(fs, target, ...args);
+      };
+      try {
+        assert.equal(resolvePrimaryLoginSharedWorkerTarget(directory, entries), path.join(lazy, primary));
+        assert.throws(() => resolvePrimaryLoginSharedWorkerTarget(directory, entries.filter(entry => entry.name === notification)), /found 0/);
+        assert.throws(() => resolvePrimaryLoginSharedWorkerTarget(directory, [
+          ...entries.filter(entry => entry.name === primary),
+          { name: otherPrimary, isFile: () => true },
+        ]), /found 2/);
+      } finally {
+        fs.readdirSync = originalReaddir;
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves standalone CLI coverage and excludes the znotification split worker', () => {
+    const app = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-app-lock-standalone-'));
+    const pc = path.join(app, 'pc-dist');
+    const lazy = path.join(pc, 'lazy');
+    fs.mkdirSync(lazy, { recursive: true });
+    const compact = path.join(pc, 'compact-app-pc.fixture.js');
+    const primary = path.join(lazy, 'default-login-main-startup-shared-worker.fixture.js');
+    const notification = path.join(lazy, 'default-login-main-startup-shared-worker-znotification.fixture.js');
+    fs.writeFileSync(compact, ORIGINAL);
+    fs.writeFileSync(primary, ORIGINAL);
+    fs.writeFileSync(notification, ORIGINAL);
+    const compactCss = path.join(pc, 'compact-app-pc.fixture.css');
+    const loginCss = path.join(pc, 'default-login-startup.fixture.css');
+    fs.writeFileSync(compactCss, '.compact{}');
+    fs.writeFileSync(loginCss, '.login{}');
+    try {
+      const result = spawnSync(process.execPath, ['scripts/patches/patch-app-lock-titlebar.js'], {
+        cwd: path.resolve(__dirname, '..'),
+        env: { ...process.env, ZALO_APP_DIR: app },
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(fs.readFileSync(compact, 'utf8').includes(MARKER));
+      assert.ok(fs.readFileSync(primary, 'utf8').includes(MARKER));
+      assert.equal(fs.readFileSync(notification, 'utf8'), ORIGINAL);
+      assert.ok(fs.readFileSync(compactCss, 'utf8').includes(LOCK_TITLE_MARKER));
+      assert.ok(fs.readFileSync(loginCss, 'utf8').includes(LOCK_TITLE_MARKER));
+    } finally {
+      fs.rmSync(app, { recursive: true, force: true });
     }
   });
 
@@ -75,6 +154,18 @@ describe('patch-app-lock-titlebar', () => {
     assert.match(lockResult.content, /fa-Lock_24_Line/);
     assert.match(lockResult.content, /_showAppLock\.bind\(this\)/);
     assert.equal(patchContent(lockResult.content).status, 'already');
+  });
+
+  it('keeps WCO React and App Lock output identical when split across bundle groups', () => {
+    const themeModule = 'var modules={"theme-module-v2":function(e,t,n){const a=n("react");function getThemeSetting(){return {theme:"dark"}}const events={SETTING_UPDATED:"app_theme_setting_updated"};const THEME={DARK:"dark"};const useTheme=()=>{const[state,setState]=Object(a.useState)(()=>getThemeSetting());Object(a.useEffect)(()=>events.SETTING_UPDATED);const{theme:o}=state||{};return{themeSetting:state,theme:o,themeSettingOpt:1,token:null,isDark:o===THEME.DARK}};return useTheme()}};';
+    const original = themeModule + ORIGINAL;
+    const originalOrder = patchContent(patchReactContent(original).content).content;
+    const groupOrder = patchReactContent(patchContent(original).content).content;
+    assert.equal(groupOrder, originalOrder);
+  });
+
+  it('falls back to full AST discovery when an earlier string contains the method token', () => {
+    assert.equal(patchContent('const marker="_showAppLock(";' + ORIGINAL).status, 'patched');
   });
 
   it('adds the Windows titlebar hover and pressed feedback once', () => {

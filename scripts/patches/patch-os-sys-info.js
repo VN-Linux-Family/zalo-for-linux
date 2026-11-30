@@ -8,7 +8,15 @@ const OS_SYS_INFO_DIR = path.join(NATIVELIBS_DIR, 'os-sys-info');
 const NODE_BINARY = 'os_sys_info.node';
 const NODE_BINARY_SRC = 'os-sys-info.node';
 
-async function main() {
+function patchMainContent(mainContent) {
+  const targetPattern = '"win32"!==process.platform&&"darwin"!==process.platform';
+  const replacement = '"win32"!==process.platform&&"darwin"!==process.platform&&"linux"!==process.platform';
+  if (mainContent.includes(replacement)) return { content: mainContent, status: 'already' };
+  if (!mainContent.includes(targetPattern)) return { content: mainContent, status: 'not-target' };
+  return { content: mainContent.replace(targetPattern, replacement), status: 'patched' };
+}
+
+async function main({ skipGroupedMainJs = false } = {}) {
   logger.info('Installing os-sys-info native addon...');
 
   const fallbackNode = path.join(OS_SYS_INFO_DIR, 'target', 'release', NODE_BINARY_SRC);
@@ -47,13 +55,11 @@ async function main() {
   }
 
   const mainJsPath = path.join(APP_MAIN_DIST, 'main.js');
-  if (fs.existsSync(mainJsPath)) {
-    let mainContent = fs.readFileSync(mainJsPath, 'utf8');
-    const targetPattern = '"win32"!==process.platform&&"darwin"!==process.platform';
-    const replacement = '"win32"!==process.platform&&"darwin"!==process.platform&&"linux"!==process.platform';
-    if (mainContent.includes(targetPattern)) {
-      mainContent = mainContent.replace(targetPattern, replacement);
-      fs.writeFileSync(mainJsPath, mainContent, 'utf8');
+  if (!skipGroupedMainJs && fs.existsSync(mainJsPath)) {
+    const original = fs.readFileSync(mainJsPath, 'utf8');
+    const result = patchMainContent(original);
+    if (result.content !== original) {
+      fs.writeFileSync(mainJsPath, result.content, 'utf8');
       logger.dim('Patched main-dist/main.js to enable osSysInfo on Linux');
     }
   }
@@ -65,4 +71,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { main };
+module.exports = { main, patchMainContent };

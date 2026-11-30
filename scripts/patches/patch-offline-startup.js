@@ -443,10 +443,14 @@ function patchAuthBundle(source) {
 
 function logPatchResult(label, target, status) {
   if (status === 'patched') logger.dim(`Patched ${label} in ${target}`);
+  else if (status === 'grouped') logger.info(`${label} already handled in its existing bundle group (${target})`);
   else logger.info(`${label} already present in ${target}; no changes needed`);
 }
 
-async function main(appDir = process.env.ZALO_APP_DIR || APP_DIR) {
+async function main(appDirOrOptions = process.env.ZALO_APP_DIR || APP_DIR) {
+  const options = appDirOrOptions && typeof appDirOrOptions === 'object' ? appDirOrOptions : {};
+  const appDir = typeof appDirOrOptions === 'string' ? appDirOrOptions : (process.env.ZALO_APP_DIR || APP_DIR);
+  const { skipGroupedBundle = false, skipGroupedPreload = false } = options;
   logger.info('Patching Offline startup integration...');
   try {
     const pc = path.join(appDir, 'pc-dist');
@@ -460,18 +464,24 @@ async function main(appDir = process.env.ZALO_APP_DIR || APP_DIR) {
       if (!fs.existsSync(filePath)) throw new Error('Offline startup target not found: ' + filePath);
     }
 
-    const bundles = resolveLazyLoginBundles(pc);
-    if (bundles.length !== 1) {
+    const bundles = skipGroupedBundle ? [] : resolveLazyLoginBundles(pc);
+    if (!skipGroupedBundle && bundles.length !== 1) {
       throw new Error('Offline startup: expected exactly one authentication bundle');
     }
 
     // Prepare all outputs first. The patch never resolves, reads or copies a
     // plugin file: the offline plugin supplies its renderer through its own IPC.
-    const bundlePath = bundles[0];
-    const originalBundle = fs.readFileSync(bundlePath, 'utf8');
-    const patchedBundle = patchAuthBundle(originalBundle);
-    const bundleStatus = patchedBundle === originalBundle ? 'already' : 'patched';
-    const preload = patchPreloadContent(fs.readFileSync(preloadPath, 'utf8'));
+    const bundlePath = skipGroupedBundle ? 'primary login shared worker (grouped)' : bundles[0];
+    let patchedBundle = null;
+    let bundleStatus = 'grouped';
+    if (!skipGroupedBundle) {
+      const originalBundle = fs.readFileSync(bundlePath, 'utf8');
+      patchedBundle = patchAuthBundle(originalBundle);
+      bundleStatus = patchedBundle === originalBundle ? 'already' : 'patched';
+    }
+    const preload = skipGroupedPreload
+      ? { content: null, status: 'grouped' }
+      : patchPreloadContent(fs.readFileSync(preloadPath, 'utf8'));
     const sharedPreload = patchSharedPreloadContent(fs.readFileSync(sharedPreloadPath, 'utf8'));
     const pages = pagePaths.map(filePath => ({
       filePath,

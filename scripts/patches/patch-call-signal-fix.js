@@ -45,22 +45,29 @@ function patchContent(content) {
   return { content: out, missing };
 }
 
-async function main(pcDistDir = APP_PC_DIST) {
+async function main(pcDistDir = APP_PC_DIST, {
+  skipGroupedRequiredBundles = false,
+  skipGroupedWorkerBundles = false,
+} = {}) {
   if (!fs.existsSync(pcDistDir)) {
     throw new Error('call-signal fix: pc-dist directory not found: ' + pcDistDir);
   }
 
   // The call controller lives in the main renderer and the login/startup
   // worker. Zalo 26.11.20 dropped it from search-worker and sync-v2-sub-worker.
-  const required = [
+  const required = skipGroupedRequiredBundles ? [] : [
     ...fs.readdirSync(pcDistDir).filter(f => /^compact-app-pc\..*\.js$/.test(f)).map(f => path.join(pcDistDir, f)),
     ...resolveLazyLoginBundles(pcDistDir),
   ];
-  const optional = fs.readdirSync(pcDistDir)
+  // Search and Sync workers are also read by their owning PC groups. Their
+  // current 26.11.20 bundles have no call-signal target, so Wave 2 must not
+  // reopen them after those groups have completed. Standalone CLI keeps the
+  // historical optional-worker discovery and patch behavior.
+  const optional = skipGroupedWorkerBundles ? [] : fs.readdirSync(pcDistDir)
     .filter(f => /^(search-worker|sync-v2-sub-worker)\..*\.js$/.test(f))
     .map(f => path.join(pcDistDir, f));
 
-  if (required.length < 2) {
+  if (!skipGroupedRequiredBundles && required.length < 2) {
     throw new Error('call-signal fix: compact-app-pc or default-login bundle not found');
   }
 

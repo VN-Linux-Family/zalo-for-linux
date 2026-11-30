@@ -48,9 +48,8 @@ const PATCHES = [
   'patch-zlang',
 ];
 
-// Disjoint target-file groups: patches sharing a mutable bundle (e.g. main-dist/main.js
-// or pc-dist/*) run sequentially inside a single group to prevent lost updates,
-// while disjoint groups execute in parallel via a memory-bounded worker pool.
+// Each group owns its target bundle; patches may be registered in several groups
+// when their transformations apply to different bundles. Groups run in parallel.
 const DISJOINT_GROUPS = [
   {
     type: 'fn',
@@ -71,6 +70,12 @@ const DISJOINT_GROUPS = [
       'patch-auto-theme',
       'patch-zadark-keep',
       'patch-linux-guards',
+      'patch-wco-react',
+      'patch-offline-startup',
+      'patch-xdg-user-dirs',
+      'patch-network-and-sync-fix',
+      'patch-flatpak-file-transfer',
+      'patch-devtools',
     ],
   },
   {
@@ -79,7 +84,7 @@ const DISJOINT_GROUPS = [
     label: 'main-dist: compact-app.js',
     module: '../utils/patch-groups.js',
     exportName: 'runCompactAppGroup',
-    patches: [],
+    patches: ['patch-auto-launch', 'patch-quit-no-show', 'patch-shell-open-linux', 'patch-xdg-user-dirs', 'patch-flatpak-file-transfer', 'patch-devtools'],
   },
   {
     type: 'fn',
@@ -88,7 +93,7 @@ const DISJOINT_GROUPS = [
     module: '../utils/patch-groups.js',
     exportName: 'runPcDistBundleGroup',
     args: ['compact-app-pc'],
-    patches: ['patch-zalo-language-bridge', 'patch-plugin-component-registry', 'patch-zcall-callgate', 'patch-disk-space', 'patch-zocr-pc-dist'],
+    patches: ['patch-plugin-component-registry', 'patch-zalo-language-bridge', 'patch-zcall-callgate', 'patch-disk-space', 'patch-zocr-pc-dist', 'patch-wco-react', 'patch-app-lock-titlebar', 'patch-call-signal-fix', 'patch-xdg-user-dirs', 'patch-network-and-sync-fix'],
   },
   {
     type: 'fn',
@@ -97,7 +102,7 @@ const DISJOINT_GROUPS = [
     module: '../utils/patch-groups.js',
     exportName: 'runPcDistBundleGroup',
     args: ['lazy-login'],
-    patches: [],
+    patches: ['patch-plugin-component-registry', 'patch-zalo-language-bridge', 'patch-zcall-callgate', 'patch-disk-space', 'patch-zocr-pc-dist', 'patch-wco-react', 'patch-app-lock-titlebar', 'patch-offline-startup', 'patch-call-signal-fix', 'patch-xdg-user-dirs', 'patch-network-and-sync-fix'],
   },
   {
     type: 'fn',
@@ -106,7 +111,7 @@ const DISJOINT_GROUPS = [
     module: '../utils/patch-groups.js',
     exportName: 'runPcDistBundleGroup',
     args: ['search-worker'],
-    patches: [],
+    patches: ['patch-zcall-callgate', 'patch-disk-space', 'patch-zocr-pc-dist', 'patch-xdg-user-dirs', 'patch-network-and-sync-fix'],
   },
   {
     type: 'fn',
@@ -115,7 +120,7 @@ const DISJOINT_GROUPS = [
     module: '../utils/patch-groups.js',
     exportName: 'runPcDistBundleGroup',
     args: ['sync-v2-sub-worker'],
-    patches: [],
+    patches: ['patch-zcall-callgate', 'patch-disk-space', 'patch-zocr-pc-dist', 'patch-xdg-user-dirs', 'patch-network-and-sync-fix'],
   },
   { type: 'patch', name: 'patch-sqlite3', label: 'patch-sqlite3' },
   { type: 'patch', name: 'patch-file-utilities', label: 'patch-file-utilities' },
@@ -135,10 +140,8 @@ const DISJOINT_GROUPS = [
 // Patches that mutate multiple bundles or touch compact-app.js run sequentially after Wave 1.
 const CROSS_CUTTING_PATCHES = [
   'patch-titlebar-linux-css',
-  'patch-wco-react',
-  'patch-app-lock-titlebar',
-  // Writes the lazy login bundle, which pc-dist-lazy-login patches in parallel
-  // during wave 1; running it there loses one side's edits.
+  // Shared login pages and HTML startup fallback remain sequential after the
+  // primary lazy worker has been processed by its owning group.
   'patch-offline-startup',
   // Rewrites preload-render.js and compact-app-preload.js, which group-main-dist
   // patches in wave 1 (pasting-img, auto theme, Wayland titlebar). In parallel a
@@ -146,10 +149,9 @@ const CROSS_CUTTING_PATCHES = [
   'patch-zalo-language-transport',
   'patch-call-signal-fix',
   'patch-xdg-user-dirs',
+  // Only the ungrouped SQLite support bundles remain here; main.js, PC workers
+  // and the lazy main-startup bundle receive this transform in their groups.
   'patch-network-and-sync-fix',
-  'patch-flatpak-file-transfer',
-  // canOpenDevTools lives in both main.js and compact-app.js.
-  'patch-devtools',
 ];
 
 function runPatch(name, args = [], task = false) {
@@ -172,6 +174,27 @@ function runPatch(name, args = [], task = false) {
   }
 }
 
+function createWave2Tasks() {
+  return CROSS_CUTTING_PATCHES.map(name => ({
+    type: 'patch',
+    name,
+    label: name,
+    // XDG's group-owned targets are transformed in their existing file passes;
+    // keep its broad discovery scan for remaining bundles without rereading them.
+    args: name === 'patch-xdg-user-dirs'
+      ? [{ excludeGroupedPcBundles: true, excludeGroupedMainDistBundles: true, excludeGroupedCompactApp: true, excludeFlatpakCompactAppPreload: true }]
+      : name === 'patch-offline-startup'
+        ? [{ skipGroupedBundle: true, skipGroupedPreload: true }]
+        : name === 'patch-zalo-language-transport'
+          ? [undefined, { batchFlatpak: true, batchXdg: true }]
+        : name === 'patch-call-signal-fix'
+          ? [undefined, { skipGroupedRequiredBundles: true, skipGroupedWorkerBundles: true }]
+          : name === 'patch-network-and-sync-fix'
+            ? [{ skipGroupedTargets: true, skipGroupedStartup: true }]
+          : [],
+  }));
+}
+
 async function main() {
   if (!fs.existsSync(APP_DIR)) {
     throw new Error(`Target app directory not found: ${APP_DIR}. Please run "npm run extract" first.`);
@@ -186,7 +209,7 @@ async function main() {
 
   await runBoundedPool(DISJOINT_GROUPS, { verbose });
 
-  const wave2Tasks = CROSS_CUTTING_PATCHES.map(name => ({ type: 'patch', name, label: name }));
+  const wave2Tasks = createWave2Tasks();
   await runBoundedPool(wave2Tasks, { maxWorkers: 1, verbose });
 
   // Without it Zalo would look for ZaloCall.exe / ZaloHelper.app: no calls at all.
@@ -205,4 +228,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, PATCHES, DISJOINT_GROUPS, CROSS_CUTTING_PATCHES, runPatch };
+module.exports = { main, PATCHES, DISJOINT_GROUPS, CROSS_CUTTING_PATCHES, runPatch, createWave2Tasks };

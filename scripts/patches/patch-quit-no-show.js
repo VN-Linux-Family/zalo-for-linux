@@ -18,9 +18,17 @@ const { APP_DIR } = require('../utils/paths');
  */
 const SHOW_RE = /(this\.signalBeforeQuitToRender\(\),[\w$]+\)return void this\.quit\(\);)([\w$]+)\|\|this\.mainWindow\.show\(\)/g;
 const PATCHED = '||"linux"===process.platform||this.mainWindow.show()';
+const AST_PATCHED = '"linux" === process.platform';
+
+function isAlreadyPatched(content) {
+ // The main-dist group applies its AST edit and then the legacy fallback step;
+ // preserve that first-pass output, but treat both formatted guards as complete.
+ const occurrences = content.split(AST_PATCHED).length - 1;
+ return content.includes(PATCHED) || occurrences >= 2;
+}
 
 function patchQuitContent(content) {
- if (content.includes(PATCHED)) return content;
+ if (isAlreadyPatched(content)) return content;
  try {
   const root = parseAst(content);
   const match = root.find('$COND || this.mainWindow.show()');
@@ -37,7 +45,7 @@ function patchQuitContent(content) {
 
 function patchFile(filePath) {
  const content = fs.readFileSync(filePath, 'utf8');
- if (content.includes(PATCHED)) return false;
+ if (isAlreadyPatched(content)) return false;
  const updated = patchQuitContent(content);
  if (updated === content) return false;
  fs.writeFileSync(filePath, updated, 'utf8');
@@ -74,7 +82,7 @@ async function main(appDir = APP_DIR) {
 }
 
 function collectEdits(content, root) {
- if (content.includes(PATCHED)) return { edits: [] };
+ if (isAlreadyPatched(content)) return { edits: [] };
  const match = root.find('$COND || this.mainWindow.show()');
  if (match) {
   const cond = match.getMatch('COND').text();
@@ -87,4 +95,4 @@ if (require.main === module) {
  main();
 }
 
-module.exports = { main, patchQuitContent, patchFile, collectEdits };
+module.exports = { main, patchQuitContent, patchFile, collectEdits, isAlreadyPatched, PATCHED, AST_PATCHED };

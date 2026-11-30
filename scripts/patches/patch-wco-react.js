@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const logger = require('../utils/logger');
-const { parseAst, applyEdits } = require('../utils/ast-transform');
+const { parseAst, applyEdits, extractEnclosingBlock } = require('../utils/ast-transform');
 const { APP_MAIN_DIST, APP_PC_DIST } = require('../utils/paths');
 
 const IPC_CHANNEL = 'zalo-wco-theme';
@@ -21,7 +21,42 @@ const ${REACT_MARKER}=()=>{
 };`;
 }
 
-function findThemeHookModuleId(content, root = parseAst(content)) {
+function hasThemeHookSignature(content) {
+  return content.includes('getThemeSetting') && content.includes('SETTING_UPDATED') &&
+    content.includes('THEME.DARK') && content.includes('isDark') &&
+    content.includes('useState') && content.includes('useEffect');
+}
+
+function findThemeHookModule(content, suppliedRoot) {
+  if (!hasThemeHookSignature(content)) throw new Error('WCO React patch: expected one unique Zalo theme hook implementation, found 0');
+  if (!suppliedRoot) {
+    const matches = [];
+    let index = 0;
+    while ((index = content.indexOf('SETTING_UPDATED', index)) !== -1) {
+      const block = extractEnclosingBlock(content, index, { levels: 2 });
+      index += 'SETTING_UPDATED'.length;
+      if (!block || !hasThemeHookSignature(block.snippet)) continue;
+      const before = content.slice(Math.max(0, block.start - 256), block.start);
+      const header = before.match(/((?:"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[A-Za-z_$][\w$]*|\d+)\s*:\s*function\s*\([^)]*\))\s*$/)?.[1];
+      if (!header) continue;
+      const key = /^((?:"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[A-Za-z_$][\w$]*|\d+))\s*:/.exec(header)?.[1];
+      if (!key) continue;
+      let id = key;
+      if (key.startsWith('"')) id = JSON.parse(key);
+      else if (key.startsWith("'")) id = key.slice(1, -1);
+      const moduleSource = header.slice(key.length + 1).trim() + block.snippet;
+      const root = parseAst(moduleSource);
+      const module = root.findAll({ rule: { kind: 'function_expression' } })[0];
+      if (module) matches.push({ id, block, header: header.slice(key.length + 1).trim(), module, root, signature: module.text() });
+    }
+    if (!matches.length) return findThemeHookModule(content, parseAst(content));
+    if (matches.some(match => match.signature !== matches[0].signature)) {
+      throw new Error(`WCO React patch: expected one unique Zalo theme hook implementation, found ${matches.length}`);
+    }
+    return matches[0];
+  }
+
+  const root = suppliedRoot;
   // Search inside each webpack module function, not a fixed byte window after its
   // header. A neighboring module can otherwise satisfy the signature and make us
   // import an unrelated component as a hook (which crashes the titlebar render).
@@ -38,40 +73,65 @@ function findThemeHookModuleId(content, root = parseAst(content)) {
     if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
       try { id = JSON.parse(key); } catch (_) { id = key.slice(1, -1); }
     }
-    return { id, signature: module.text() };
+    return { id, module, signature: module.text() };
   }).filter(Boolean);
 
   if (!matches.length || matches.some(match => match.signature !== matches[0].signature)) {
     throw new Error(`WCO React patch: expected one unique Zalo theme hook implementation, found ${matches.length}`);
   }
-  // Some Zalo bundles embed the same hook under more than one webpack ID.
-  // Identical implementations are interchangeable; differing matches fail closed.
-  return matches[0].id;
+  return { id: matches[0].id, module: matches[0].module, block: null, header: null, root };
+}
+
+function findThemeHookModuleId(content, root) {
+  return findThemeHookModule(content, root).id;
 }
 const MAIN_LISTENER = `\n;(() => {\n  const { ipcMain: ${MAIN_MARKER}, BrowserWindow: __zaloWcoBrowserWindow } = require('electron');\n  ${MAIN_MARKER}.on('${IPC_CHANNEL}', (_event, symbolColor) => {\n    if (typeof symbolColor !== 'string' || !/^(#[0-9a-f]{3,8}|rgba?\\([^)]*\\)|hsla?\\([^)]*\\))$/i.test(symbolColor)) return;\n    for (const win of __zaloWcoBrowserWindow.getAllWindows()) {\n      try {\n        if (!win || win.isDestroyed() || win.__zaloPhotoViewer === true || typeof win.setTitleBarOverlay !== 'function') continue;\n        win.setTitleBarOverlay({ color: 'rgba(0,0,0,0)', symbolColor });\n      } catch (_) {}\n    }\n  });\n})();\n`;
 
 function patchMainContent(content) {
   if (content.includes(MAIN_MARKER)) return { content, status: 'already' };
   const updated = content + MAIN_LISTENER;
-  parseAst(updated);
   return { content: updated, status: 'patched' };
 }
 
 function patchPreloadContent(content) {
   if (content.includes('setWcoTheme:{apiKey:"zalo-wco-theme"')) return { content, status: 'already' };
-  const root = parseAst(content);
-  const objects = root.findAll({ rule: { kind: 'object' } }).filter(object =>
+  const findApiObjects = root => root.findAll({ rule: { kind: 'object' } }).filter(object =>
     object.children().some(node => node.kind() === 'pair' && node.field('key')?.text().replace(/["']/g, '') === 'getAppVisibilityStatus')
   );
+  const patchObject = object => {
+    const visibility = object.children().find(node => node.kind() === 'pair' && node.field('key')?.text().replace(/["']/g, '') === 'getAppVisibilityStatus');
+    const typePair = visibility.field('value')?.findAll({ rule: { kind: 'pair' } }).find(pair => pair.field('key')?.text().replace(/[\"']/g, '') === 'type');
+    const type = typePair?.field('value')?.text();
+    const enumPrefix = type && type.replace(/\.(REQUEST|RAW_SEND|NOTIFY|SUBSCRIBE|UNSUBSCRIBE)$/, '');
+    if (!enumPrefix) throw new Error('WCO React patch: cannot identify preload IPC type enum');
+    return object.text().replace(/}\s*$/, `,setWcoTheme:{apiKey:"${IPC_CHANNEL}",type:${enumPrefix}.RAW_SEND}}`);
+  };
+
+  const seenBlocks = new Set();
+  let fastMatch = null;
+  const matches = [];
+  let anchor = -1;
+  while ((anchor = content.indexOf('getAppVisibilityStatus', anchor + 1)) !== -1) {
+    const block = extractEnclosingBlock(content, anchor, { levels: 1 });
+    if (!block) continue;
+    const key = `${block.start}:${block.end}`;
+    if (seenBlocks.has(key)) continue;
+    seenBlocks.add(key);
+    const root = parseAst(`(${block.snippet})`);
+    const objects = findApiObjects(root);
+    if (objects.length) matches.push({ block, root, objects });
+    if (objects.length === 1) fastMatch = { block, root, object: objects[0] };
+  }
+  if (matches.length === 1 && matches[0].objects.length === 1 && fastMatch) {
+    const { block, root, object } = fastMatch;
+    const updated = applyEdits(root, [object.replace(patchObject(object))]).slice(1, -1);
+    return { content: content.slice(0, block.start) + updated + content.slice(block.end), status: 'patched' };
+  }
+
+  const root = parseAst(content);
+  const objects = findApiObjects(root);
   if (objects.length !== 1) throw new Error(`WCO React patch: expected one preload API map, found ${objects.length}`);
-  const object = objects[0];
-  const visibility = object.children().find(node => node.kind() === 'pair' && node.field('key')?.text().replace(/["']/g, '') === 'getAppVisibilityStatus');
-  const typePair = visibility.field('value')?.findAll({ rule: { kind: 'pair' } }).find(pair => pair.field('key')?.text().replace(/[\"']/g, '') === 'type');
-  const type = typePair?.field('value')?.text();
-  const enumPrefix = type && type.replace(/\.(REQUEST|RAW_SEND|NOTIFY|SUBSCRIBE|UNSUBSCRIBE)$/, '');
-  if (!enumPrefix) throw new Error('WCO React patch: cannot identify preload IPC type enum');
-  const updatedObject = object.text().replace(/}\s*$/, `,setWcoTheme:{apiKey:"${IPC_CHANNEL}",type:${enumPrefix}.RAW_SEND}}`);
-  return { content: applyEdits(root, [object.replace(updatedObject)]), status: 'patched' };
+  return { content: applyEdits(root, [objects[0].replace(patchObject(objects[0]))]), status: 'patched' };
 }
 
 function stringValues(node) {
@@ -93,15 +153,10 @@ const THEME_HOOK_MARKER = '__zaloWcoThemeHookSync';
 
 function patchReactContent(content) {
   if (content.includes(THEME_HOOK_MARKER)) return { content, status: 'already' };
-  const root = parseAst(content);
-  const themeModuleId = findThemeHookModuleId(content, root);
-  const modulePair = root.findAll({ rule: { kind: 'pair' } }).find(pair => {
-    const key = pair.field('key')?.text().replace(/["']/g, '');
-    return key === themeModuleId;
-  });
-  if (!modulePair) throw new Error(`WCO React patch: theme hook module ${themeModuleId} not found`);
-
-  const module = modulePair.field('value');
+  if (!hasThemeHookSignature(content)) {
+    throw new Error('WCO React patch: expected one unique Zalo theme hook implementation, found 0');
+  }
+  const { module, block, header, root } = findThemeHookModule(content);
   const hook = module.findAll({ rule: { kind: 'arrow_function' } }).find(fn =>
     /isDark\s*:/.test(fn.text()) && /THEME\.DARK/.test(fn.text()) && /return\s*\{/.test(fn.text())
   );
@@ -125,20 +180,40 @@ function patchReactContent(content) {
   const hookAt = moduleSource.indexOf(hookSource);
   if (hookAt < 0) throw new Error('WCO React patch: cannot locate theme hook source');
   const updatedModule = moduleSource.slice(0, hookAt) + updatedHook + moduleSource.slice(hookAt + hookSource.length);
-  const pairSource = modulePair.text();
-  const moduleAt = pairSource.indexOf(moduleSource);
-  if (moduleAt < 0) throw new Error('WCO React patch: cannot locate theme module source');
-  const updatedPair = pairSource.slice(0, moduleAt) + updatedModule + pairSource.slice(moduleAt + moduleSource.length);
-  const updated = applyEdits(root, [modulePair.replace(updatedPair)]);
-  parseAst(updated);
+  parseAst(updatedModule);
+  let updated;
+  if (block) {
+    const updatedBody = updatedModule.slice(header.length);
+    updated = content.slice(0, block.start) + updatedBody + content.slice(block.end);
+  } else {
+    const modulePair = module.parent();
+    const pairSource = modulePair.text();
+    const moduleAt = pairSource.indexOf(moduleSource);
+    if (moduleAt < 0) throw new Error('WCO React patch: cannot locate theme module source');
+    const updatedPair = pairSource.slice(0, moduleAt) + updatedModule + pairSource.slice(moduleAt + moduleSource.length);
+    updated = applyEdits(root, [modulePair.replace(updatedPair)]);
+    parseAst(updated);
+  }
   return { content: updated, status: 'patched' };
+}
+
+function patchLoginStartupContent(content) {
+  if (!hasThemeHookSignature(content)) return { content, status: 'skipped' };
+  try {
+    return patchReactContent(content);
+  } catch (error) {
+    if (String(error && error.message).includes('expected one unique Zalo theme hook implementation, found 0')) {
+      return { content, status: 'skipped' };
+    }
+    throw error;
+  }
 }
 
 function patchFile(filePath, transform) {
   if (!fs.existsSync(filePath)) throw new Error(`WCO React patch: file not found: ${filePath}`);
   const original = fs.readFileSync(filePath, 'utf8');
   const result = transform(original);
-  fs.writeFileSync(filePath, result.content, 'utf8');
+  if (result.content !== original) fs.writeFileSync(filePath, result.content, 'utf8');
   return result.status;
 }
 
@@ -150,9 +225,9 @@ function findCompactTargets(directory) {
     .sort();
 }
 
-function findLazyTargets(directory) {
+function findLazyTargets(directory, entries) {
   if (!fs.existsSync(directory)) return [];
-  return fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+  return (entries || fs.readdirSync(directory, { withFileTypes: true })).flatMap(entry => {
     const file = path.join(directory, entry.name);
     if (entry.isDirectory()) return findLazyTargets(file);
     return entry.isFile() && entry.name.endsWith('.js') &&
@@ -160,34 +235,33 @@ function findLazyTargets(directory) {
   });
 }
 
+function findLoginStartupFallbackTargets(directory, entries) {
+  return findLazyTargets(directory, entries)
+    .filter(file => /^login-startup\./.test(path.basename(file)));
+}
+
 async function main() {
   const mainPath = path.join(APP_MAIN_DIST, 'main.js');
   const preloadPath = path.join(APP_MAIN_DIST, 'preload-render.js');
-  patchFile(mainPath, patchMainContent);
+  const mainStatus = patchFile(mainPath, patchMainContent);
   patchFile(preloadPath, patchPreloadContent);
   const targets = [...findCompactTargets(APP_PC_DIST), ...findLazyTargets(path.join(APP_PC_DIST, 'lazy'))];
   if (!targets.length) throw new Error('WCO React patch: Zalo login/titlebar lazy bundles not found');
   let patched = 0;
   for (const file of targets) {
-    let status;
-    try {
-      status = patchFile(file, patchReactContent);
-    } catch (error) {
-      const message = String(error && error.message);
-      if (message.includes('expected one unique Zalo theme hook implementation, found 0')) {
-        logger.dim(`WCO React theme hook skipped (not present): ${path.relative(APP_PC_DIST, file)}`);
-        continue;
-      }
-      throw error;
+    const status = patchFile(file, patchLoginStartupContent);
+    if (status === 'skipped') {
+      logger.dim(`WCO React theme hook skipped (not present): ${path.relative(APP_PC_DIST, file)}`);
+      continue;
     }
     if (status === 'patched') patched++;
     logger.dim(`WCO React bridge ${status}: ${path.relative(APP_PC_DIST, file)}`);
   }
-  if (!patched && !fs.readFileSync(mainPath, 'utf8').includes(MAIN_MARKER)) {
+  if (!patched && mainStatus !== 'patched' && mainStatus !== 'already') {
     throw new Error('WCO React patch: no expected WCO patch markers found');
   }
   logger.success('WCO React theme bridge verified');
 }
 
 if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });
-module.exports = { main, patchMainContent, patchPreloadContent, patchReactContent, findCompactTargets, findLazyTargets, findThemeHookModuleId, IPC_CHANNEL, MAIN_MARKER, MAIN_LISTENER, THEME_HOOK_MARKER };
+module.exports = { main, patchMainContent, patchPreloadContent, patchReactContent, patchLoginStartupContent, findCompactTargets, findLazyTargets, findLoginStartupFallbackTargets, findThemeHookModuleId, hasThemeHookSignature, IPC_CHANNEL, MAIN_MARKER, MAIN_LISTENER, THEME_HOOK_MARKER };

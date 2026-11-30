@@ -173,22 +173,51 @@ function patchXdgUserDirs(content) {
   return prefix + pathModuleAndRemainder;
 }
 
-function findJavaScriptFiles(directory) {
+function isGroupOwnedPcBundle(filePath, pcDistDir = APP_PC_DIST) {
+  const relative = path.relative(pcDistDir, filePath).split(path.sep).join('/');
+  return /^(?:compact-app-pc|search-worker|sync-v2-sub-worker)\.[^.]+\.js$/.test(relative) ||
+    /^lazy\/(?:default-login-main-startup-shared-worker|main-startup)\.[^.]+\.js$/.test(relative);
+}
+
+function findJavaScriptFiles(directory, {
+  excludeGroupedPcBundles = false,
+  excludeGroupedMainDistBundles = false,
+  excludeGroupedCompactApp = false,
+  excludeFlatpakCompactAppPreload = false,
+  pcDistDir = APP_PC_DIST,
+  mainDistDir = APP_MAIN_DIST,
+} = {}) {
   if (!fs.existsSync(directory)) return [];
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const entryPath = path.join(directory, entry.name);
-    if (entry.isDirectory()) return findJavaScriptFiles(entryPath);
-    return entry.isFile() && entry.name.endsWith('.js') ? [entryPath] : [];
+    if (entry.isDirectory()) return findJavaScriptFiles(entryPath, {
+      excludeGroupedPcBundles, excludeGroupedMainDistBundles, excludeGroupedCompactApp, excludeFlatpakCompactAppPreload, pcDistDir, mainDistDir,
+    });
+    if (!entry.isFile() || !entry.name.endsWith('.js')) return [];
+    if (excludeGroupedPcBundles && isGroupOwnedPcBundle(entryPath, pcDistDir)) return [];
+    const mainDistRelative = path.relative(mainDistDir, entryPath).split(path.sep).join('/');
+    if (excludeGroupedMainDistBundles && ['main.js', 'preload-render.js'].includes(mainDistRelative)) return [];
+    if (excludeGroupedCompactApp && mainDistRelative === 'compact-app.js') return [];
+    if (excludeFlatpakCompactAppPreload && mainDistRelative === 'compact-app-preload.js') return [];
+    return [entryPath];
   });
 }
 
-async function main() {
+async function main({
+  excludeGroupedPcBundles = false,
+  excludeGroupedMainDistBundles = false,
+  excludeGroupedCompactApp = false,
+  excludeFlatpakCompactAppPreload = false,
+} = {}) {
   logger.info('Patching XDG user directories...');
   const NEEDLE1 = Buffer.from('getDefaultZaloReceivedFiles');
   const NEEDLE2 = Buffer.from('createAppPathManager');
-  const candidates = BUNDLE_DIRS.flatMap(findJavaScriptFiles).filter(
-    filePath => !filePath.includes('utility-process-media.js')
-  );
+  const candidates = BUNDLE_DIRS.flatMap(directory => findJavaScriptFiles(directory, {
+    excludeGroupedPcBundles: excludeGroupedPcBundles && directory === APP_PC_DIST,
+    excludeGroupedMainDistBundles: excludeGroupedMainDistBundles && directory === APP_MAIN_DIST,
+    excludeGroupedCompactApp: excludeGroupedCompactApp && directory === APP_MAIN_DIST,
+    excludeFlatpakCompactAppPreload: excludeFlatpakCompactAppPreload && directory === APP_MAIN_DIST,
+  })).filter(filePath => !filePath.includes('utility-process-media.js'));
   let checkedCount = 0;
   let updatedCount = 0;
 
@@ -228,5 +257,7 @@ if (require.main === module) {
 
 module.exports = {
   main,
-  patchXdgUserDirs
+  patchXdgUserDirs,
+  findJavaScriptFiles,
+  isGroupOwnedPcBundle,
 };

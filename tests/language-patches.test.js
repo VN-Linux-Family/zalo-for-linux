@@ -36,6 +36,87 @@ describe('Language transport preload patch', () => {
     }
   });
 
+  it('batches language, XDG and Flatpak preload transforms into one read/write pass', () => {
+    const flatpak = require('../scripts/patches/patch-flatpak-file-transfer');
+    const xdg = require('../scripts/patches/patch-xdg-user-dirs');
+    const originalXdg = xdg.patchXdgUserDirs;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-language-flatpak-io-'));
+    const files = ['preload-render.js', 'compact-app-preload.js'].map(name => path.join(dir, name));
+    const sources = [
+      'const electron = require("electron");',
+      'const electron = require("electron");const getDefaultZaloReceivedFiles=()=>{};const createAppPathManager=()=>{};',
+    ];
+    files.forEach((file, index) => fs.writeFileSync(file, sources[index]));
+    const reads = new Map();
+    const writes = new Map();
+    const readFileSync = fs.readFileSync;
+    const writeFileSync = fs.writeFileSync;
+    xdg.patchXdgUserDirs = content => content.includes('/*xdg*/') ? content : `${content}/*xdg*/`;
+    fs.readFileSync = function (file, ...args) {
+      const key = path.resolve(String(file));
+      if (files.includes(key)) reads.set(key, (reads.get(key) || 0) + 1);
+      return readFileSync.call(this, file, ...args);
+    };
+    fs.writeFileSync = function (file, ...args) {
+      const key = path.resolve(String(file));
+      if (files.includes(key)) writes.set(key, (writes.get(key) || 0) + 1);
+      return writeFileSync.call(this, file, ...args);
+    };
+    try {
+      for (let index = 0; index < files.length; index++) {
+        const name = path.basename(files[index]);
+        const language = patch.patchContent(sources[index]);
+        const withXdg = index === 1 ? xdg.patchXdgUserDirs(language.content) : language.content;
+        const expected = flatpak.patchFlatpakFileTransfer(withXdg, true);
+        assert.equal(patch.patchFile(files[index], { batchFlatpak: true, batchXdg: true }), 'patched');
+        assert.equal(readFileSync.call(fs, files[index], 'utf8'), expected);
+        assert.doesNotThrow(() => new (require('node:vm').Script)(expected));
+        assert.equal(reads.get(files[index]), 1, `${name} is read once`);
+        assert.equal(writes.get(files[index]), 1, `${name} is written once`);
+      }
+
+      reads.clear();
+      writes.clear();
+      for (const file of files) {
+        assert.equal(patch.patchFile(file, { batchFlatpak: true, batchXdg: true }), 'already');
+        assert.equal(reads.get(file), 1, 'second pass reads each preload once');
+        assert.equal(writes.get(file) || 0, 0, 'second pass does not rewrite preloads');
+      }
+    } finally {
+      fs.readFileSync = readFileSync;
+      fs.writeFileSync = writeFileSync;
+      xdg.patchXdgUserDirs = originalXdg;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps per-preload transform details out of the combined patch progress log', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-language-quiet-'));
+    const file = path.join(dir, 'compact-app-preload.js');
+    const flatpak = require('../scripts/patches/patch-flatpak-file-transfer');
+    const xdg = require('../scripts/patches/patch-xdg-user-dirs');
+    const originalXdg = xdg.patchXdgUserDirs;
+    const originalFlatpak = flatpak.patchFlatpakFileTransfer;
+    const output = [];
+    const originalLog = console.log;
+    try {
+      fs.writeFileSync(file, 'const electron = require("electron"); const getDefaultZaloReceivedFiles=()=>{}; const createAppPathManager=()=>{};');
+      xdg.patchXdgUserDirs = content => `${content}/*xdg*/`;
+      flatpak.patchFlatpakFileTransfer = content => `${content}/*flatpak*/`;
+      console.log = (...args) => output.push(args.join(' '));
+      assert.equal(patch.patchFile(file, { batchFlatpak: true, batchXdg: true }), 'patched');
+      assert.deepEqual(output, []);
+      const outputContent = fs.readFileSync(file, 'utf8');
+      assert.ok(outputContent.includes('/*xdg*/'));
+      assert.ok(outputContent.includes('Zalo Linux Flatpak File Transfer'));
+    } finally {
+      console.log = originalLog;
+      xdg.patchXdgUserDirs = originalXdg;
+      flatpak.patchFlatpakFileTransfer = originalFlatpak;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('refuses malformed preload source', () => {
     assert.equal(patch.patchContent('const = ;').status, 'parse-error');
   });

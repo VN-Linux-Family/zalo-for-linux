@@ -28,6 +28,26 @@ describe('Scripts & Patches Integration', () => {
     }
   });
 
+  it('does not rewrite the main bundle when the notification badge patch is already current', () => {
+    const patch = require(path.join(__dirname, '..', 'scripts', 'patches', 'patch-notification-badge'));
+    const first = patch.patchContent('const main = true;');
+    assert.equal(first.status, 'patched');
+    assert.ok(first.content.includes(patch.PATCH_START));
+    const second = patch.patchContent(first.content);
+    assert.equal(second.status, 'already');
+    assert.equal(second.content, first.content);
+  });
+
+  it('does not append the Linux exclusion repeatedly in the os-sys-info main guard', () => {
+    const patch = require(path.join(__dirname, '..', 'scripts', 'patches', 'patch-os-sys-info'));
+    const source = 'if ("win32"!==process.platform&&"darwin"!==process.platform) loadNative();';
+    const first = patch.patchMainContent(source);
+    assert.equal(first.status, 'patched');
+    const second = patch.patchMainContent(first.content);
+    assert.equal(second.status, 'already');
+    assert.equal(second.content, first.content);
+  });
+
   it('extracts OCR seed key dynamically via signature scan when zocr-host.exe is present', () => {
     const patchZocr = require(path.join(__dirname, '..', 'scripts', 'patches', 'patch-zocr-runtime'));
     assert.strictEqual(typeof patchZocr.extractKey, 'function');
@@ -246,7 +266,15 @@ describe('Scripts & Patches Integration', () => {
         'function c(t){if(r[t])return r[t].exports;var a=r[t]={i:t,l:!1,exports:{}};e[t].call(a.exports,a,a.exports,c);a.l=!0;return a.exports;}',
         'c.e=function(){return Promise.resolve([])},c.m=e,c.c=r,c.d=function(){};'
       ].join('\n'));
-      const first = patch.patchRenderBundle(temp);
+      const entries = fs.readdirSync(temp);
+      const readdirSync = fs.readdirSync;
+      fs.readdirSync = (directory, ...args) => {
+        assert.notEqual(path.resolve(directory), path.resolve(temp), 'render target lookup must reuse the group listing');
+        return readdirSync.call(fs, directory, ...args);
+      };
+      let first;
+      try { first = patch.patchRenderBundle(temp, entries); }
+      finally { fs.readdirSync = readdirSync; }
       assert.equal(first.status, 'patched');
       assert.match(fs.readFileSync(filename, 'utf8'), /ZaloPluginRegistry&&window\.ZaloPluginRegistry\.attach\(c\)/);
       assert.equal(patch.patchRenderBundle(temp).status, 'already');
@@ -306,6 +334,40 @@ describe('Scripts & Patches Integration', () => {
     assert.match(result.content, /for\(const runtime of runtimes\)/);
     assert.match(result.content, /runtimes.add\(runtime\)/);
     assert.equal(patch.patchContent(result.content).status, 'already');
+  });
+
+  it('batches XDG before Flatpak in compact-app-preload without changing standalone behavior', () => {
+    const flatpak = require('../scripts/patches/patch-flatpak-file-transfer');
+    const xdg = require('../scripts/patches/patch-xdg-user-dirs');
+    const original = xdg.patchXdgUserDirs;
+    const source = 'getDefaultZaloReceivedFiles createAppPathManager';
+    try {
+      xdg.patchXdgUserDirs = content => content + '|xdg';
+      const expected = flatpak.patchFlatpakFileTransfer(source + '|xdg', true);
+      const optimized = flatpak.patchBundleContent(source, 'compact-app-preload.js', { batchXdg: true });
+      assert.equal(optimized.content, expected);
+      assert.equal(optimized.xdgStatus, 'patched');
+      assert.equal(flatpak.patchFlatpakFileTransfer(source, true).includes('|xdg'), false);
+    } finally {
+      xdg.patchXdgUserDirs = original;
+    }
+  });
+
+  it('does not count an XDG-only change as a Flatpak transformation', () => {
+    const flatpak = require('../scripts/patches/patch-flatpak-file-transfer');
+    const xdg = require('../scripts/patches/patch-xdg-user-dirs');
+    const originalXdg = xdg.patchXdgUserDirs;
+    const source = flatpak.patchFlatpakFileTransfer('getDefaultZaloReceivedFiles createAppPathManager', true);
+    try {
+      xdg.patchXdgUserDirs = content => content.includes('|xdg') ? content : `${content}|xdg`;
+      const result = flatpak.patchBundleContent(source, 'compact-app-preload.js', { batchXdg: true });
+      assert.equal(result.status, 'patched');
+      assert.equal(result.xdgStatus, 'patched');
+      assert.equal(result.flatpakStatus, 'already');
+      assert.equal(result.flatpakChanged, false);
+    } finally {
+      xdg.patchXdgUserDirs = originalXdg;
+    }
   });
 
   it('transforms zocr runtime source using AST with @ast-grep/napi', () => {

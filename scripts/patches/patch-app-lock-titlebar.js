@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const logger = require('../utils/logger');
-const { parseAst, applyEdits } = require('../utils/ast-transform');
+const { parseAst, applyEdits, extractEnclosingBlock } = require('../utils/ast-transform');
 const { APP_PC_DIST } = require('../utils/paths');
 
 const MARKER = 'fa-Lock_24_Line';
@@ -18,16 +18,24 @@ function buildLockButton(react) {
 
 function enclosingClass(node) {
   for (let parent = node.parent(); parent; parent = parent.parent()) {
-    if (['class_declaration', 'class_expression'].includes(parent.kind())) return parent;
+    if (['class', 'class_declaration', 'class_expression'].includes(parent.kind())) return parent;
   }
   return null;
+}
+
+function findRenders(root) {
+  return root.findAll({ rule: { kind: 'method_definition' } }).filter(method => {
+    const name = method.field('name')?.text().replace(/["']/g, '');
+    if (name !== 'render' || !method.text().includes('titleBar')) return false;
+    const owner = enclosingClass(method);
+    return !!owner && owner.text().includes('_showAppLock');
+  });
 }
 
 function patchContent(content) {
   if (content.includes(MARKER)) {
     if (!content.includes('_showAppLock')) throw new Error('patch-app-lock-titlebar: lock marker exists without app-lock handler');
     if (content.includes('className:"btn titlebar__menu__btn fa fa-Lock_24_Line"') && content.includes('left:"calc(env(titlebar-area-width) - 46px)"') && content.includes('maxHeight:"32px"')) {
-      parseAst(content);
       return { content, status: 'already' };
     }
     const button = /([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.createElement\("i",\{className:"btn titlebar__menu__btn (?:fa )?fa-Lock_24_Line"(?:,style:\{[^}]*\})?,onClick:this\._showAppLock\.bind\(this\)\}\)/;
@@ -40,13 +48,21 @@ function patchContent(content) {
     return { content, status: 'already' };
   }
 
-  const root = parseAst(content);
-  const renders = root.findAll({ rule: { kind: 'method_definition' } }).filter(method => {
-    const name = method.field('name')?.text().replace(/["']/g, '');
-    if (name !== 'render' || !method.text().includes('titleBar')) return false;
-    const owner = enclosingClass(method);
-    return !!owner && owner.text().includes('_showAppLock');
-  });
+  const lockMethod = content.indexOf('_showAppLock(');
+  const block = lockMethod < 0 ? null : extractEnclosingBlock(content, lockMethod, { levels: 1 });
+  let root = null;
+  let renders = [];
+  if (block) {
+    try {
+      root = parseAst(`class ${block.snippet}`);
+      renders = findRenders(root);
+    } catch (_) {}
+  }
+  const useSnippet = renders.length === 1;
+  if (!useSnippet) {
+    root = parseAst(content);
+    renders = findRenders(root);
+  }
   if (renders.length !== 1) throw new Error(`patch-app-lock-titlebar: expected one app-lock titlebar render method, found ${renders.length}`);
 
   const render = renders[0];
@@ -59,8 +75,12 @@ function patchContent(content) {
   const react = createElement?.field('function')?.text().replace(/\.createElement$/, '');
   if (!react) throw new Error('patch-app-lock-titlebar: cannot identify React createElement alias');
   const updated = source.replace(INSERTION, `,${buildLockButton(react)},this.state.pendingUpdate?`);
-  const output = applyEdits(root, [render.replace(updated)]);
-  parseAst(output);
+  const transformed = applyEdits(root, [render.replace(updated)]);
+  const output = useSnippet
+    ? content.slice(0, block.start) + transformed.slice('class '.length) + content.slice(block.end)
+    : transformed;
+  if (useSnippet) parseAst(`class ${transformed.slice('class '.length)}`);
+  else parseAst(output);
   if (!output.includes(MARKER) || !output.includes('_showAppLock.bind(this)')) {
     throw new Error('patch-app-lock-titlebar: injected lock button did not verify');
   }
@@ -73,22 +93,35 @@ function patchStylesheet(content) {
   return { content: `${content}\n${missing.join('\n')}\n`, status: 'patched' };
 }
 
-function findTargets(directory) {
+function resolvePrimaryLoginSharedWorkerTarget(directory, entries) {
+  const lazyDirectory = path.join(directory, 'lazy');
+  if (!fs.existsSync(lazyDirectory)) return null;
+  const names = (entries || fs.readdirSync(lazyDirectory, { withFileTypes: true }))
+    .filter(entry => typeof entry === 'string' || entry.isFile())
+    .map(entry => typeof entry === 'string' ? entry : entry.name);
+  const targets = names
+    .filter(name => /^default-login-main-startup-shared-worker\.[^.]+\.js$/.test(name))
+    .map(name => path.join(lazyDirectory, name));
+  if (targets.length !== 1) {
+    throw new Error(`Expected one primary login shared-worker bundle, found ${targets.length}`);
+  }
+  return targets[0];
+}
+
+function findTargets(directory, entries, lazyEntries) {
   if (!fs.existsSync(directory)) throw new Error(`patch-app-lock-titlebar: pc-dist directory not found: ${directory}`);
-  const compactTargets = fs.readdirSync(directory, { withFileTypes: true })
+  const compactTargets = (entries || fs.readdirSync(directory, { withFileTypes: true }))
     .filter(entry => entry.isFile() && /^compact-app-pc\..+\.js$/.test(entry.name))
     .map(entry => path.join(directory, entry.name));
-  const lazyDirectory = path.join(directory, 'lazy');
-  const mainTitlebarTargets = fs.existsSync(lazyDirectory)
-    ? fs.readdirSync(lazyDirectory, { withFileTypes: true })
-      .filter(entry => entry.isFile() && /^default-login-main-startup-shared-worker\..+\.js$/.test(entry.name))
-      .map(entry => path.join(lazyDirectory, entry.name))
-    : [];
+  const mainTitlebarTarget = resolvePrimaryLoginSharedWorkerTarget(directory, lazyEntries);
+  const mainTitlebarTargets = mainTitlebarTarget ? [mainTitlebarTarget] : [];
   return [...compactTargets, ...mainTitlebarTargets].sort();
 }
 
 async function main() {
-  const targets = findTargets(APP_PC_DIST);
+  if (!fs.existsSync(APP_PC_DIST)) throw new Error(`patch-app-lock-titlebar: pc-dist directory not found: ${APP_PC_DIST}`);
+  const entries = fs.readdirSync(APP_PC_DIST, { withFileTypes: true });
+  const targets = findTargets(APP_PC_DIST, entries);
   const compactTarget = targets.some(file => path.basename(file).startsWith('compact-app-pc.'));
   const mainTitlebarTarget = targets.some(file => path.basename(file).startsWith('default-login-main-startup-shared-worker.'));
   if (!compactTarget || !mainTitlebarTarget || targets.length !== 2) {
@@ -99,17 +132,18 @@ async function main() {
     if (result.status !== 'already') fs.writeFileSync(file, result.content, 'utf8');
     logger.dim(`App lock titlebar ${result.status}: ${path.relative(APP_PC_DIST, file)}`);
   }
-  const cssFiles = fs.readdirSync(APP_PC_DIST).filter(name => /^(?:compact-app-pc|default-login-startup.*|login-startup)\..+\.css$/.test(name));
-  for (const cssName of cssFiles) {
+  const cssFiles = entries.filter(entry => entry.isFile() && /^(?:compact-app-pc|default-login-startup.*|login-startup)\..+\.css$/.test(entry.name));
+  for (const entry of cssFiles) {
+    const cssName = entry.name;
     const cssFile = path.join(APP_PC_DIST, cssName);
     const css = patchStylesheet(fs.readFileSync(cssFile, 'utf8'));
     if (css.status !== 'already') fs.writeFileSync(cssFile, css.content, 'utf8');
     logger.dim(`App lock titlebar styles ${css.status}: ${cssName}`);
   }
-  if (!cssFiles.some(name => name.startsWith('default-login-startup')) || !cssFiles.some(name => name.startsWith('compact-app-pc.'))) {
+  if (!cssFiles.some(entry => entry.name.startsWith('default-login-startup')) || !cssFiles.some(entry => entry.name.startsWith('compact-app-pc.'))) {
     throw new Error('patch-app-lock-titlebar: required compact-app-pc and default-login-startup stylesheets not found');
   }
 }
 
 if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });
-module.exports = { main, patchContent, patchStylesheet, findTargets, MARKER, HOVER_MARKER, LOCK_TITLE_MARKER, buildLockButton };
+module.exports = { main, patchContent, patchStylesheet, findTargets, resolvePrimaryLoginSharedWorkerTarget, MARKER, HOVER_MARKER, LOCK_TITLE_MARKER, buildLockButton };

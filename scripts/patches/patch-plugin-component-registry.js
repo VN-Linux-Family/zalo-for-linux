@@ -186,14 +186,14 @@ function findTarget(directory = APP_PC_DIST) {
   return path.join(directory, files[0]);
 }
 
-function findRenderTarget(directory = APP_PC_DIST) {
-  const files = fs.readdirSync(directory).filter(name => /^render\..+\.js$/.test(name));
+function findRenderTarget(directory = APP_PC_DIST, entries) {
+  const files = (entries || fs.readdirSync(directory)).filter(name => /^render\..+\.js$/.test(name));
   if (files.length !== 1) throw new Error(`Expected one render bundle, found ${files.length}`);
   return path.join(directory, files[0]);
 }
 
-function patchRenderBundle(directory = APP_PC_DIST) {
-  const renderFile = findRenderTarget(directory);
+function patchRenderBundle(directory = APP_PC_DIST, entries) {
+  const renderFile = findRenderTarget(directory, entries);
   const result = patchRenderContent(fs.readFileSync(renderFile, 'utf8'));
   if (result.status === 'patched') {
     fs.writeFileSync(renderFile, result.content, 'utf8');

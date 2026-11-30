@@ -3,6 +3,8 @@ const path = require('path');
 const logger = require('../utils/logger');
 
 const { APP_DIR, APP_MAIN_DIST } = require('../utils/paths');
+const patchDevtools = require('./patch-devtools');
+const patchXdgUserDirs = require('./patch-xdg-user-dirs');
 const START = '// --- Zalo Linux Flatpak File Transfer ---';
 const END = '// --- End Zalo Linux Flatpak File Transfer ---';
 
@@ -419,19 +421,52 @@ function patchFlatpakFileTransfer(content, preload = false) {
   return inject(content, preload ? `(${installPreload.toString()})(${installRenderer.toString()});` : `(${installMain.toString()})(${parsePortalFiles.toString()}, ${readDragKey.toString()});`);
 }
 
-async function main() {
+function patchBundleContent(content, name, { batchDevtools = false, batchXdg = false } = {}) {
+  const preload = name === 'preload-render.js' || name === 'compact-app-preload.js';
+  // XDG runs before Flatpak in the orchestrator. Batch its compact-app-preload
+  // transform here in that same order so the shared bundle is read/written once.
+  let beforeFlatpak = content;
+  let xdgStatus = 'not-applicable';
+  if (batchXdg && name === 'compact-app-preload.js' &&
+      content.includes('getDefaultZaloReceivedFiles') && content.includes('createAppPathManager')) {
+    beforeFlatpak = patchXdgUserDirs.patchXdgUserDirs(content);
+    xdgStatus = beforeFlatpak === content ? 'already' : 'patched';
+  }
+  const flatpakContent = patchFlatpakFileTransfer(beforeFlatpak, preload);
+  const flatpakStatus = flatpakContent === beforeFlatpak ? 'already' : 'patched';
+  let updated = flatpakContent;
+  let devtoolsStatus = 'not-applicable';
+  if (batchDevtools && (name === 'main.js' || name === 'compact-app.js')) {
+    const result = patchDevtools.patchContent(updated);
+    if (result.status === 'missing') throw new Error(`DevTools patch not applied, canOpenDevTools changed in: ${name}`);
+    updated = result.content;
+    devtoolsStatus = result.status;
+  }
+  return {
+    content: updated,
+    status: updated === content ? 'already' : 'patched',
+    flatpakChanged: flatpakStatus === 'patched',
+    flatpakStatus,
+    devtoolsStatus,
+    xdgStatus,
+  };
+}
+
+async function main({ batchDevtools = false, batchXdg = false } = {}) {
   logger.info('Patching Flatpak file transfers...');
   let updated = 0;
-  for (const [name, preload] of [['main.js', false], ['compact-app.js', false], ['preload-render.js', true], ['compact-app-preload.js', true]]) {
+  for (const name of ['main.js', 'compact-app.js', 'preload-render.js', 'compact-app-preload.js']) {
     const filePath = path.join(APP_MAIN_DIST, name);
     if (!fs.existsSync(filePath)) logger.warn(`File-transfer bundle not found: ${name}`);
     const original = fs.readFileSync(filePath, 'utf8');
-    const patched = patchFlatpakFileTransfer(original, preload);
-    if (patched !== original) {
-      fs.writeFileSync(filePath, patched, 'utf8');
+    const result = patchBundleContent(original, name, { batchDevtools, batchXdg });
+    if (result.content !== original) fs.writeFileSync(filePath, result.content, 'utf8');
+    if (result.flatpakChanged) {
       logger.dim(`Patched Flatpak file transfer in ${name}`);
-      updated++;
     }
+    if (result.devtoolsStatus === 'patched') logger.dim(`Patched DevTools gate in ${name}`);
+    if (result.xdgStatus === 'patched') logger.dim(`Patched localized user directories in ${name}`);
+    if (result.content !== original) updated++;
   }
   logger.success(`Flatpak file-transfer patch applied (${updated} updated)`);
 }
@@ -443,4 +478,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main };
+module.exports = { main, patchFlatpakFileTransfer, patchBundleContent };
