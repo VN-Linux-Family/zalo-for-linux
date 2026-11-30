@@ -434,8 +434,8 @@ test('Advanced Settings React controls persist on debounce, blur, unmount, reset
   const nativeSectionContents = app.findAll(tree, (node) => node.type.name === 'NativeSectionContent');
   assert.ok(nativeHeader,
     'Advanced Settings mounts the native Settings Header so its back/title/close bar appears in compact-width Settings');
-  assert.equal(nativeHeader.props.titleTextKey, messages['advanced-settings.menu.open'].vi,
-    'the native Header displays the Advanced Settings page title');
+  assert.equal(nativeHeader.props.titleTextKey, messages['advanced-settings.soundTitle'].vi,
+    'the native Header displays the first Advanced Settings section title');
   assert.equal(nativeHeader.props.noSticky, true,
     'the normal-width Header uses the same non-sticky contract as the majority of native Settings pages');
   assert.equal(Object.hasOwn(nativeHeader.props, 'renderCompactSubtitle'), false,

@@ -353,7 +353,7 @@
     const navigation = React.useContext(components.NavigationContext || navigationContextFallback.current);
     const navigationRef = React.useRef(navigation);
     navigationRef.current = navigation;
-    const renderPage = (children, pageId = 'advanced-settings', title = tr('menu.open'), keepMounted = false) => {
+    const renderPage = (children, pageId = 'advanced-settings', title = tr('soundTitle'), keepMounted = false) => {
       // Native Settings places its page Header inside setting--bottom, which
       // is itself the first child of StackPage's Scrollbar viewport. StackPage
       // measures that exact node (children[0].children[0].children[0]) when
