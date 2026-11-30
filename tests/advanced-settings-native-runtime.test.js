@@ -14,13 +14,25 @@ test('native Settings RPC attaches to the Zalo window after DOM ready', async ()
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-advanced-settings-'));
   const app = new EventEmitter();
   app.getPath = () => userData;
+  app.getAppPath = () => '/';
   const calls = [];
+  const rpcRequests = new Map();
   const handlers = new Map();
   const ipcMain = { handle: (channel, handler) => handlers.set(channel, handler) };
   const webContents = new EventEmitter();
   webContents.mainFrame = {};
-  webContents.getURL = () => 'file:///app/pc-dist/index.html';
-  webContents.executeJavaScript = (source) => { calls.push(source); return Promise.resolve(); };
+  let currentUrl = 'file:///app/pc-dist/index.html';
+  webContents.getURL = () => currentUrl;
+  webContents.executeJavaScript = (source) => {
+    calls.push(source);
+    const match = source.match(/__zaloAdvancedTakeRequest\("(\d+)"\)/);
+    if (match) {
+      const request = rpcRequests.get(match[1]) || null;
+      rpcRequests.delete(match[1]);
+      return Promise.resolve(request);
+    }
+    return Promise.resolve();
+  };
   const win = new EventEmitter();
   win.webContents = webContents;
   win.isDestroyed = () => false;
@@ -54,15 +66,35 @@ test('native Settings RPC attaches to the Zalo window after DOM ready', async ()
   app.emit('browser-window-created', {}, win);
   webContents.emit('dom-ready');
   assert.equal(plugin.getWindow(), win);
+  const spoofedContents = new EventEmitter();
+  spoofedContents.mainFrame = {};
+  spoofedContents.getURL = () => 'https://attacker.example/pc-dist/index.html';
+  spoofedContents.executeJavaScript = (source) => { calls.push('SPOOFED:' + source); return Promise.resolve(); };
+  const spoofedWindow = new EventEmitter();
+  spoofedWindow.webContents = spoofedContents;
+  spoofedWindow.isDestroyed = () => false;
+  app.emit('browser-window-created', {}, spoofedWindow);
+  spoofedContents.emit('dom-ready');
+  assert.strictEqual(plugin.getWindow(), win,
+    'an external origin with a spoofed /pc-dist/index.html path cannot replace the authenticated Zalo window');
+  let spoofedTitlePrevented = false;
+  spoofedWindow.emit('page-title-updated', { preventDefault() { spoofedTitlePrevented = true; } }, 'LINUX_ADVANCED_SETTINGS_TRIGGER');
+  assert.equal(spoofedTitlePrevented, false, 'external-origin windows cannot trigger the embedded Settings panel');
+  assert.throws(() => plugin.assertSender({ sender: spoofedContents, senderFrame: spoofedContents.mainFrame }),
+    /Settings request was rejected/, 'a spoofed external frame cannot pass the Settings RPC sender check');
+  currentUrl = 'https://attacker.example/pc-dist/index.html';
+  assert.throws(() => plugin.assertSender({ sender: webContents, senderFrame: webContents.mainFrame }),
+    /Settings request was rejected/, 'a previously trusted Zalo window loses RPC trust if it navigates away to an external origin');
+  currentUrl = 'file:///app/pc-dist/index.html';
   assert.ok(calls.some((source) => source.includes('__zaloAdvancedSettingsMessages')
     && source.includes('__zaloAdvancedMenuInstalled')),
   'the renderer receives only the localized native menu script; Zalo already owns its stylesheet');
   assert.equal(fs.existsSync(path.join(__dirname, '../plugins/advanced-settings/settings.css')), false,
     'Advanced Settings must not ship or inject a plugin-owned stylesheet');
 
-  const request = encodeURIComponent(JSON.stringify({ id: '1', method: 'get', args: [] }));
+  rpcRequests.set('1', { id: '1', method: 'get', args: [] });
   let prevented = false;
-  win.emit('page-title-updated', { preventDefault: () => { prevented = true; } }, 'LINUX_ADVANCED_SETTINGS_RPC:' + request);
+  win.emit('page-title-updated', { preventDefault: () => { prevented = true; } }, 'LINUX_ADVANCED_SETTINGS_RPC:1');
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
 
@@ -73,25 +105,25 @@ test('native Settings RPC attaches to the Zalo window after DOM ready', async ()
   assert.match(response, /"screenshotDelayWithZalo":100/);
   assert.match(response, /"keepRecalled":false/);
 
-  const openRequest = encodeURIComponent(JSON.stringify({ id: '2', method: 'openUserscripts', args: [] }));
-  win.emit('page-title-updated', { preventDefault() {} }, 'LINUX_ADVANCED_SETTINGS_RPC:' + openRequest);
-  await new Promise((resolve) => setImmediate(resolve));
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(managerWindows.length, 1);
-  assert.equal(path.basename(managerWindows[0].loadedFile), 'manager.html');
-  assert.equal(plugin.getWindow(), managerWindows[0]);
+  assert.equal(managerWindows.length, 0, 'Userscripts opens as an embedded Settings subpage without a separate window');
+  assert.equal(plugin.getWindow(), win);
   const importFile = path.join(userData, 'imported.user.js');
+  const oversizedImportFile = path.join(userData, 'oversized.user.js');
+  const missingImportFile = path.join(userData, 'missing.user.js');
   const importedCode = '// ==UserScript==\n// @name Imported fixture\n// @version 1.0\n// ==/UserScript==\nconsole.log("fixture");';
   fs.writeFileSync(importFile, importedCode);
+  fs.writeFileSync(oversizedImportFile, Buffer.alloc(2 * 1024 * 1024 + 1));
   let importDialogCalls = 0;
   const importDialogResults = [
     { canceled: false, filePaths: [importFile] },
-    { canceled: true, filePaths: [] }
+    { canceled: true, filePaths: [] },
+    { canceled: false, filePaths: [oversizedImportFile] },
+    { canceled: false, filePaths: [missingImportFile] }
   ];
   const importDialog = {
     showOpenDialog: async (parent, options) => {
       importDialogCalls += 1;
-      assert.equal(parent, managerWindows[0], 'the manager import dialog is parented to its owning window');
+      assert.equal(parent, win, 'the Userscripts import dialog is parented to the Zalo window');
       assert.deepEqual(options.properties, ['openFile']);
       return importDialogResults.shift();
     }
@@ -99,64 +131,47 @@ test('native Settings RPC attaches to the Zalo window after DOM ready', async ()
   userscriptsPlugin.register({ app, ipcMain, advancedSettings: plugin, dialog: importDialog });
   assert.ok(handlers.has('linux-settings:get'));
   assert.equal(handlers.has('linux-settings:set-keep-recalled'), false, 'recalled messages owns its existing IPC channel');
-  const managerContents = managerWindows[0].webContents;
+  rpcRequests.set('2', { id: '2', method: 'userscripts:list', args: [] });
+  win.emit('page-title-updated', { preventDefault() {} }, 'LINUX_ADVANCED_SETTINGS_RPC:2');
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(calls.some((source) => source.includes('"id":"2"') && source.includes('"result":[]')),
+    'the embedded renderer reaches the Userscripts plugin through the authenticated Advanced Settings RPC');
   const mainEvent = { sender: webContents, senderFrame: webContents.mainFrame };
-  const managerSettings = await handlers.get('linux-settings:get')({ sender: managerContents, senderFrame: managerContents.mainFrame });
-  assert.deepEqual(managerSettings, { locale: 'vi' },
-    'the Userscripts manager receives only the locale snapshot, not unrelated Advanced Settings values or Dev Mode status');
-  const managerMainFrameEvent = { sender: managerContents, senderFrame: managerContents.mainFrame };
+  const untrustedEvent = { sender: {}, senderFrame: {} };
   for (const channel of [
     'linux-settings:save-sound', 'linux-settings:save-screenshot-delay',
     'linux-settings:set-dev-mode', 'linux-settings:pick-sound', 'linux-settings:preview-sound'
   ]) {
-    assert.throws(() => handlers.get(channel)(managerMainFrameEvent), /Settings request was rejected/,
-      channel + ' rejects the Userscripts manager even when the request originates from its main frame');
+    assert.throws(() => handlers.get(channel)(untrustedEvent), /Settings request was rejected/,
+      channel + ' rejects an untrusted renderer');
   }
-  assert.throws(() => plugin.assertSender(managerMainFrameEvent), /Settings request was rejected/,
-    'the recalled-messages IPC capability is restricted to the actual Zalo main window');
-  assert.doesNotThrow(() => plugin.assertSender(mainEvent),
-    'the authenticated Zalo main frame retains its recalled-messages capability');
-  const advancedPreload = fs.readFileSync(path.join(__dirname, '../plugins/advanced-settings/preload.js'), 'utf8');
-  assert.doesNotMatch(advancedPreload, /saveSound:|saveScreenshotDelay:|pickSound:|previewSound:|setDevMode:|setKeepRecalled:/,
-    'the Userscripts manager preload exposes only its locale snapshot, not unrelated Settings mutations or file pickers');
-
+  assert.doesNotThrow(() => plugin.assertSender(mainEvent), 'the authenticated Zalo main frame owns Settings RPC');
   for (const channel of ['userscripts:list', 'userscripts:save', 'userscripts:remove', 'userscripts:toggle']) {
     const handler = handlers.get(channel);
     assert.equal(typeof handler, 'function', channel + ' is registered');
     assert.throws(() => handler({ sender: {}, senderFrame: {} }), /Settings request was rejected/,
       channel + ' rejects an untrusted sender');
-    assert.throws(() => handler({ sender: managerContents, senderFrame: {} }), /Settings request was rejected/,
-      channel + ' rejects a non-main-frame sender');
-    assert.throws(() => handler(mainEvent), /Settings request was rejected/,
-      channel + ' rejects the Zalo application main frame, which is not the Userscripts manager');
   }
   await assert.rejects(
     handlers.get('userscripts:import-file')({ sender: {}, senderFrame: {} }),
     /Settings request was rejected/,
     'userscripts:import-file rejects an untrusted sender before opening a dialog'
   );
-  await assert.rejects(
-    handlers.get('userscripts:import-file')({ sender: managerContents, senderFrame: {} }),
-    /Settings request was rejected/,
-    'userscripts:import-file rejects a non-main-frame sender before opening a dialog'
-  );
-  await assert.rejects(
-    handlers.get('userscripts:import-file')(mainEvent),
-    /Settings request was rejected/,
-    'userscripts:import-file rejects the Zalo application main frame'
-  );
-  assert.deepEqual(
-    handlers.get('userscripts:list')({ sender: managerContents, senderFrame: managerContents.mainFrame }),
-    [],
-    'the actual standalone manager main frame can access its own Userscripts API'
-  );
-  const managerEvent = managerMainFrameEvent;
+  assert.deepEqual(handlers.get('userscripts:list')(mainEvent), [], 'the authenticated Zalo main frame can list userscripts');
+  const managerEvent = mainEvent;
   const imported = await handlers.get('userscripts:import-file')(managerEvent);
   assert.deepEqual(imported, { code: importedCode, suggestedName: 'Imported fixture' },
     'the authenticated manager main frame can import a bounded JavaScript fixture');
   assert.equal(await handlers.get('userscripts:import-file')(managerEvent), null,
     'cancelling the authenticated import dialog returns null without creating a record');
-  assert.equal(importDialogCalls, 2, 'only authenticated import requests open the native dialog');
+  await assert.rejects(handlers.get('userscripts:import-file')(managerEvent),
+    (error) => error.code === userscriptsPlugin.ERROR_CODES.SCRIPT_TOO_LARGE,
+    'an oversized file is rejected before its contents are read');
+  await assert.rejects(handlers.get('userscripts:import-file')(managerEvent),
+    (error) => error.code === 'ENOENT',
+    'a file that disappears after selection reports its filesystem read failure');
+  assert.equal(importDialogCalls, 4, 'only authenticated import requests open the native dialog');
   assert.throws(() => handlers.get('userscripts:save')(managerEvent, { name: 'Empty', code: '' }),
     (error) => error.code === userscriptsPlugin.ERROR_CODES.EMPTY_SCRIPT,
     'save rejects an empty userscript with its stable validation error');
@@ -166,36 +181,71 @@ test('native Settings RPC attaches to the Zalo window after DOM ready', async ()
   assert.throws(() => handlers.get('userscripts:toggle')(managerEvent, 'missing-script', false),
     (error) => error.code === userscriptsPlugin.ERROR_CODES.SCRIPT_NOT_FOUND,
     'toggle rejects an unknown script without changing the list');
-  const savedScript = handlers.get('userscripts:save')(managerEvent, {
+  const userscriptsFile = path.join(userData, 'userscripts.json');
+  const staleTemporaryFile = userscriptsFile + '.tmp';
+  fs.writeFileSync(staleTemporaryFile, 'stale temporary data');
+  fs.chmodSync(staleTemporaryFile, 0o644);
+  const savedScript = await handlers.get('userscripts:save')(managerEvent, {
     name: 'Fixture script', code: imported.code
   });
   assert.equal(savedScript.name, 'Fixture script');
   assert.ok(savedScript.id, 'save returns the newly persisted script identity');
   assert.equal(handlers.get('userscripts:list')(managerEvent).length, 1,
     'the authenticated manager main frame can list its saved script');
+  assert.equal(fs.statSync(userscriptsFile).mode & 0o777, 0o600,
+    'the atomically published Userscripts store always has owner-only permissions');
+  assert.equal(fs.statSync(staleTemporaryFile).mode & 0o777, 0o644,
+    'a pre-existing predictable .tmp file is neither reused nor exposed by the atomic writer');
   assert.throws(() => handlers.get('userscripts:toggle')(managerEvent, savedScript.id, 'false'),
     /enabled state must be a boolean/,
     'toggle rejects string booleans instead of coercing "false" to true');
   assert.equal(handlers.get('userscripts:list')(managerEvent)[0].enabled, true,
     'an invalid toggle value leaves the persisted enabled state unchanged');
-  const toggledScript = handlers.get('userscripts:toggle')(managerEvent, savedScript.id, false);
+  const toggledScript = await handlers.get('userscripts:toggle')(managerEvent, savedScript.id, false);
   assert.equal(toggledScript.enabled, false, 'the authenticated manager main frame can toggle a script off');
   assert.equal(handlers.get('userscripts:list')(managerEvent)[0].enabled, false,
     'the toggle result is persisted for subsequent list calls');
-  assert.equal(handlers.get('userscripts:remove')(managerEvent, savedScript.id), true,
+  assert.equal(await handlers.get('userscripts:remove')(managerEvent, savedScript.id), true,
     'the authenticated manager main frame can remove its script');
   assert.deepEqual(handlers.get('userscripts:list')(managerEvent), [],
     'remove persists an empty manager list');
 
-  const userscriptsFile = path.join(userData, 'userscripts.json');
+  const largeCode = '// ==UserScript==\n// @name Main bridge large fixture\n// ==/UserScript==\n/*' + 'y'.repeat(1024 * 1024) + '*/';
+  rpcRequests.set('3', { id: '3', method: 'userscripts:save', args: [{ name: 'Main bridge large fixture', code: largeCode }] });
+  win.emit('page-title-updated', { preventDefault() {} }, 'LINUX_ADVANCED_SETTINGS_RPC:3');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const largeSaveResponse = calls.find((source) => source.includes('window.__zaloAdvancedReceive &&') && source.includes('"id":"3"'));
+  assert.ok(largeSaveResponse, 'the main process acknowledges a large renderer request');
+  assert.ok(!largeSaveResponse.includes(largeCode.slice(-128)), 'the save acknowledgement omits source already held by the renderer');
+  const largeSavedScript = handlers.get('userscripts:list')(managerEvent)[0];
+  assert.equal(largeSavedScript.code, largeCode, 'the large source is persisted byte-for-byte');
+  assert.equal(Object.hasOwn(JSON.parse(largeSaveResponse.slice(largeSaveResponse.indexOf('(') + 1, -1)).result, 'code'), false,
+    'the large save response contains metadata only, avoiding a second multi-megabyte renderer transfer');
+  await handlers.get('userscripts:remove')(managerEvent, largeSavedScript.id);
+  win.emit('page-title-updated', { preventDefault() {} }, 'LINUX_ADVANCED_SETTINGS_RPC:999');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(calls.some((source) => source.includes('"id":"999"') && source.includes('ADVANCED_SETTINGS_INVALID_REQUEST')),
+    'a missing renderer request receives an immediate error instead of waiting for the renderer timeout');
+
   fs.writeFileSync(userscriptsFile, '{broken json');
-  assert.throws(() => handlers.get('userscripts:list')(managerEvent), /Cannot read Userscripts store/,
-    'a corrupt Userscripts store is reported instead of appearing as an empty list');
-  assert.throws(() => handlers.get('userscripts:save')(managerEvent, { name: 'Would overwrite', code: 'console.log(1)' }),
-    /Cannot read Userscripts store/,
-    'save refuses to replace a corrupt Userscripts store');
-  assert.equal(fs.readFileSync(userscriptsFile, 'utf8'), '{broken json',
-    'failed list/save operations preserve the original corrupt bytes for recovery');
+  const corruptStoreErrors = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => corruptStoreErrors.push(args);
+  try {
+    assert.throws(() => handlers.get('userscripts:list')(managerEvent), /Cannot read Userscripts store/,
+      'a corrupt Userscripts store is reported instead of appearing as an empty list');
+    assert.throws(() => handlers.get('userscripts:save')(managerEvent, { name: 'Would overwrite', code: 'console.log(1)' }),
+      /Cannot read Userscripts store/,
+      'save refuses to replace a corrupt Userscripts store');
+    assert.equal(fs.readFileSync(userscriptsFile, 'utf8'), '{broken json',
+      'failed list/save operations preserve the original corrupt bytes for recovery');
+    assert.equal(corruptStoreErrors.length, 2,
+      'both failed operations report the corrupt store through the diagnostic logger');
+    assert.equal(corruptStoreErrors[0][0], 'Cannot read userscripts:',
+      'the parser diagnostic remains available to the logger without dumping a stack trace into test output');
+  } finally {
+    console.error = originalConsoleError;
+  }
 
   fs.writeFileSync(userscriptsFile, JSON.stringify({ version: 1, scripts: 'not-an-array' }));
   assert.throws(() => handlers.get('userscripts:save')(managerEvent, { name: 'Would overwrite', code: 'console.log(1)' }),
@@ -203,14 +253,19 @@ test('native Settings RPC attaches to the Zalo window after DOM ready', async ()
     'save also refuses a structurally invalid Userscripts store');
   assert.deepEqual(JSON.parse(fs.readFileSync(userscriptsFile, 'utf8')), { version: 1, scripts: 'not-an-array' },
     'a structurally invalid store remains untouched');
+  const futureVersionStore = JSON.stringify({ version: 99, scripts: [] });
+  fs.writeFileSync(userscriptsFile, futureVersionStore);
+  assert.throws(() => handlers.get('userscripts:list')(managerEvent), /Unsupported Userscripts store version/,
+    'a future schema version is rejected instead of being interpreted as an empty v1 store');
+  assert.throws(() => handlers.get('userscripts:save')(managerEvent, { name: 'Would downgrade', code: 'console.log(1)' }),
+    /Unsupported Userscripts store version/,
+    'save refuses to downgrade an unsupported future store');
+  assert.equal(fs.readFileSync(userscriptsFile, 'utf8'), futureVersionStore,
+    'an unsupported future schema remains byte-for-byte intact');
 
   const getSettings = handlers.get('linux-settings:get');
   assert.throws(
     () => getSettings({ sender: {}, senderFrame: {} }),
-    /Settings request was rejected/
-  );
-  assert.throws(
-    () => getSettings({ sender: managerContents, senderFrame: {} }),
     /Settings request was rejected/
   );
   const mainSettings = await getSettings({ sender: webContents, senderFrame: webContents.mainFrame });
@@ -218,13 +273,14 @@ test('native Settings RPC attaches to the Zalo window after DOM ready', async ()
 
   plugin.setKeepRecalledHandler((enabled) => plugin.store.setKeepRecalled(enabled));
   for (const enabled of [true, false]) {
-    const toggleRequest = encodeURIComponent(JSON.stringify({ id: 'keep-' + enabled, method: 'setKeepRecalled', args: [enabled] }));
-    win.emit('page-title-updated', { preventDefault() {} }, 'LINUX_ADVANCED_SETTINGS_RPC:' + toggleRequest);
+    const id = enabled ? '4' : '5';
+    rpcRequests.set(id, { id, method: 'setKeepRecalled', args: [enabled] });
+    win.emit('page-title-updated', { preventDefault() {} }, 'LINUX_ADVANCED_SETTINGS_RPC:' + id);
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(plugin.store.read().keepRecalled, enabled,
       'the native Settings RPC delegates Keep recalled changes to the feature owner and persists them');
-    const toggleResponse = calls.filter((source) => source.includes('"id":"keep-' + enabled + '"')).at(-1);
+    const toggleResponse = calls.filter((source) => source.includes('"id":"' + id + '"')).at(-1);
     assert.ok(toggleResponse, 'the native renderer receives the Keep recalled persistence response');
     assert.match(toggleResponse, new RegExp('"keepRecalled":' + enabled));
   }
@@ -241,6 +297,7 @@ test('native Browse returns null on cancellation and validates then persists a s
   try {
     const app = new EventEmitter();
     app.getPath = () => userData;
+    app.getAppPath = () => '/';
     const handlers = new Map();
     const ipcMain = { handle: (channel, handler) => handlers.set(channel, handler) };
     const webContents = new EventEmitter();
@@ -298,6 +355,7 @@ test('a corrupt Userscripts store skips page injection without escaping the wind
   try {
     const app = new EventEmitter();
     app.getPath = () => userData;
+    app.getAppPath = () => '/';
     const handlers = new Map();
     const ipcMain = { handle(channel, handler) { handlers.set(channel, handler); } };
     const winContents = new EventEmitter();
@@ -339,6 +397,69 @@ test('a corrupt Userscripts store skips page injection without escaping the wind
     } finally {
       console.error = originalError;
     }
+  } finally {
+    fs.rmSync(userData, { recursive: true, force: true });
+  }
+});
+
+test('Userscripts plugin injects enabled matching scripts into both Zalo renderer page types', async () => {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-userscripts-injection-'));
+  try {
+    const app = new EventEmitter();
+    app.getPath = () => userData;
+    app.getAppPath = () => '/';
+    const handlers = new Map();
+    const ipcMain = { handle(channel, handler) { handlers.set(channel, handler); } };
+    const advancedSettings = { assertManagerSender() {}, getWindow: () => null, getLocale: () => 'vi' };
+    const matching = userscriptsPlugin.normalizeScript({
+      name: 'Matching script',
+      code: '// ==UserScript==\n// @match https://chat.zalo.me/*\n// ==/UserScript==\nconsole.log("matching");'
+    });
+    const disabled = userscriptsPlugin.normalizeScript({
+      name: 'Disabled script', enabled: false,
+      code: '// ==UserScript==\n// @match https://chat.zalo.me/*\n// ==/UserScript==\nconsole.log("disabled");'
+    });
+    const excluded = userscriptsPlugin.normalizeScript({
+      name: 'Excluded script',
+      code: '// ==UserScript==\n// @match https://chat.zalo.me/*\n// @exclude https://chat.zalo.me/*\n// ==/UserScript==\nconsole.log("excluded");'
+    });
+    const unrelated = userscriptsPlugin.normalizeScript({
+      name: 'Unrelated script',
+      code: '// ==UserScript==\n// @match https://example.com/*\n// ==/UserScript==\nconsole.log("unrelated");'
+    });
+    fs.writeFileSync(path.join(userData, 'userscripts.json'), JSON.stringify({ version: 1, scripts: [matching, disabled, excluded, unrelated] }));
+    userscriptsPlugin.register({ app, ipcMain, advancedSettings });
+
+    const createWindow = (url) => {
+      const injected = [];
+      const webContents = new EventEmitter();
+      webContents.getURL = () => url;
+      webContents.executeJavaScript = (source, userGesture) => { injected.push({ source, userGesture }); return Promise.resolve(); };
+      const win = { webContents, isDestroyed: () => false };
+      app.emit('browser-window-created', {}, win);
+      webContents.emit('dom-ready');
+      return injected;
+    };
+
+    for (const page of ['index.html', 'child.html']) {
+      const injected = createWindow('file:///app/pc-dist/' + page);
+      assert.equal(injected.length, 1, page + ' injects only the enabled script whose metadata matches Zalo');
+      assert.match(injected[0].source, /console\.log\("matching"\)/);
+      assert.match(injected[0].source, /const GM_getValue/);
+      assert.match(injected[0].source, /unsafeWindow = window/);
+      assert.match(injected[0].source, /sourceURL=userscript:\/\/Matching-script\.user\.js/);
+      assert.equal(injected[0].userGesture, true);
+    }
+    assert.equal(createWindow('https://attacker.example/pc-dist/index.html').length, 0,
+      'an external origin cannot receive Zalo-matching userscripts through a spoofed renderer path');
+    assert.equal(createWindow('file:///tmp/attacker/pc-dist/child.html').length, 0,
+      'a different local file with the same path suffix is not treated as an application renderer');
+
+    await handlers.get('userscripts:toggle')({}, matching.id, false);
+    assert.equal(createWindow('file:///app/pc-dist/index.html').length, 0,
+      'the plugin reads the persisted enabled state on the next page load and stops injecting a disabled script');
+    assert.equal(createWindow('file:///app/other.html').length, 0,
+      'the Userscripts lifecycle ignores non-Zalo renderer pages');
   } finally {
     fs.rmSync(userData, { recursive: true, force: true });
   }
@@ -388,6 +509,10 @@ test('native component discovery unwraps Zalo forwardRef controls and preserves 
     'the native scrollbar is discovered from its component contract, not its webpack ID');
   assert.equal(byId['advanced-settings-zalo-stack-page'].moduleMatch('random-stack-page-module', factory(stackPageSignature)), true,
     'the native StackPage transition/scroll wrapper is discovered without its randomized webpack ID');
+  const nativeNavigationContext = { Provider: function Provider() {} };
+  byId['advanced-settings-zalo-stack-page'].wrap(factory(stackPageSignature), { exports: { b: nativeNavigationContext } });
+  assert.strictEqual(window.ZaloAdvancedSettingsNative.NavigationContext, nativeNavigationContext,
+    'StackPage discovery captures the navigation context that owns goTo() and back()');
   assert.equal(byId['advanced-settings-zalo-settings-section'].moduleMatch('random-section-module', factory(sectionSignature)), true,
     'the native Settings Section module is discovered together with its hidden SectionContent export');
   assert.equal(byId['advanced-settings-zalo-settings-section'].match(factory('setting-section-label setting-section-desc setting-section')), false,
@@ -470,11 +595,30 @@ test('native component discovery unwraps Zalo forwardRef controls and preserves 
   assert.match(source, /saveDelay\(kind, '', statusKey\)/, 'reset must retain the backend default sentinel');
   assert.match(source, /setting-section-content__item single/);
   assert.match(source, /fa fa-Chevron_Right_24_Line f24 undefined/);
-  assert.match(source, /rpc\('openUserscripts'\)/);
-  assert.match(source, /onKeyDown: \(event\) => \{/);
-  assert.match(source, /'aria-label': tr\('userscriptsOpenLabel'\)/);
-  assert.doesNotMatch(source, /tr\('openManager'\)|setting-section-content__item__status/,
+  assert.match(source, /navigationRef\.current\.goTo\(USERSCRIPTS_PAGE_ID\)/);
+  assert.match(source, /rpc\('userscripts:list'\)/);
+  assert.match(source, /rpc\('userscripts:save'/);
+  assert.match(source, /rpc\('userscripts:import-file'\)/);
+  assert.match(source, /rpc\('userscripts:remove'/);
+  assert.match(source, /rpc\('userscripts:toggle'/);
+  assert.match(source, /'data-id': 'userscripts-line-numbers'[\s\S]*?code\.split\(\/\\r\\n\|\\r\|\\n\/\)\.map\([\s\S]*?'data-id': 'userscripts-source-editor'[\s\S]*?editorLineRows\.reduce\(\(total, count\) => total \+ count, 0\)/,
+    'the gutter numbers actual source lines while textarea height includes all measured visual wrap rows');
+  assert.match(source, /inputRef: attachCodeInput[\s\S]*?style: \{ resize: 'none'/,
+    'the native textarea ref synchronizes gutter scrolling and copies Zalo typography without allowing manual resize');
+  assert.match(source, /className: 'zl-input zl-input__textarea w-100 mt-8 mb-12'/,
+    'the textarea uses Zalo’s native textarea typography, padding and width classes');
+  assert.match(source, /'data-id': 'userscripts-line-numbers'[\s\S]*?className: 'zl-input zl-input__textarea mt-8 mb-12'/,
+    'the line-number gutter reuses Zalo’s textarea typography and spacing classes rather than the smaller description style');
+  assert.match(source, /role: 'group', 'aria-label': translateUserscripts\('managerEditorAria'\)[\s\S]*?onKeyDown: handleCodeKeyDown/,
+    'keyboard shortcuts are handled by a wrapper because Zalo Input does not forward keydown props');
+  assert.match(source, /action\(translateUserscripts\('delete'\), remove, 'medium', editorBusy, false, 'danger'\)/);
+  assert.match(source, /action\(translateUserscripts\('saveCode'\), save, 'medium', editorBusy, false, 'primary'\)/,
+    'the primary Save button stays width-stable while the RPC is pending');
+  assert.match(source, /'aria-label': tr\('userscriptsTitle'\)/);
+  assert.doesNotMatch(source, /tr\('openManager'\)/,
     'the launcher does not render the redundant Open label');
+  assert.match(source, /setting-section-content__item__status/,
+    'the manager retains native status labels for enabled and disabled scripts');
   assert.match(source, /gap: 8, paddingBottom: 12/,
     'the ringtone row keeps native spacing below its input and action controls');
   assert.match(source, /saveDelay\(kind, '', statusKey\)[\s\S]*?\}, 'medium', !!pending\[statusKey\]\)\)/,
@@ -486,11 +630,14 @@ test('native component discovery unwraps Zalo forwardRef controls and preserves 
     'native controls are discovered through their component contract instead of a webpack module ID');
   assert.doesNotMatch(source, /moduleId\s*===\s*['"]|moduleId\s*===\s*\w+/,
     'native component discovery must not compare against a fixed webpack module ID');
-  assert.match(source, /create\(Header, \{ titleTextKey: tr\('soundTitle'\), noSticky: true \}\)/,
-    'the native Header matches normal-width Settings positioning while retaining its compact subtitle');
-  assert.doesNotMatch(source, /titleTextKey: tr\('menu\.open'\)/);
-  assert.match(source, /create\(StackPage, \{ pageId: 'advanced-settings', noFirstInAnimation: true \}/,
-    'Advanced Settings uses the native StackPage that owns its transition and correctly-sized Scrollbar');
+  assert.match(source, /Header \? create\(Header, \{ titleTextKey: title, noSticky: true, onBack: pageId === 'advanced-settings' \? undefined : \(\) => navigationRef\.current\.back\(\)/,
+    'every native child page Header returns through StackNavigation.back()');
+  assert.match(source, /create\(StackPage, \{ pageId, noFirstInAnimation: pageId === 'advanced-settings', unmountOnExit: !keepMounted \}/,
+    'each userscript has its own native StackPage and the editor retains drafts while hidden');
+  assert.match(source, /editorPages\.map\(\(page\) => create\(editorType\.current, \{ key: page\.pageId, page \}\)\)/,
+    'saved and draft userscripts each render a dedicated editor page');
+  assert.match(source, /components\.NavigationContext \|\| navigationContextFallback\.current/,
+    'the page uses the actual navigation context exported by Zalo StackPage');
   assert.match(source, /source\.includes\('stack-page'\).*?source\.includes\('ResizeObserver'\).*?source\.includes\('noHScroll'\)/s,
     'StackPage discovery is structural and captures Zalo’s own ResizeObserver/Scrollbar behavior');
   assert.match(source, /native\.SectionContent = component\.SectionContent/,
@@ -524,10 +671,11 @@ test('native component discovery unwraps Zalo forwardRef controls and preserves 
     assert.ok(nativeCss.includes(selector), 'Zalo owns the native Settings selector ' + selector);
   }
 
-  const html = fs.readFileSync(path.join(__dirname, '../plugins/userscripts/manager.html'), 'utf8');
-  assert.match(html, /id="script-list"/);
-  assert.match(html, /id="script-code"/);
-  assert.match(html, /src="manager-standalone\.js"/);
+  assert.match(source, /userscripts-manager/);
+  assert.match(source, /managerDeleteConfirm/);
+  assert.match(source, /managerWarning/);
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../plugins/advanced-settings/index.js'), 'utf8'), /new BrowserWindow\(/,
+    'the embedded Userscripts manager does not create a separate BrowserWindow');
 });
 
 test('Advanced Settings delegates compact and normal Header branches to the native Settings Header', () => {
@@ -545,8 +693,8 @@ test('Advanced Settings delegates compact and normal Header branches to the nati
   assert.ok(header.includes('setting-right'), 'the normal-width Header branch remains part of the native component');
 
   const source = fs.readFileSync(path.join(__dirname, '../plugins/advanced-settings/inject-menu.js'), 'utf8');
-  assert.match(source, /create\(Header, \{ titleTextKey: tr\('soundTitle'\) \}\)/);
-  assert.match(source, /create\(StackPage, \{ pageId: 'advanced-settings', noFirstInAnimation: true \}/);
+  assert.match(source, /Header \? create\(Header, \{ titleTextKey: title, noSticky: true, onBack:/);
+  assert.match(source, /create\(StackPage, \{ pageId, noFirstInAnimation: pageId === 'advanced-settings', unmountOnExit: !keepMounted \}/);
   assert.doesNotMatch(source, /advanced-settings-panel|advanced-settings-scrollbar|advanced-settings-content/,
     'the native Header and Scrollbar own the responsive Settings layout without local CSS');
   assert.equal(fs.existsSync(path.join(__dirname, '../plugins/advanced-settings/settings.css')), false);

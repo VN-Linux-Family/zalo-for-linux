@@ -210,6 +210,10 @@
       "vi": "Quản lý Userscripts",
       "en": "Userscripts manager"
     },
+    "advanced-settings.userscriptsEnabledCount": {
+      "vi": "{count} đã kích hoạt",
+      "en": "{count} enabled"
+    },
     "advanced-settings.devModeTitle": {
       "vi": "Chế độ nhà phát triển",
       "en": "Developer mode"

@@ -10,6 +10,18 @@
       "vi": "Userscript Manager",
       "en": "Userscript Manager"
     },
+    "userscripts.managerScriptsTitle": {
+      "vi": "Danh sách Userscripts",
+      "en": "Userscripts"
+    },
+    "userscripts.managerEditorTitle": {
+      "vi": "Trình chỉnh sửa Userscript",
+      "en": "Userscript editor"
+    },
+    "userscripts.managerNoSearchResults": {
+      "vi": "Không tìm thấy userscript phù hợp.",
+      "en": "No matching userscripts found."
+    },
     "userscripts.managerEditorAria": {
       "vi": "Mã nguồn userscript",
       "en": "Userscript source code"
@@ -26,17 +38,13 @@
       "vi": "Đã lưu. Script sẽ chạy từ lần tải trang Zalo tiếp theo.",
       "en": "Saved. The script will run the next time a Zalo page loads."
     },
-    "userscripts.managerEnabled": {
-      "vi": "Đã bật userscript.",
-      "en": "Userscript enabled."
-    },
-    "userscripts.managerDisabled": {
-      "vi": "Đã tắt userscript.",
-      "en": "Userscript disabled."
-    },
     "userscripts.managerDeleteConfirm": {
       "vi": "Xóa userscript “{name}”?",
       "en": "Delete userscript “{name}”?"
+    },
+    "userscripts.managerDeleteTitle": {
+      "vi": "Xác nhận xóa userscript",
+      "en": "Delete userscript?"
     },
     "userscripts.managerDeleted": {
       "vi": "Đã xóa userscript.",
@@ -91,8 +99,16 @@
       "en": "Userscript name"
     },
     "userscripts.enabled": {
-      "vi": "Đã bật",
+      "vi": "Đã kích hoạt",
       "en": "Enabled"
+    },
+    "userscripts.activate": {
+      "vi": "Kích hoạt",
+      "en": "Enable"
+    },
+    "userscripts.disabled": {
+      "vi": "Đã tắt",
+      "en": "Disabled"
     },
     "userscripts.metadata": {
       "vi": "Hỗ trợ metadata Tampermonkey:",
@@ -133,6 +149,10 @@
     "userscripts.errorNotFound": {
       "vi": "Không tìm thấy userscript.",
       "en": "Userscript not found."
+    },
+    "userscripts.errorConfirmUnavailable": {
+      "vi": "Không thể mở hộp xác nhận Zalo. Hãy thử lại.",
+      "en": "Zalo's confirmation dialog is unavailable. Try again."
     },
     "userscripts.importDialogTitle": {
       "vi": "Nhập userscript",

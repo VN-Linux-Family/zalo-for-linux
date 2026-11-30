@@ -23,7 +23,6 @@ describe('Language Core integration for plugin-owned dictionaries', () => {
 
   it('keeps Advanced Settings native and connects its Zalo menu to Language Core', () => {
     const main = read('plugins/advanced-settings/index.js');
-    const preload = read('plugins/advanced-settings/preload.js');
     const menu = read('plugins/advanced-settings/inject-menu.js');
     const dictionary = JSON.parse(read('plugins/advanced-settings/locale.json'));
     assert.equal(dictionary.plugin, 'advanced-settings');
@@ -52,7 +51,7 @@ describe('Language Core integration for plugin-owned dictionaries', () => {
       'the launcher does not retain a redundant Open translation');
     assert.match(main, /mainWindow = win/);
     assert.match(main, /dispatchRpc\(request\.method, request\.args\)/);
-    assert.match(preload, /localeMessages/);
+    assert.match(main, /\.\.\.require\('\.\.\/userscripts\/locale\.json'\)\.messages/);
     assert.match(menu, /function connectLanguageCore\(\)/);
     assert.match(menu, /registry\.updateSlot\('settings-menu', 'advanced-settings'/);
     assert.doesNotMatch(menu, /panel\.innerHTML|function actionButton|function toggleRow/);
@@ -65,70 +64,43 @@ describe('Language Core integration for plugin-owned dictionaries', () => {
       'Advanced Settings reuses the stylesheet already loaded by Zalo instead of shipping local CSS');
     assert.doesNotMatch(main, /settings\.css|menuStyles|menuStyleScript/,
       'the plugin never injects a CSS override or resolves a randomized CSS asset name');
-    assert.match(menu, /create\(StackPage, \{ pageId: 'advanced-settings', noFirstInAnimation: true \}/);
+    assert.match(menu, /create\(StackPage, \{ pageId, noFirstInAnimation: pageId === 'advanced-settings', unmountOnExit: !keepMounted \}/);
     assert.match(menu, /className: 'setting--bottom'/);
-    assert.match(menu, /const content = create\('div', \{ className: 'setting--bottom' \},\s*Header \? create\(Header, \{ titleTextKey: tr\('soundTitle'\), noSticky: true \}\) : null,\s*children\)/,
-      'the native Header is the first child of setting--bottom and uses the native non-sticky page-header contract');
+    assert.match(menu, /Header \? create\(Header, \{ titleTextKey: title, noSticky: true, onBack: pageId === 'advanced-settings' \? undefined : \(\) => navigationRef\.current\.back\(\)/,
+      'each native child-page Header supplies the StackNavigation back action and native non-sticky page-header contract');
     assert.doesNotMatch(menu, /advanced-settings-panel|advanced-settings-scrollbar|advanced-settings-content/);
     assert.match(menu, /justifyContent: 'flex-end', width: 280/);
   });
 
-  it('keeps the standalone Userscripts Manager on its own locale dictionary', () => {
-    const html = read('plugins/userscripts/manager.html');
-    const standalone = read('plugins/userscripts/manager-standalone.js');
-    const preload = read('plugins/userscripts/preload.js');
-    const manager = read('plugins/userscripts/manager.js');
+  it('embeds the Userscripts Manager in the native Settings stack with its own locale dictionary', () => {
+    const menu = read('plugins/advanced-settings/inject-menu.js');
+    const advanced = read('plugins/advanced-settings/index.js');
     const userscriptsMain = read('plugins/userscripts/index.js');
     const userscripts = JSON.parse(read('plugins/userscripts/locale.json'));
     assert.equal(userscripts.plugin, 'userscripts');
-    assert.match(html, /id="script-list"/);
-    assert.match(html, /id="script-code"/);
-    assert.match(html, /src="manager-standalone\.js"/);
-    assert.match(standalone, /onLanguageUpdate\(applyLocale\)/);
-    assert.match(preload, /require\('.\/locale\.json'\)/);
-    assert.match(manager, /tr\('managerSaved'\)/);
-    assert.match(manager, /linuxSettings\.get\(\)/);
-    assert.match(manager, /onLanguageUpdate\(applyLocale\)/);
+    assert.match(advanced, /\.\.\.require\('\.\.\/userscripts\/locale\.json'\)\.messages/);
+    assert.match(menu, /const UserscriptsManager = \(\{ onScriptsChange \}\) =>/);
+    assert.match(menu, /userscripts-manager/);
+    assert.match(menu, /create\(Input,/);
+    assert.match(menu, /create\(Input, \{ tagName: 'textarea', 'data-id': 'userscripts-source-editor'/);
+    assert.match(menu, /create\(Toggle,/);
+    assert.match(menu, /editorPages\.map\(\(page\) => create\(editorType\.current, \{ key: page\.pageId, page \}\)\)/);
+    assert.match(menu, /name\.trim\(\) \|\| translateUserscripts\('managerScriptNamePlaceholder'\)/,
+      'each native editor subpage uses its current name or the current-locale Input placeholder as its navigation title');
+    assert.match(menu, /action\(translateUserscripts\('delete'\), remove, 'medium', editorBusy, false, 'danger'\)/);
+    assert.match(menu, /action\(translateUserscripts\('saveCode'\), save, 'medium', editorBusy, false, 'primary'\)/);
+    for (const method of ['list', 'save', 'remove', 'toggle', 'import-file']) {
+      assert.ok(menu.includes("rpc('userscripts:" + method + "'"), 'manager exposes ' + method);
+    }
+    assert.match(advanced, /setUserscriptsHandler/);
+    assert.match(userscriptsMain, /advancedSettings\.getLocale\(\)/);
+    assert.doesNotMatch(advanced, /new BrowserWindow\(/, 'the Userscripts page does not create its own window');
+    assert.doesNotMatch(menu, /manager\.css|userscripts-manager\.css/);
     assert.match(userscriptsMain, /advancedSettings\.getLocale\(\)/);
     for (const key of Object.keys(userscripts.messages)) {
       assert.ok(key.startsWith('userscripts.'));
       assert.deepEqual(Object.keys(userscripts.messages[key]).sort(), ['en', 'vi']);
     }
-  });
-
-  it('isolates standalone locale bindings from the manager classic script scope', () => {
-    const standalone = read('plugins/userscripts/manager-standalone.js');
-    const manager = read('plugins/userscripts/manager.js');
-    assert.doesNotThrow(() => new vm.Script(standalone + '\n' + manager),
-      'both classic scripts share a global lexical scope, so standalone bindings must stay private');
-  });
-
-  it('hydrates the standalone Userscripts Manager from the current Main locale', async () => {
-    const standalone = read('plugins/userscripts/manager-standalone.js');
-    let resolveSettings;
-    const label = { textContent: '', getAttribute: () => 'managerBrand' };
-    const document = {
-      title: '',
-      documentElement: { lang: '' },
-      querySelectorAll: (selector) => selector === '[data-i18n]' ? [label] : []
-    };
-    const window = {
-      userscripts: { translate: (key, locale) => locale + ':' + key },
-      linuxSettings: {
-        onLanguageUpdate() {},
-        get: () => new Promise((resolve) => { resolveSettings = resolve; })
-      }
-    };
-
-    vm.runInNewContext(standalone, { window, document, console });
-    assert.equal(document.documentElement.lang, 'vi');
-    assert.equal(label.textContent, 'vi:managerBrand');
-
-    resolveSettings({ locale: 'en' });
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(document.documentElement.lang, 'en');
-    assert.equal(label.textContent, 'en:managerBrand');
-    assert.equal(document.title, 'en:managerBrand');
   });
 
   it('keeps Dev Mode on its own dictionary and fans Language Core updates to it', () => {
