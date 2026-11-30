@@ -10,6 +10,13 @@ const vm = require('node:vm');
 const { register } = require('../plugins/advanced-settings');
 const userscriptsPlugin = require('../plugins/userscripts');
 
+const pcDistDirectory = path.join(__dirname, '../app/pc-dist');
+
+function findPcDistAsset(pattern) {
+  if (!fs.existsSync(pcDistDirectory)) return null;
+  return fs.readdirSync(pcDistDirectory).find((name) => pattern.test(name)) || null;
+}
+
 test('native Settings RPC attaches to the Zalo window after DOM ready', async () => {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-advanced-settings-'));
   const app = new EventEmitter();
@@ -663,14 +670,6 @@ test('native component discovery unwraps Zalo forwardRef controls and preserves 
   assert.match(source, /kind === 'withZalo' \? \{ paddingBottom: 12 \} : null/,
     'Screenshot Delay adds bottom padding only to the first row when the native separator is omitted');
 
-  const cssDirectory = path.join(__dirname, '../app/pc-dist');
-  const nativeCssName = fs.readdirSync(cssDirectory).find((name) => /^default-login-startup-main-startup\..+\.css$/.test(name));
-  assert.ok(nativeCssName, 'the native Settings startup stylesheet is resolved by stable asset prefix, not its hash');
-  const nativeCss = fs.readFileSync(path.join(cssDirectory, nativeCssName), 'utf8');
-  for (const selector of ['.setting-section-label{', '.setting-section-desc{', '.setting-section-content{', '.setting-section-content__item{', '.setting-section-content__item.first{', '.setting-section-content__item.last{', '.z-badge']) {
-    assert.ok(nativeCss.includes(selector), 'Zalo owns the native Settings selector ' + selector);
-  }
-
   assert.match(source, /userscripts-manager/);
   assert.match(source, /managerDeleteConfirm/);
   assert.match(source, /managerWarning/);
@@ -678,11 +677,25 @@ test('native component discovery unwraps Zalo forwardRef controls and preserves 
     'the embedded Userscripts manager does not create a separate BrowserWindow');
 });
 
-test('Advanced Settings delegates compact and normal Header branches to the native Settings Header', () => {
-  const bundleDirectory = path.join(__dirname, '../app/pc-dist');
-  const bundleName = fs.readdirSync(bundleDirectory).find((name) => /^compact-app-pc\..+\.js$/.test(name));
-  assert.ok(bundleName, 'the current compact-app-pc bundle must be available for native Header contract verification');
-  const bundlePath = path.join(bundleDirectory, bundleName);
+test('native Settings stylesheet provides the expected section selectors', {
+  skip: !findPcDistAsset(/^default-login-startup-main-startup\..+\.css$/)
+    ? 'real Zalo pc-dist assets are not included in a clean source checkout'
+    : false
+}, () => {
+  const nativeCssName = findPcDistAsset(/^default-login-startup-main-startup\..+\.css$/);
+  const nativeCss = fs.readFileSync(path.join(pcDistDirectory, nativeCssName), 'utf8');
+  for (const selector of ['.setting-section-label{', '.setting-section-desc{', '.setting-section-content{', '.setting-section-content__item{', '.setting-section-content__item.first{', '.setting-section-content__item.last{', '.z-badge']) {
+    assert.ok(nativeCss.includes(selector), 'Zalo owns the native Settings selector ' + selector);
+  }
+});
+
+test('Advanced Settings delegates compact and normal Header branches to the native Settings Header', (t) => {
+  const bundleName = findPcDistAsset(/^compact-app-pc\..+\.js$/);
+  if (!bundleName) {
+    t.skip('real Zalo pc-dist bundles are not included in a clean source checkout');
+    return;
+  }
+  const bundlePath = path.join(pcDistDirectory, bundleName);
   const bundle = fs.readFileSync(bundlePath, 'utf8');
   const headerStart = bundle.indexOf('"setting-menu__header"');
   assert.notEqual(headerStart, -1, 'the bundled native Settings Header implementation must be present');
@@ -700,11 +713,13 @@ test('Advanced Settings delegates compact and normal Header branches to the nati
   assert.equal(fs.existsSync(path.join(__dirname, '../plugins/advanced-settings/settings.css')), false);
 });
 
-test('native Settings Section exports its hidden SectionContent wrapper and owns the outer section shell', () => {
-  const bundleDirectory = path.join(__dirname, '../app/pc-dist');
-  const bundleName = fs.readdirSync(bundleDirectory).find((name) => /^compact-app-pc\..+\.js$/.test(name));
-  assert.ok(bundleName, 'the current compact-app-pc bundle must be available for native Section contract verification');
-  const bundle = fs.readFileSync(path.join(bundleDirectory, bundleName), 'utf8');
+test('native Settings Section exports its hidden SectionContent wrapper and owns the outer section shell', (t) => {
+  const bundleName = findPcDistAsset(/^compact-app-pc\..+\.js$/);
+  if (!bundleName) {
+    t.skip('real Zalo pc-dist bundles are not included in a clean source checkout');
+    return;
+  }
+  const bundle = fs.readFileSync(path.join(pcDistDirectory, bundleName), 'utf8');
   const sectionStart = bundle.indexOf('const ri=e=>');
   assert.notEqual(sectionStart, -1, 'the native Settings Section implementation must be present');
   const sectionEnd = bundle.indexOf(';var si=ri', sectionStart);
