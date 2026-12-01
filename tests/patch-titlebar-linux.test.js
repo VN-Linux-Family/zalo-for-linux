@@ -2,7 +2,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { patchContent, FRAME_VALUE, TITLEBAR_VALUE, OVERLAY_VALUE } = require('../scripts/patches/patch-titlebar-linux');
+const { patchContent, patchTitlebarContent, FRAME_VALUE, TITLEBAR_VALUE, OVERLAY_VALUE } = require('../scripts/patches/patch-titlebar-linux');
 
 const LOGIN = 'const opts={width:420,minHeight:MIN_LOGIN_HEIGHT,frame:!global.__zaloNativeWayland,titleBarStyle:"hidden",resizable:!0};';
 const POPUP = 'const popup={width:352,frame:!1,transparent:!0};';
@@ -48,6 +48,11 @@ describe('patch-titlebar-linux', () => {
     assert.ok(content.includes('symbolColor:"#ffffff"'));
     assert.ok(content.includes('y.__zaloPhotoViewer=!0'));
     assert.ok(content.includes('setPhotoViewerWindow:function(e){y=e,e&&(e.__zaloPhotoViewer=!0);'));
+  });
+
+  it('keeps the grouped content transform idempotent after the Photo Viewer was patched', () => {
+    const { content } = patchContent(original(LOGIN));
+    assert.equal(patchTitlebarContent(content), content);
   });
 
   it('fails closed when the original login window options are absent', () => {

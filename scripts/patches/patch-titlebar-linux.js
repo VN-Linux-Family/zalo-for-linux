@@ -93,6 +93,7 @@ function patchInitialWindowTheme(content, root = parseAst(content)) {
 }
 
 function patchTitlebarContent(content) {
+  if (content.includes('__zaloPhotoViewer=!0') && content.includes('titleBarOverlay:"linux"===process.platform')) return content;
   const photoTitleIndex = content.indexOf('title:"Zalo Photo"');
   if (photoTitleIndex < 0) throw new Error('Linux photo viewer patch: original constructor not found');
   const maximizeIndex = content.indexOf('o.maximize&&', photoTitleIndex);

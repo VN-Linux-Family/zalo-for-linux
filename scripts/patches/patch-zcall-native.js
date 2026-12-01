@@ -1,30 +1,39 @@
 /**
  * patch-zcall-native.js
  *
- * Runs Zalo's calls on the standalone native Linux Rust engine.
+ * Runs Zalo's calls on the native Linux engine (zcall-native/).
  *
  * Zalo's main process starts a call helper (ZaloCall.exe on Windows,
  * ZaloHelper.app on macOS) and talks to it over two local channels carrying
  * AES-encrypted JSON: named pipes on Windows, unix sockets on macOS. On Linux
  * this patch makes it
- *   - spawn the standalone Rust executable at ../native/zcall/zcall,
- *     resolved relative to this patched main-dist/main.js file;
- *   - deploy the standalone Rust executable under app/native/zcall.
- * Zalo continues to own helper startup, process lifecycle and encrypted
- * call-v2 socket transport. The plugin's existing authenticated loopback TCP
- * socket remains the UI protocol. Windows and macOS keep their branches.
+ *   - listen on loopback TCP ports 29631 (helper -> Zalo) and 29632
+ *     (Zalo -> helper), and require a per-launch token as the first line of
+ *     each connection;
+ *   - spawn zcall-native/native-engine/zcall-native.js (path in
+ *     ZCALL_ENGINE_JS, set by plugins/zcall) on Zalo's own Electron
+ *     (ELECTRON_RUN_AS_NODE) with the ports and the token;
+ *   - await plugins/zcall's global.__zcallPrepare() first (system packages).
+ * Transport crypto, message handling and renderer IPC are untouched; Windows
+ * and macOS keep their branches.
  *
  * Also fixes two bugs of the non-Windows path that the helper exposes:
  * makeCall racing the init message, and a send queue that stalls after the
  * first message.
  */
 
+const { execSync } = require('child_process');
 const fs = require('fs-extra');
 const path = require('path');
 const logger = require('../utils/logger');
 
 const { ROOT, APP_DIR, APP_MAIN_DIST, ZCALL_DIR, resolvePrebuiltBinary } = require('../utils/paths');
 const MAIN_JS = path.join(APP_MAIN_DIST, 'main.js');
+
+// The first line a connection must send: `e` is the socket, `X` the chunk.
+const tokenCheck = (X) =>
+ `if(e.t!==!0){e.t=(e.t||"")+${X}.toString();const p=e.t.indexOf("\\n");if(p<0)return;` +
+ `if(e.t.slice(0,p)!==TK)return e.destroy();${X}=e.t.slice(p+1),e.t=!0}`;
 
 // [what, from, to]: `from` is a string or a RegExp on Zalo's minified
 // main-dist/main.js. `n("...")` is the bundle's require, `i` its spawn.
@@ -112,36 +121,35 @@ function deployZcallBinary() {
  return targetBin;
 }
 
-async function main(mainJs = MAIN_JS) {
- const deployedBinary = deployZcallBinary();
- if (!fs.existsSync(mainJs)) {
-  throw new Error('native call patch: main.js not found');
- }
- let content = fs.readFileSync(mainJs, 'utf8');
- const relativeBinaryMarker = 'o.join(__dirname,"..","native","zcall","zcall")';
- if (content.includes(relativeBinaryMarker)) {
-  const cleaned = content.replace(/,process\.emit\("zcall-engine-start",[$\w]+\)/, '');
-  if (cleaned !== content) fs.writeFileSync(mainJs, cleaned, 'utf8');
-  logger.dim('native Rust call patch already applied');
-  return deployedBinary;
- }
+function patchMainContent(content, mainJs = MAIN_JS) {
+ if (content.includes('ZCALL_ENGINE_JS')) return { content, status: 'already' };
  const steps = getSteps(content);
  const missing = [];
  for (const [what, from, to] of steps) {
   if (!foundIn(content, from)) { missing.push(what); continue; }
   content = typeof from === 'string' ? content.split(from).join(to) : content.replace(from, to);
  }
- if (missing.length) {
-  // A partial patch would leave calls half wired: keep main.js as it was.
-  throw new Error('native call patch not applied, Zalo changed: ' + missing.join('; '));
- }
+ if (missing.length) throw new Error('native call patch not applied, Zalo changed: ' + missing.join('; '));
  const vm = require('vm');
  new vm.Script(content, { filename: mainJs });
- fs.writeFileSync(mainJs, content, 'utf8');
- logger.success('native Rust call patch applied');
- return deployedBinary;
+ return { content, status: 'patched' };
+}
+
+async function main(mainJs = MAIN_JS, { skipGroupedMainJs = false } = {}) {
+ deployZcallBinary();
+ if (skipGroupedMainJs) return true;
+ if (!fs.existsSync(mainJs)) throw new Error('native call patch: main.js not found');
+ const original = fs.readFileSync(mainJs, 'utf8');
+ const result = patchMainContent(original, mainJs);
+ if (result.content !== original) {
+  fs.writeFileSync(mainJs, result.content, 'utf8');
+  logger.success('native call patch applied');
+ } else {
+  logger.dim('native call patch already applied');
+ }
+ return true;
 }
 
 if (require.main === module) main(process.argv[2]);
 
-module.exports = { main, getSteps, deployZcallBinary };
+module.exports = { main, getSteps, patchMainContent, deployZcallBinary };
