@@ -41,8 +41,8 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
       'Scheduled patches must match PATCHES exactly'
     );
     const group = name => applyPatches.DISJOINT_GROUPS.find(entry => entry.name === name).patches;
-    assert.deepStrictEqual(group('group-compact-app'), ['patch-auto-launch', 'patch-quit-no-show', 'patch-shell-open-linux', 'patch-xdg-user-dirs', 'patch-flatpak-file-transfer', 'patch-devtools']);
-    for (const name of ['patch-wco-react', 'patch-offline-startup', 'patch-xdg-user-dirs', 'patch-network-and-sync-fix', 'patch-flatpak-file-transfer', 'patch-devtools']) {
+    assert.deepStrictEqual(group('group-compact-app'), ['patch-auto-launch', 'patch-quit-no-show', 'patch-shell-open-linux', 'patch-xdg-user-dirs', 'patch-flatpak-file-transfer', 'patch-devtools', 'patch-download-idle-timeout']);
+    for (const name of ['patch-wco-react', 'patch-offline-startup', 'patch-xdg-user-dirs', 'patch-network-and-sync-fix', 'patch-flatpak-file-transfer', 'patch-devtools', 'patch-download-idle-timeout']) {
       assert.ok(group('group-main-dist').includes(name), `${name} main/preload transform must be registered in the main-dist group`);
     }
     assert.deepStrictEqual(group('pc-dist-compact-app-pc'), [

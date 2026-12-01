@@ -37,6 +37,7 @@ const PATCHES = [
   'patch-call-signal-fix',
   'patch-network-and-sync-fix',
   'patch-devtools',
+  'patch-download-idle-timeout',
   'patch-offline-startup',
   'patch-auto-theme',
   'patch-zadark-keep',
@@ -76,6 +77,7 @@ const DISJOINT_GROUPS = [
       'patch-network-and-sync-fix',
       'patch-flatpak-file-transfer',
       'patch-devtools',
+      'patch-download-idle-timeout',
     ],
   },
   {
@@ -84,7 +86,7 @@ const DISJOINT_GROUPS = [
     label: 'main-dist: compact-app.js',
     module: '../utils/patch-groups.js',
     exportName: 'runCompactAppGroup',
-    patches: ['patch-auto-launch', 'patch-quit-no-show', 'patch-shell-open-linux', 'patch-xdg-user-dirs', 'patch-flatpak-file-transfer', 'patch-devtools'],
+    patches: ['patch-auto-launch', 'patch-quit-no-show', 'patch-shell-open-linux', 'patch-xdg-user-dirs', 'patch-flatpak-file-transfer', 'patch-devtools', 'patch-download-idle-timeout'],
   },
   {
     type: 'fn',
