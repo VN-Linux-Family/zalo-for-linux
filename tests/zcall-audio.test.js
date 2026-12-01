@@ -17,6 +17,8 @@ const jitter = fs.readFileSync(path.join(root, 'native', 'engines', 'zcall', 'sr
 const clipGuard = fs.readFileSync(path.join(root, 'native', 'engines', 'zcall', 'src', 'audio', 'clip_guard.rs'), 'utf8');
 const devices = fs.readFileSync(path.join(root, 'native', 'engines', 'zcall', 'src', 'devices.rs'), 'utf8');
 const backend = fs.readFileSync(path.join(root, 'native', 'engines', 'zcall', 'src', 'audio', 'backend.rs'), 'utf8');
+const pulseBackend = fs.readFileSync(path.join(root, 'native', 'engines', 'zcall', 'src', 'audio', 'pulse.rs'), 'utf8');
+const pipewireBackend = fs.readFileSync(path.join(root, 'native', 'engines', 'zcall', 'src', 'audio', 'pipewire.rs'), 'utf8');
 const zcallBuild = fs.readFileSync(path.join(root, 'native', 'engines', 'zcall', 'build.rs'), 'utf8');
 
 test('audio capture/playback and Opus are integrated into the standalone zcall Rust process', () => {
@@ -38,15 +40,28 @@ test('audio capture/playback and Opus are integrated into the standalone zcall R
   assert.match(jitter, /consecutive_plc/);
   assert.match(clipGuard, /apply_soft_limiter/);
   assert.match(clipGuard, /ZCALL_MIC_AGC/);
-  assert.match(backend, /protocol::Command::GetSourceInfo/);
-  assert.match(backend, /protocol::Command::GetSourceOutputInfoList/);
-  assert.match(backend, /protocol::Command::SetSourceVolume/);
-  assert.match(backend, /protocol::Command::SetSourceMute/);
-  assert.match(backend, /protocol::Command::SetSourceOutputVolume/);
-  assert.match(backend, /protocol::Command::SetSourceOutputMute/);
-  assert.match(backend, /protocol::read_ack_message/);
-  assert.match(backend, /pulse_device_inventory/);
-  assert.doesNotMatch(backend + clipGuard + devices, /unsafe|extern \"C\"|libpulse|pa_context_|zcall_pulse|pactl/,
+  assert.match(pulseBackend, /protocol::Command::GetSourceInfo/);
+  assert.match(pulseBackend, /protocol::Command::GetSourceOutputInfoList/);
+  assert.match(pulseBackend, /protocol::Command::SetSourceVolume/);
+  assert.match(pulseBackend, /protocol::Command::SetSourceMute/);
+  assert.match(pulseBackend, /protocol::Command::SetSourceOutputVolume/);
+  assert.match(pulseBackend, /protocol::Command::SetSourceOutputMute/);
+  assert.match(pulseBackend, /protocol::read_ack_message/);
+  assert.match(pulseBackend, /pulse_device_inventory/);
+  assert.match(pipewireBackend, /PipeWireRecorder/);
+  assert.match(pipewireBackend, /PipeWirePlayer/);
+  assert.match(pipewireBackend, /PipeWireStream::connect_audio_with_options/);
+  assert.match(pipewireBackend, /PipeWireStream::connect_audio_playback/);
+  assert.match(pipewireBackend, /pipewire_get_source_info/);
+  assert.match(pipewireBackend, /pipewire_set_source_volume/);
+  assert.match(pipewireBackend, /pipewire_set_source_mute/);
+  assert.match(pipewireBackend, /pipewire_get_sink_info/);
+  assert.match(pipewireBackend, /pipewire_set_sink_volume/);
+  assert.match(pipewireBackend, /pipewire_set_sink_mute/);
+  assert.match(backend, /AudioBackend::Pulse => pulse\(\)/);
+  assert.match(backend, /AudioBackend::PipeWire => pipewire\(\)/);
+  assert.match(backend, /AudioBackend::Auto => auto_fallback\(purpose, pulse, pipewire\)/);
+  assert.doesNotMatch(pulseBackend + pipewireBackend + clipGuard + devices, /unsafe|extern \"C\"|libpulse|pa_context_|zcall_pulse|pactl/,
     'PulseAudio control and device discovery must use safe Rust and the native protocol');
   assert.doesNotMatch(zcallBuild, /libpulse|pulse-simple|c_pulse_vol/);
   assert.equal(fs.existsSync(path.join(root, 'native', 'engines', 'zcall', 'src', 'audio', 'c_pulse_vol.c')), false);
