@@ -67,15 +67,15 @@ function resolvePrebuiltBinary(binaryName, fallbackPath) {
  * `default-login-main-startup-shared-worker.<hash>.js` and fall back to
  * `default-login-main-startup-shared-worker-znotification.<hash>.js` for older versions/tests.
  */
-function resolveLazyLoginBundles(appPcDist = APP_PC_DIST) {
+function resolveLazyLoginBundles(appPcDist = APP_PC_DIST, entries) {
  const lazyDir = path.join(appPcDist, 'lazy');
  if (!fs.existsSync(lazyDir)) return [];
- const entries = fs.readdirSync(lazyDir);
- const primary = entries
+ const names = entries || fs.readdirSync(lazyDir);
+ const primary = names
   .filter((name) => /^default-login-main-startup-shared-worker\.[^.]+\.js$/.test(name))
   .map((name) => path.join(lazyDir, name));
  if (primary.length > 0) return primary;
- return entries
+ return names
   .filter((name) => /^default-login-main-startup-shared-worker-znotification\.[^.]+\.js$/.test(name))
   .map((name) => path.join(lazyDir, name));
 }

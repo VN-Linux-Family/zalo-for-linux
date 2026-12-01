@@ -28,15 +28,20 @@ const { parseAst, applyEdits, extractEnclosingBlock } = require('../utils/ast-tr
 
 const { APP_PC_DIST: PC_DIST, resolveLazyLoginBundles } = require('../utils/paths');
 
-// Hash part of the filenames changes per Zalo version — glob by prefix.
-const GLOB_TARGETS = [
- path.join(PC_DIST, 'compact-app-pc.*.js'),
- path.join(PC_DIST, 'search-worker.*.js'),
- path.join(PC_DIST, 'sync-v2-sub-worker.*.js'),
- ...(resolveLazyLoginBundles(PC_DIST).length > 0
-  ? resolveLazyLoginBundles(PC_DIST)
-  : [path.join(PC_DIST, 'lazy', 'default-login-main-startup-shared-worker-znotification.*.js')]),
-];
+// Resolve lazy filenames only when the standalone CLI runs. Group callers
+// supply pre-scanned entries and must not trigger a second lazy-directory scan
+// merely by importing this module.
+function getGlobTargets(pcDistDir = PC_DIST) {
+ const lazyLoginBundles = resolveLazyLoginBundles(pcDistDir);
+ return [
+  path.join(pcDistDir, 'compact-app-pc.*.js'),
+  path.join(pcDistDir, 'search-worker.*.js'),
+  path.join(pcDistDir, 'sync-v2-sub-worker.*.js'),
+  ...(lazyLoginBundles.length > 0
+   ? lazyLoginBundles
+   : [path.join(pcDistDir, 'lazy', 'default-login-main-startup-shared-worker-znotification.*.js')]),
+ ];
+}
 
 const ORIGINAL = 'let ae=()=>{{const e=$znode.os.release();if(e){if(Number(e.split(".")[0])<17)return ae=()=>!1,!1}}return ae=()=>!0,ae()};';
 const PATCHED = 'let ae=()=>{{const e=$znode.os.release();if(e){if("linux"!==$znode.os.platform()&&Number(e.split(".")[0])<17)return ae=()=>!1,!1}}return ae=()=>!0,ae()};';
@@ -47,12 +52,24 @@ const PATCHED = 'let ae=()=>{{const e=$znode.os.release();if(e){if("linux"!==$zn
 const DEFAULTS_ORIGINAL = 'enableCall:!1,enableTag:!0,enableVideoCall:!1';
 const DEFAULTS_PATCHED = 'enableCall:!0,enableTag:!0,enableVideoCall:!0';
 
+function isFullyPatched(content) {
+ const kernelPatched = content.includes('"linux"!==$znode.os.platform()') || content.includes('"linux" !== $znode.os.platform()');
+ const defaultsNeedPatch = /\benableCall\s*:\s*!1/.test(content) || /\benableVideoCall\s*:\s*!1/.test(content);
+ return kernelPatched && !defaultsNeedPatch;
+}
+
+function hasCallgateTargetSignature(content) {
+ return content.includes('split(".")[0])<17') || content.includes(ORIGINAL) ||
+  /\benableCall\s*:\s*!1/.test(content) || /\benableVideoCall\s*:\s*!1/.test(content);
+}
+
 async function main() {
  const missing = [];
  let patchedCount = 0;
  const workerFile = process.env.ZALO_CALLGATE_PATCH_FILE;
+ const targets = workerFile ? [workerFile] : getGlobTargets();
 
- for (const pattern of workerFile ? [workerFile] : GLOB_TARGETS) {
+ for (const pattern of targets) {
   // resolve the first matching file (hashes change per Zalo version)
   const dir = path.dirname(pattern);
   const base = path.basename(pattern);
@@ -86,7 +103,7 @@ async function main() {
   let content = fs.readFileSync(filePath, 'utf8');
   let changed = false;
 
-  if (content.includes('"linux"!==$znode.os.platform()') || content.includes('"linux" !== $znode.os.platform()')) {
+  if (isFullyPatched(content)) {
    // already patched
   } else {
    let astPatched = false;
@@ -157,7 +174,8 @@ function patchCallgateViaSnippetAst(content) {
  let updated = content;
  let editCount = 0;
 
- const kernelIdx = updated.indexOf('split(".")[0])<17');
+ const kernelAlreadyPatched = updated.includes('"linux"!==$znode.os.platform()') || updated.includes('"linux" !== $znode.os.platform()');
+ const kernelIdx = kernelAlreadyPatched ? -1 : updated.indexOf('split(".")[0])<17');
  if (kernelIdx !== -1) {
   const block = extractEnclosingBlock(updated, kernelIdx, { levels: 1 });
   if (block) {
@@ -197,14 +215,15 @@ function patchCallgateViaSnippetAst(content) {
 }
 
 function collectCallgateEdits(content, root) {
- if (content.includes('"linux"!==$znode.os.platform()') || content.includes('"linux" !== $znode.os.platform()')) {
+ if (isFullyPatched(content)) {
   return { edits: [], alreadyPatched: true };
  }
  const edits = [];
  // 1. Kernel gate: Number(e.split(".")[0]) < 17
- const kernelMatch = root.find('Number($E.split(".")[0]) < 17');
- if (kernelMatch) {
-  edits.push(kernelMatch.replace(`("linux"!==$znode.os.platform()&&${kernelMatch.text()})`));
+ const kernelAlreadyPatched = content.includes('"linux"!==$znode.os.platform()') || content.includes('"linux" !== $znode.os.platform()');
+ if (!kernelAlreadyPatched) {
+  const kernelMatch = root.find('Number($E.split(".")[0]) < 17');
+  if (kernelMatch) edits.push(kernelMatch.replace(`("linux"!==$znode.os.platform()&&${kernelMatch.text()})`));
  }
  // 2. Default feature toggles (scoped pair query instead of scanning all !1 literals)
  const callPair = root.findAll({ rule: { kind: 'pair', has: { field: 'key', regex: '^enableCall$' } } })
@@ -217,12 +236,14 @@ function collectCallgateEdits(content, root) {
  return { edits, alreadyPatched: false };
 }
 
-function resolveGlobTarget(pattern) {
+function resolveGlobTarget(pattern, entries) {
  const dir = path.dirname(pattern);
  const base = path.basename(pattern);
  const [prefix, suffix] = base.split('*');
- const file = fs.existsSync(dir)
-  ? (fs.readdirSync(dir).find(f => f.startsWith(prefix) && f.endsWith(suffix || '')) || null)
+ const file = entries
+  ? (entries.find(f => f.startsWith(prefix) && f.endsWith(suffix || '')) || null)
+  : fs.existsSync(dir)
+   ? (fs.readdirSync(dir).find(f => f.startsWith(prefix) && f.endsWith(suffix || '')) || null)
   : null;
  return file ? path.join(dir, file) : null;
 }
@@ -233,7 +254,7 @@ if (require.main === module) {
 
 module.exports = {
  main,
- GLOB_TARGETS,
+ getGlobTargets,
  collectCallgateEdits,
  patchCallgateViaSnippetAst,
  resolveGlobTarget,
@@ -241,4 +262,6 @@ module.exports = {
  PATCHED,
  DEFAULTS_ORIGINAL,
  DEFAULTS_PATCHED,
+ isFullyPatched,
+ hasCallgateTargetSignature,
 };

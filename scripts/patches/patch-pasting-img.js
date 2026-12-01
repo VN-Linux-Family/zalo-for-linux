@@ -306,7 +306,7 @@ function patchContent(content) {
   return { content: updated, status: 'patched' };
 }
 
-async function main(mainDistDir = APP_MAIN_DIST) {
+function patchMainFile(mainDistDir = APP_MAIN_DIST) {
   const mainJsPath = path.join(mainDistDir, 'main.js');
   if (!fs.existsSync(mainJsPath)) {
     throw new Error('Clipboard image paste patch not applied, Zalo changed: main.js: not found');
@@ -319,11 +319,18 @@ async function main(mainDistDir = APP_MAIN_DIST) {
     fs.writeFileSync(mainJsPath, mainRes.content, 'utf8');
     logger.dim('Patched main-process clipboard IPC handler in main.js');
   }
+}
 
+function assertPreloadFile(mainDistDir = APP_MAIN_DIST) {
   const preloadPath = path.join(mainDistDir, 'preload-render.js');
   if (!fs.existsSync(preloadPath)) {
     throw new Error('Clipboard image paste patch not applied, Zalo changed: preload-render.js: not found');
   }
+  return preloadPath;
+}
+
+function patchPreloadFile(mainDistDir = APP_MAIN_DIST) {
+  const preloadPath = assertPreloadFile(mainDistDir);
 
   const content = fs.readFileSync(preloadPath, 'utf8');
   const { content: updated, status } = patchContent(content);
@@ -335,6 +342,11 @@ async function main(mainDistDir = APP_MAIN_DIST) {
 
   fs.writeFileSync(preloadPath, updated, 'utf8');
   logger.dim(`${status === 'updated' ? 'Updated' : 'Patched'} clipboard image paste handler in preload-render.js`);
+}
+
+async function main(mainDistDir = APP_MAIN_DIST) {
+  patchMainFile(mainDistDir);
+  patchPreloadFile(mainDistDir);
 }
 
 if (require.main === module) {
@@ -349,5 +361,8 @@ module.exports = {
   buildPasteHandler,
   patchMainContent,
   patchContent,
+  patchMainFile,
+  assertPreloadFile,
+  patchPreloadFile,
   main,
 };

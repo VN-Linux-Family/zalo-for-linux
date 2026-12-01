@@ -7,7 +7,12 @@ const { arch } = process;
 const { ROOT, APP_MAIN_DIST, APP_NATIVE_LIBS, NATIVELIBS_DIR, resolvePrebuiltBinary } = require('../utils/paths');
 const DB_CROSS_V4_DIR = path.join(NATIVELIBS_DIR, 'db-cross-v4');
 
-async function main() {
+function patchMainContent(content) {
+  if (!content.includes('case"LINUX":return 25;')) return { content, status: 'already' };
+  return { content: content.replace(/case"LINUX":return 25;/g, 'case"LINUX":return 23;'), status: 'patched' };
+}
+
+async function main({ skipGroupedMainJs = false } = {}) {
   logger.info('Installing db-cross-v4 native addon...');
 
   const rootFallback = path.join(ROOT, 'target', 'release', 'db-cross-v4-native.node');
@@ -38,7 +43,7 @@ async function main() {
   }
 
   const mainJsPath = path.join(APP_MAIN_DIST, 'main.js');
-  if (fs.existsSync(mainJsPath)) {
+  if (!skipGroupedMainJs && fs.existsSync(mainJsPath)) {
     let content = fs.readFileSync(mainJsPath, 'utf8');
 
     // PLATFORM ID PATCH
@@ -57,8 +62,9 @@ async function main() {
     //       icon. Result: two tray icons, with the Zalo one looking
     //       wrong.
     // ---------------------------------------------------------------
-    if (content.includes('case"LINUX":return 25;')) {
-      content = content.replace(/case"LINUX":return 25;/g, 'case"LINUX":return 23;');
+    const result = patchMainContent(content);
+    if (result.content !== content) {
+      content = result.content;
       fs.writeFileSync(mainJsPath, content, 'utf8');
       logger.dim('Patched platform ID (25 -> 23, macOS)');
     }
@@ -71,4 +77,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { main };
+module.exports = { main, patchMainContent };

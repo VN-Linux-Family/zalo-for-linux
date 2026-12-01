@@ -157,5 +157,56 @@ describe('Plugin Stores & Persistence', () => {
       assert.throws(() => userscripts.normalizeScript({ code: 'console.log(1)', name: 'x'.repeat(161) }), (error) =>
         error.code === userscripts.ERROR_CODES.NAME_TOO_LONG);
     });
+
+    it('maps web @match rules to the desktop Zalo renderer and honors include/exclude rules', () => {
+      const desktopUrl = 'file:///mnt/app/pc-dist/index.html';
+      const script = (metadata) => ({ code: '// ==UserScript==\n' + metadata + '\n// ==/UserScript==' });
+      assert.equal(userscripts.scriptMatches(script('// @match https://chat.zalo.me/*'), desktopUrl), true,
+        'a standard Tampermonkey Zalo web match also applies to the desktop file renderer');
+      assert.equal(userscripts.scriptMatches(script('// @match https://*.zalo.me/*'), desktopUrl), true,
+        'wildcard Zalo host matches are evaluated against the desktop alias');
+      assert.equal(userscripts.scriptMatches(script('// @include /^file:\\/\\/\\/mnt\\/app/'), desktopUrl), true,
+        'regular-expression @include rules can target the actual desktop URL');
+      assert.equal(userscripts.scriptMatches(script('// @match https://chat.zalo.me/*\n// @exclude-match https://chat.zalo.me/'), desktopUrl), false,
+        'an explicit exclude rule wins over a matching include rule');
+      assert.equal(userscripts.scriptMatches(script('// @exclude-match <all_urls>'), desktopUrl), false,
+        'exclude rules also apply when a script has no positive match metadata');
+      assert.equal(userscripts.scriptMatches({ code: 'console.log("default match")' }, desktopUrl), true,
+        'scripts without match metadata retain the documented all-pages default');
+    });
+
+    it('builds isolated per-script GM storage helpers and metadata', () => {
+      const values = new Map();
+      const styles = [];
+      const localStorage = {
+        getItem: (key) => values.has(key) ? values.get(key) : null,
+        setItem(key, value) {
+          values.set(key, value);
+          Object.defineProperty(this, key, { value, enumerable: true, configurable: true });
+        },
+        removeItem(key) {
+          values.delete(key);
+          delete this[key];
+        }
+      };
+      const document = { head: { appendChild: (style) => styles.push(style) }, createElement: () => ({}) };
+      const window = { localStorage };
+      const source = userscripts.buildExecution({
+        id: 'script-a', name: 'Safe Script', version: '2.0', description: 'Fixture',
+        code: "GM_setValue('count', 3); window.__result = {value: GM_getValue('count'), keys: GM_listValues(), info: GM_info.script, unsafe: unsafeWindow === window}; GM_addStyle('.test { display: none }');"
+      });
+      const vm = require('node:vm');
+      vm.runInNewContext(source, { window, localStorage, document, console });
+      assert.deepEqual(JSON.parse(JSON.stringify(window.__result)), {
+        value: 3,
+        keys: ['count'],
+        info: { name: 'Safe Script', version: '2.0', description: 'Fixture' },
+        unsafe: true
+      });
+      assert.ok(values.has('zalux-userscript:script-a:count'), 'GM values are namespaced to the owning script id');
+      assert.equal(styles.length, 1);
+      assert.equal(styles[0].textContent, '.test { display: none }');
+      assert.match(source, /sourceURL=userscript:\/\/Safe-Script\.user\.js/);
+    });
   });
 });

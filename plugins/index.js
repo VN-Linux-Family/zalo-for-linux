@@ -125,6 +125,7 @@ function register(context = {}) {
     ipcMain,
     BrowserWindow,
     dialog,
+    appDir,
     screenshotPlugin,
     devMode
    });
@@ -136,13 +137,16 @@ function register(context = {}) {
 
  safeRegister('userscripts', () => {
   if (userscriptsPlugin && typeof userscriptsPlugin.register === 'function') {
-   userscriptsPlugin.register({ app, ipcMain, advancedSettings, dialog });
+   userscriptsPlugin.register({ app, ipcMain, advancedSettings, dialog, appDir });
   }
  });
 
  safeRegister('recalledMessages', () => {
   if (advancedSettings && recalledMessagesPlugin && typeof recalledMessagesPlugin.register === 'function') {
-   recalledMessagesPlugin.register({ app, ipcMain, BrowserWindow, advancedSettings });
+   const recalledMessages = recalledMessagesPlugin.register({ app, ipcMain, BrowserWindow, advancedSettings });
+   if (recalledMessages && typeof recalledMessages.setKeepRecalled === 'function' && typeof advancedSettings.setKeepRecalledHandler === 'function') {
+    advancedSettings.setKeepRecalledHandler(recalledMessages.setKeepRecalled);
+   }
   }
  });
 

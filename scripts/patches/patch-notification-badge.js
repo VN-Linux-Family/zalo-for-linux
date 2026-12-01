@@ -6,7 +6,8 @@ const { APP_DIR, APP_MAIN_DIST } = require('../utils/paths');
 const PATCH_START = '// ZALO LINUX MAIN BADGE IPC START';
 const PATCH_END = '// ZALO LINUX MAIN BADGE IPC END';
 
-async function main() {
+async function main({ skipGroupedMainJs = false } = {}) {
+  if (skipGroupedMainJs) return;
   const mainPath = path.join(APP_MAIN_DIST, 'main.js');
 
   if (!fs.existsSync(mainPath)) {
@@ -14,20 +15,23 @@ async function main() {
     return;
   }
 
-  let content = fs.readFileSync(mainPath, 'utf8');
-  const mainScript = getMainBadgeScript();
+  const original = fs.readFileSync(mainPath, 'utf8');
+  const result = patchContent(original);
+  if (result.content !== original) {
+    fs.writeFileSync(mainPath, result.content, 'utf8');
+    logger.dim(`${result.status === 'updated' ? 'Updated' : 'Patched'} main.js: Unity Launcher badge IPC module`);
+  }
+}
 
+function patchContent(content) {
+  const mainScript = getMainBadgeScript();
   if (content.includes(PATCH_START) && content.includes(PATCH_END)) {
     const start = content.indexOf(PATCH_START);
     const end = content.indexOf(PATCH_END, start) + PATCH_END.length;
-    content = mainScript + content.slice(end).replace(/^\r?\n/, '');
-    fs.writeFileSync(mainPath, content, 'utf8');
-    logger.dim('Updated main.js: Unity Launcher badge IPC module');
-    return;
+    const updated = mainScript + content.slice(end).replace(/^\r?\n/, '');
+    return { content: updated, status: updated === content ? 'already' : 'updated' };
   }
-  content = mainScript + content;
-  fs.writeFileSync(mainPath, content, 'utf8');
-  logger.dim('Patched main.js: Unity Launcher badge IPC module');
+  return { content: mainScript + content, status: 'patched' };
 }
 
 function getMainBadgeScript() {
@@ -180,4 +184,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { main };
+module.exports = { main, patchContent, PATCH_START, PATCH_END };

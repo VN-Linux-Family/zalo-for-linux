@@ -175,10 +175,32 @@ async function runBoundedPool(tasks, options = {}) {
     : (task) => runWorkerTask(task, activeWorkers);
 
   const results = new Array(tasks.length);
-  let nextIndex = 0;
+  const claimed = new Array(tasks.length).fill(false);
+  const activeResourceGroups = new Set();
+  const taskWaiters = [];
   let completed = 0;
   let aborted = false;
   let firstError = null;
+
+  const wakeTaskWaiters = () => {
+    for (const wake of taskWaiters.splice(0)) wake();
+  };
+
+  async function acquireTask() {
+    while (!aborted) {
+      for (let idx = 0; idx < tasks.length; idx++) {
+        if (claimed[idx]) continue;
+        const resourceGroup = tasks[idx].resourceGroup;
+        if (resourceGroup && activeResourceGroups.has(resourceGroup)) continue;
+        claimed[idx] = true;
+        if (resourceGroup) activeResourceGroups.add(resourceGroup);
+        return { idx, task: tasks[idx], resourceGroup };
+      }
+      if (claimed.every(Boolean)) return null;
+      await new Promise(resolve => taskWaiters.push(resolve));
+    }
+    return null;
+  }
 
   async function terminateActiveWorkers() {
     const pending = [...activeWorkers];
@@ -188,10 +210,9 @@ async function runBoundedPool(tasks, options = {}) {
 
   async function workerLoop() {
     while (!aborted) {
-      const idx = nextIndex++;
-      if (idx >= tasks.length) return;
-
-      const task = tasks[idx];
+      const next = await acquireTask();
+      if (!next) return;
+      const { idx, task, resourceGroup } = next;
       try {
         const res = await executor(task);
         if (aborted) return;
@@ -213,6 +234,7 @@ async function runBoundedPool(tasks, options = {}) {
         if (!aborted) {
           aborted = true;
           firstError = err;
+          wakeTaskWaiters();
           if (Array.isArray(err.logs)) {
             for (const line of err.logs) {
               process.stderr.write(line);
@@ -221,6 +243,9 @@ async function runBoundedPool(tasks, options = {}) {
           await terminateActiveWorkers();
         }
         throw firstError || err;
+      } finally {
+        if (resourceGroup) activeResourceGroups.delete(resourceGroup);
+        wakeTaskWaiters();
       }
     }
   }

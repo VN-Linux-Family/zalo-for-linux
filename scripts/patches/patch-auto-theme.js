@@ -276,13 +276,18 @@ function collectMainEdits(content, root) {
   return { edits: [] };
 }
 
+function patchPreloadContent(content) {
+  if (content.includes('zalo-linux-theme-change')) return { content, status: 'already' };
+  return { content: content.trimEnd() + '\n' + THEME_PRELOAD_INJECTION + '\n', status: 'patched' };
+}
+
 function patchPreload(mainDistDir = APP_MAIN_DIST) {
   const preloadJsPath = path.join(mainDistDir, 'preload-render.js');
   if (fs.existsSync(preloadJsPath)) {
-    let content = fs.readFileSync(preloadJsPath, 'utf8');
-    if (!content.includes('zalo-linux-theme-change')) {
-      content = content.trimEnd() + '\n' + THEME_PRELOAD_INJECTION + '\n';
-      fs.writeFileSync(preloadJsPath, content, 'utf8');
+    const original = fs.readFileSync(preloadJsPath, 'utf8');
+    const result = patchPreloadContent(original);
+    if (result.content !== original) {
+      fs.writeFileSync(preloadJsPath, result.content, 'utf8');
       logger.dim('Injected auto theme sync into preload-render.js');
     }
   }
@@ -292,4 +297,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { main, collectMainEdits, patchPreload };
+module.exports = { main, collectMainEdits, patchPreload, patchPreloadContent };

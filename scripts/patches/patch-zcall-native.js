@@ -140,33 +140,35 @@ function deployZcallAudio() {
  return false;
 }
 
-async function main(mainJs = MAIN_JS) {
- deployZcallAudio();
- if (!fs.existsSync(mainJs)) {
-  throw new Error('native call patch: main.js not found');
- }
- let content = fs.readFileSync(mainJs, 'utf8');
- if (content.includes('ZCALL_ENGINE_JS')) {
-  logger.dim('native call patch already applied');
-  return true;
- }
+function patchMainContent(content, mainJs = MAIN_JS) {
+ if (content.includes('ZCALL_ENGINE_JS')) return { content, status: 'already' };
  const steps = getSteps(content);
  const missing = [];
  for (const [what, from, to] of steps) {
   if (!foundIn(content, from)) { missing.push(what); continue; }
   content = typeof from === 'string' ? content.split(from).join(to) : content.replace(from, to);
  }
- if (missing.length) {
-  // A partial patch would leave calls half wired: keep main.js as it was.
-  throw new Error('native call patch not applied, Zalo changed: ' + missing.join('; '));
- }
+ if (missing.length) throw new Error('native call patch not applied, Zalo changed: ' + missing.join('; '));
  const vm = require('vm');
  new vm.Script(content, { filename: mainJs });
- fs.writeFileSync(mainJs, content, 'utf8');
- logger.success('native call patch applied');
+ return { content, status: 'patched' };
+}
+
+async function main(mainJs = MAIN_JS, { skipGroupedMainJs = false } = {}) {
+ deployZcallAudio();
+ if (skipGroupedMainJs) return true;
+ if (!fs.existsSync(mainJs)) throw new Error('native call patch: main.js not found');
+ const original = fs.readFileSync(mainJs, 'utf8');
+ const result = patchMainContent(original, mainJs);
+ if (result.content !== original) {
+  fs.writeFileSync(mainJs, result.content, 'utf8');
+  logger.success('native call patch applied');
+ } else {
+  logger.dim('native call patch already applied');
+ }
  return true;
 }
 
 if (require.main === module) main(process.argv[2]);
 
-module.exports = { main, getSteps };
+module.exports = { main, getSteps, patchMainContent };

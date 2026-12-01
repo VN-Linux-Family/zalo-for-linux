@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const vm = require('node:vm');
 
 const devtools = require('../scripts/patches/patch-devtools');
@@ -87,24 +88,156 @@ describe('Zalo 26.11.20 patches', () => {
     }
   });
 
-  it('keeps patch-offline-startup out of the parallel wave', () => {
-    // It rewrites the lazy login bundle, which the pc-dist-lazy-login group
-    // (callgate, language bridge) also rewrites in wave 1. In parallel one of
-    // the two writes was lost and calls stayed disabled on 26.11.20.
+  it('batches offline auth/preload into existing groups and leaves shared pages in wave 2', () => {
+    // Its auth-bundle and renderer-preload transforms are now batched into the
+    // existing lazy/main-dist groups; shared preload + HTML validation remains
+    // in wave 2. Do not schedule the standalone entry point in parallel.
     const applyPatches = require('../scripts/apply-patches');
-    const wave1 = applyPatches.DISJOINT_GROUPS.flatMap(g => [g.name, ...(g.patches || [])]);
-    assert.ok(!wave1.includes('patch-offline-startup'));
+    const main = applyPatches.DISJOINT_GROUPS.find(g => g.name === 'group-main-dist');
+    const lazy = applyPatches.DISJOINT_GROUPS.find(g => g.name === 'pc-dist-lazy-login');
+    assert.ok(main.patches.includes('patch-offline-startup'));
+    assert.ok(lazy.patches.includes('patch-offline-startup'));
     assert.ok(applyPatches.CROSS_CUTTING_PATCHES.includes('patch-offline-startup'));
   });
 
-  it('keeps patch-zalo-language-transport out of the parallel wave', () => {
-    // It rewrites preload-render.js and compact-app-preload.js, which
-    // group-main-dist (pasting-img among others) patches in wave 1. In parallel
-    // pasting-img read preload-render.js while it was being rewritten and
-    // failed the build on its anchor.
+  it('keeps language transport sequential and batches subsequent preload transforms', () => {
+    // It performs AST + VM validation in isolated subprocesses; keeping this
+    // transform separate bounds the main-dist group's peak PSS.
     const applyPatches = require('../scripts/apply-patches');
-    const wave1 = applyPatches.DISJOINT_GROUPS.flatMap(g => [g.name, ...(g.patches || [])]);
-    assert.ok(!wave1.includes('patch-zalo-language-transport'));
+    const main = applyPatches.DISJOINT_GROUPS.find(g => g.name === 'group-main-dist');
+    assert.ok(!main.patches.includes('patch-zalo-language-transport'));
     assert.ok(applyPatches.CROSS_CUTTING_PATCHES.includes('patch-zalo-language-transport'));
+    assert.ok(!applyPatches.CROSS_CUTTING_PATCHES.includes('patch-flatpak-file-transfer'));
+    const language = applyPatches.createWave2Tasks().find(item => item.name === 'patch-zalo-language-transport');
+    assert.deepEqual(language.args, [undefined, { batchFlatpak: true, batchXdg: true }]);
+  });
+
+  it('batches call-signal only into compact and primary lazy groups, not Search or Sync', () => {
+    const applyPatches = require('../scripts/apply-patches');
+    const group = name => applyPatches.DISJOINT_GROUPS.find(g => g.name === name).patches;
+    assert.ok(group('pc-dist-compact-app-pc').includes('patch-call-signal-fix'));
+    assert.ok(group('pc-dist-lazy-login').includes('patch-call-signal-fix'));
+    assert.ok(!group('pc-dist-search-worker').includes('patch-call-signal-fix'));
+    assert.ok(!group('pc-dist-sync-v2-sub-worker').includes('patch-call-signal-fix'));
+    assert.ok(applyPatches.CROSS_CUTTING_PATCHES.includes('patch-call-signal-fix'));
+    const task = applyPatches.createWave2Tasks().find(item => item.name === 'patch-call-signal-fix');
+    assert.deepEqual(task.args, [undefined, {
+      skipGroupedRequiredBundles: true,
+      skipGroupedWorkerBundles: true,
+    }]);
+  });
+
+  it('does not reread group-owned Search/Sync workers in Wave 2 but preserves standalone worker patching', async () => {
+    const app = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-call-signal-wave2-'));
+    const lazy = path.join(app, 'lazy');
+    fs.mkdirSync(lazy, { recursive: true });
+    const source = `${COMPACT}`;
+    const files = [
+      path.join(app, 'compact-app-pc.fixture.js'),
+      path.join(lazy, 'default-login-main-startup-shared-worker.fixture.js'),
+      path.join(app, 'search-worker.fixture.js'),
+      path.join(app, 'sync-v2-sub-worker.fixture.js'),
+    ];
+    for (const file of files) fs.writeFileSync(file, source);
+
+    const originalRead = fs.readFileSync;
+    const originalReaddir = fs.readdirSync;
+    const reads = new Map();
+    const scans = new Map();
+    fs.readFileSync = function (file, ...args) {
+      const key = path.resolve(String(file));
+      if (files.includes(key)) reads.set(key, (reads.get(key) || 0) + 1);
+      return originalRead.call(this, file, ...args);
+    };
+    fs.readdirSync = function (directory, ...args) {
+      const key = path.resolve(directory);
+      if (key === path.resolve(app) || key === path.resolve(lazy)) scans.set(key, (scans.get(key) || 0) + 1);
+      return originalReaddir.call(this, directory, ...args);
+    };
+
+    try {
+      await callSignal.main(app, {
+        skipGroupedRequiredBundles: true,
+        skipGroupedWorkerBundles: true,
+      });
+      assert.equal(reads.size, 0, 'Wave 2 must not reopen any bundle already owned by a PC group');
+      assert.equal(scans.size, 0, 'Wave 2 must not rescan the PC or lazy directories');
+
+      reads.clear();
+      scans.clear();
+      await callSignal.main(app);
+      assert.equal(reads.get(files[2]), 1, 'standalone mode still reads Search Worker');
+      assert.equal(reads.get(files[3]), 1, 'standalone mode still reads Sync Worker');
+      assert.ok(fs.readFileSync(files[2], 'utf8').includes('requestQueue.dequeue()'));
+      assert.ok(fs.readFileSync(files[3], 'utf8').includes('requestQueue.dequeue()'));
+    } finally {
+      fs.readFileSync = originalRead;
+      fs.readdirSync = originalReaddir;
+      fs.rmSync(app, { recursive: true, force: true });
+    }
+  });
+
+  it('batches network/sync transforms into existing groups while preserving standalone fallback', () => {
+    const applyPatches = require('../scripts/apply-patches');
+    const group = name => applyPatches.DISJOINT_GROUPS.find(g => g.name === name).patches;
+    for (const name of ['group-main-dist', 'pc-dist-compact-app-pc', 'pc-dist-lazy-login', 'pc-dist-search-worker', 'pc-dist-sync-v2-sub-worker']) {
+      assert.ok(group(name).includes('patch-network-and-sync-fix'), `${name} owns its network/sync target transform`);
+    }
+    assert.ok(applyPatches.CROSS_CUTTING_PATCHES.includes('patch-network-and-sync-fix'),
+      'standalone entry point remains available for explicit standalone runs');
+    const task = applyPatches.createWave2Tasks().find(item => item.name === 'patch-network-and-sync-fix');
+    assert.deepEqual(task.args, [{ skipGroupedTargets: true, skipGroupedStartup: true }]);
+  });
+
+  it('does not rescan PC/lazy directories in grouped Network Wave 2 and retains standalone startup discovery', () => {
+    const app = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-network-wave2-'));
+    const mainDist = path.join(app, 'main-dist');
+    const pcDist = path.join(app, 'pc-dist');
+    const lazy = path.join(pcDist, 'lazy');
+    fs.mkdirSync(mainDist, { recursive: true });
+    fs.mkdirSync(lazy, { recursive: true });
+    const support = 'isSupport(){return !0}isSupportVideoCall(){return !0}canUseIpcCall(){return !0}';
+    const backup = 'const a=!0,s="--backupdata",c="ABORT_BACKING_UP_FOR_ALL_SESSION",l="CREATE_BACKING_UP_FOR_NO_SESSION";const u=!0';
+    fs.writeFileSync(path.join(pcDist, 'compact-app-pc.fixture.js'), support);
+    fs.writeFileSync(path.join(lazy, 'default-login-main-startup-shared-worker.fixture.js'), support);
+    fs.writeFileSync(path.join(lazy, 'main-startup.fixture.js'), 'a.getStateNetwork()===b.DISCONNECT||c.getSocketState()!==d.OPEN;');
+    fs.writeFileSync(path.join(mainDist, 'main.js'), backup);
+    fs.writeFileSync(path.join(mainDist, 'utility-process-sqlite.js'), backup);
+    fs.writeFileSync(path.join(mainDist, 'preload-sqlite.js'), 'e.settings.chat.enable_call;a.enableCall=!0}e.settings.chat.enable_video_call;b.enableVideoCall=!0}cross_setting:{enable:!0,');
+
+    const runner = String.raw`
+      const fs=require('node:fs'),path=require('node:path');
+      const network=require('./scripts/patches/patch-network-and-sync-fix');
+      const pc=path.join(process.env.ZALO_APP_DIR,'pc-dist');
+      const lazy=path.join(pc,'lazy');
+      const startup=path.join(lazy,'main-startup.fixture.js');
+      const read=fs.readFileSync,readdir=fs.readdirSync;
+      let reads=[],scans=[];
+      fs.readFileSync=function(file,...args){const p=path.resolve(String(file));if(p.startsWith(pc+path.sep))reads.push(p);return read.call(this,file,...args)};
+      fs.readdirSync=function(dir,...args){const p=path.resolve(String(dir));if(p===pc||p===lazy)scans.push(p);return readdir.call(this,dir,...args)};
+      (async()=>{
+        await network.main({skipGroupedTargets:true,skipGroupedStartup:true});
+        const grouped={reads:[...reads],scans:[...scans]};
+        reads=[];scans=[];
+        await network.main();
+        process.stdout.write(JSON.stringify({grouped,standalone:{reads,scans},startup:read.call(fs,startup,'utf8')}));
+      })().catch(error=>{process.stderr.write(error.stack);process.exitCode=1});
+    `;
+    try {
+      const result = spawnSync(process.execPath, ['-e', runner], {
+        cwd: path.resolve(__dirname, '..'),
+        env: { ...process.env, ZALO_APP_DIR: app },
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const evidence = JSON.parse(result.stdout.trim().split('\n').at(-1));
+      assert.deepEqual(evidence.grouped.reads, [], 'grouped Wave 2 must not reopen PC/lazy bundles');
+      assert.deepEqual(evidence.grouped.scans, [], 'grouped Wave 2 must not rescan PC/lazy directories');
+      assert.equal(evidence.standalone.reads.filter(file => file.endsWith('main-startup.fixture.js')).length, 1);
+      assert.deepEqual(evidence.standalone.scans.sort(), [pcDist, lazy].sort());
+      assert.ok(evidence.startup.includes('!1'), 'standalone CLI still patches main-startup');
+    } finally {
+      fs.rmSync(app, { recursive: true, force: true });
+    }
   });
 });

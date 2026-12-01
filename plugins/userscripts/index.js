@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { fileURLToPath } = require('url');
 
 const MAX_SCRIPT_SIZE = 2 * 1024 * 1024;
 const ERROR_CODES = Object.freeze({
@@ -29,6 +30,7 @@ const IPC = {
 let advancedSettings;
 let storePath;
 let injectedDialog;
+let allowedZaloPages = new Set();
 
 function parseMetadata(code) {
   const metadata = {};
@@ -86,20 +88,46 @@ function normalizeScript(input, existing) {
 }
 
 function readScripts() {
+  let parsed;
   try {
-    const parsed = JSON.parse(fs.readFileSync(storePath, 'utf8'));
-    return Array.isArray(parsed.scripts) ? parsed.scripts : [];
+    parsed = JSON.parse(fs.readFileSync(storePath, 'utf8'));
   } catch (error) {
-    if (error.code !== 'ENOENT') console.error('Cannot read userscripts:', error);
-    return [];
+    if (error.code === 'ENOENT') return [];
+    console.error('Cannot read userscripts:', error);
+    throw new Error('Cannot read Userscripts store; refusing to overwrite it.');
   }
+  if (!parsed || !Array.isArray(parsed.scripts) || parsed.scripts.some((script) =>
+    !script || typeof script !== 'object' || Array.isArray(script) ||
+    typeof script.id !== 'string' || typeof script.name !== 'string' ||
+    typeof script.code !== 'string' || typeof script.enabled !== 'boolean'
+  )) {
+    throw new Error('Invalid Userscripts store; refusing to overwrite it.');
+  }
+  if (parsed.version !== undefined && parsed.version !== 1) {
+    throw new Error('Unsupported Userscripts store version; refusing to overwrite it.');
+  }
+  return parsed.scripts;
 }
 
-function writeScripts(scripts) {
-  fs.mkdirSync(path.dirname(storePath), { recursive: true });
-  const temporaryPath = storePath + '.tmp';
-  fs.writeFileSync(temporaryPath, JSON.stringify({ version: 1, scripts }, null, 2), { mode: 0o600 });
-  fs.renameSync(temporaryPath, storePath);
+async function writeScripts(scripts) {
+  await fs.promises.mkdir(path.dirname(storePath), { recursive: true });
+  const temporaryPath = storePath + '.' + process.pid + '.' + crypto.randomBytes(8).toString('hex') + '.tmp';
+  let handle;
+  try {
+    handle = await fs.promises.open(temporaryPath, 'wx', 0o600);
+    await handle.chmod(0o600);
+    // The store is machine-managed data, not a hand-edited config file. Compact
+    // JSON cuts disk I/O for large source files; async writes keep Electron's
+    // main event loop responsive while the durable atomic replacement finishes.
+    await handle.writeFile(JSON.stringify({ version: 1, scripts }), 'utf8');
+    await handle.sync();
+    await handle.close();
+    handle = null;
+    await fs.promises.rename(temporaryPath, storePath);
+  } finally {
+    if (handle) await handle.close();
+    try { await fs.promises.unlink(temporaryPath); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
 }
 
 function publicScript(script) {
@@ -116,7 +144,7 @@ function publicScript(script) {
 }
 
 function assertManagerSender(event) {
-  advancedSettings.assertSender(event);
+  advancedSettings.assertManagerSender(event);
 }
 
 function globToRegExp(glob) {
@@ -144,6 +172,13 @@ function scriptMatches(script, realUrl) {
   };
   if (excludes.some(test)) return false;
   return includes.length === 0 || includes.some(test);
+}
+
+function isZaloPageUrl(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'file:' && !parsed.host && allowedZaloPages.has(path.resolve(fileURLToPath(parsed)));
+  } catch (_) { return false; }
 }
 
 function buildExecution(script) {
@@ -191,9 +226,15 @@ ${script.code}
 function runEnabledScripts(win) {
   if (!win || win.isDestroyed()) return;
   const url = win.webContents.getURL();
-  if (!url.includes('/pc-dist/index.html') && !url.includes('/pc-dist/child.html')) return;
+  if (!isZaloPageUrl(url)) return;
 
-  for (const script of readScripts()) {
+  let scripts;
+  try { scripts = readScripts(); }
+  catch (error) {
+    console.error('[Userscripts] Skipping script injection because the store is unavailable:', error.message);
+    return;
+  }
+  for (const script of scripts) {
     if (!script.enabled || !scriptMatches(script, url)) continue;
     win.webContents.executeJavaScript(buildExecution(script), true).catch((error) => {
       console.error(`Userscript "${script.name}" failed:`, error);
@@ -202,72 +243,86 @@ function runEnabledScripts(win) {
 }
 
 function registerIpc(ipcMain) {
-  ipcMain.handle(IPC.list, (event) => {
-    assertManagerSender(event);
-    return readScripts().map(publicScript);
-  });
-  ipcMain.handle(IPC.save, (event, input) => {
-    assertManagerSender(event);
+  ipcMain.handle(IPC.list, (event) => { assertManagerSender(event); return dispatch('userscripts:list', []); });
+  ipcMain.handle(IPC.save, (event, input) => { assertManagerSender(event); return dispatch('userscripts:save', [input]); });
+  ipcMain.handle(IPC.remove, (event, id) => { assertManagerSender(event); return dispatch('userscripts:remove', [id]); });
+  ipcMain.handle(IPC.toggle, (event, id, enabled) => { assertManagerSender(event); return dispatch('userscripts:toggle', [id, enabled]); });
+  ipcMain.handle(IPC.importFile, async (event) => { assertManagerSender(event); return dispatch('userscripts:import-file', []); });
+}
+
+function dispatch(method, args) {
+  if (method === 'userscripts:list') return readScripts().map(publicScript);
+  if (method === 'userscripts:save') {
+    const input = args[0] || {};
     const scripts = readScripts();
     const index = input.id ? scripts.findIndex((script) => script.id === input.id) : -1;
     if (input.id && index < 0) throw createError(ERROR_CODES.SCRIPT_NOT_FOUND);
     const saved = normalizeScript(input, index >= 0 ? scripts[index] : null);
     if (index >= 0) scripts[index] = saved;
     else scripts.unshift(saved);
-    writeScripts(scripts);
-    return publicScript(saved);
-  });
-  ipcMain.handle(IPC.remove, (event, id) => {
-    assertManagerSender(event);
+    const result = publicScript(saved);
+    delete result.code;
+    return writeScripts(scripts).then(() => result);
+  }
+  if (method === 'userscripts:remove') {
+    const id = args[0];
     const scripts = readScripts();
     const next = scripts.filter((script) => script.id !== id);
     if (next.length === scripts.length) throw createError(ERROR_CODES.SCRIPT_NOT_FOUND);
-    writeScripts(next);
-    return true;
-  });
-  ipcMain.handle(IPC.toggle, (event, id, enabled) => {
-    assertManagerSender(event);
+    return writeScripts(next).then(() => true);
+  }
+  if (method === 'userscripts:toggle') {
+    const [id, enabled] = args;
+    if (typeof enabled !== 'boolean') throw new TypeError('Userscripts enabled state must be a boolean.');
     const scripts = readScripts();
     const script = scripts.find((item) => item.id === id);
     if (!script) throw createError(ERROR_CODES.SCRIPT_NOT_FOUND);
-    script.enabled = Boolean(enabled);
+    script.enabled = enabled;
     script.updatedAt = new Date().toISOString();
-    writeScripts(scripts);
-    return publicScript(script);
-  });
-  ipcMain.handle(IPC.importFile, async (event) => {
-    assertManagerSender(event);
+    return writeScripts(scripts).then(() => publicScript(script));
+  }
+  if (method === 'userscripts:import-file') {
     const activeDialog = injectedDialog || (() => {
       try { return require('electron').dialog; } catch (_) { return null; }
     })();
-    if (!activeDialog) return null;
-    const result = await activeDialog.showOpenDialog(advancedSettings.getWindow(), {
+    if (!activeDialog) return Promise.resolve(null);
+    return activeDialog.showOpenDialog(advancedSettings.getWindow(), {
       title: translate('importDialogTitle', advancedSettings.getLocale()),
       properties: ['openFile'],
       filters: [
         { name: translate('importFileType', advancedSettings.getLocale()), extensions: ['js'] },
         { name: translate('allFiles', advancedSettings.getLocale()), extensions: ['*'] }
       ]
+    }).then((result) => {
+      if (result.canceled || !result.filePaths[0]) return null;
+      const stat = fs.statSync(result.filePaths[0]);
+      if (stat.size > MAX_SCRIPT_SIZE) throw createError(ERROR_CODES.SCRIPT_TOO_LARGE);
+      const code = fs.readFileSync(result.filePaths[0], 'utf8');
+      const metadata = parseMetadata(code);
+      return { code, suggestedName: firstMetadataValue(metadata, 'name') || path.basename(result.filePaths[0], '.js') };
     });
-    if (result.canceled || !result.filePaths[0]) return null;
-    const stat = fs.statSync(result.filePaths[0]);
-    if (stat.size > MAX_SCRIPT_SIZE) throw createError(ERROR_CODES.SCRIPT_TOO_LARGE);
-    const code = fs.readFileSync(result.filePaths[0], 'utf8');
-    const metadata = parseMetadata(code);
-    return { code, suggestedName: firstMetadataValue(metadata, 'name') || path.basename(result.filePaths[0], '.js') };
-  });
+  }
+  throw new Error('Unknown Userscripts request.');
 }
 
-function register({ app, ipcMain, advancedSettings: settings, dialog }) {
+function register({ app, ipcMain, advancedSettings: settings, dialog, appDir }) {
   advancedSettings = settings;
   if (dialog) injectedDialog = dialog;
+  const zaloAppDir = appDir || path.join(
+    typeof app.getAppPath === 'function' ? app.getAppPath() : path.resolve(__dirname, '..', '..'),
+    'app'
+  );
+  allowedZaloPages = new Set(['index.html', 'child.html'].map((file) => path.resolve(zaloAppDir, 'pc-dist', file)));
   storePath = path.join(app.getPath('userData'), 'userscripts.json');
   registerIpc(ipcMain);
+  if (advancedSettings && typeof advancedSettings.setUserscriptsHandler === 'function') {
+    advancedSettings.setUserscriptsHandler(dispatch);
+  }
 
   app.on('browser-window-created', (_event, win) => {
     win.webContents.on('dom-ready', () => {
       const url = win.webContents.getURL();
-      if (!url.includes('/pc-dist/index.html') && !url.includes('/pc-dist/child.html')) return;
+      if (!isZaloPageUrl(url)) return;
       runEnabledScripts(win);
     });
   });
