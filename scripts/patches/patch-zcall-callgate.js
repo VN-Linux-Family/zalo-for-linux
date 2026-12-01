@@ -1,23 +1,30 @@
 /**
  * patch-zcall-callgate.js
  *
- * Fixes the call-button gate that accidentally disables calls on Linux.
+ * Enables Zalo calls on Linux without overriding the UI gate methods.
  *
- * Zalo's call controller computes a support flag from the OS release version:
+ * Two things block calls:
  *
- *   let ae=()=>{{
- *     const e=$znode.os.release();
- *     if(e){ if(Number(e.split(".")[0])<17) return ae=()=>!1,!1 }
- *   }
- *   return ae=()=>!0,ae()};
- *   const ie=ae();   // -> isSupport() uses this
+ * 1. The kernel gate. Zalo treats os.release() as a Darwin kernel version:
  *
- * This was written for macOS (Darwin kernel >= 17), but on Linux
- * os.release() is the Linux kernel version (e.g. "7.0.0-30-generic"),
- * so Number("7") < 17 makes the gate false and the call button stays
- * disabled / makeCall() hits the "[zcall-v2] Call is not supported!" stub.
+ *      let ae=()=>{{
+ *        const e=$znode.os.release();
+ *        if(e){ if(Number(e.split(".")[0])<17) return ae=()=>!1,!1 }
+ *      }
+ *      return ae=()=>!0,ae()};
  *
- * Patch: skip the version check on Linux, keep it intact on other platforms.
+ *    On Linux os.release() is the Linux kernel (e.g. "7.0.0-30-generic"),
+ *    so 7 < 17 disables the call button. Patch: skip this check on Linux,
+ *    keep it intact on other platforms.
+ *
+ * 2. Server feature flags. Keep the native gates (canUseIpcCall, isSupport,
+ *    isSupportVideoCall) and force the flags they read instead:
+ *    settings.chat.enable_call/enable_video_call, enable_ipc_call,
+ *    enable_mac_call, and the group-call feature flags.
+ *
+ * Static call defaults (enableCall:!1, enableVideoCall:!1) are left
+ * untouched; the server settings above override them at runtime. Group-call
+ * defaults are flipped to 1 because the server may not send those features.
  */
 
 const fs = require('fs-extra');
@@ -26,7 +33,7 @@ const { spawnSync } = require('child_process');
 const logger = require('../utils/logger');
 const { parseAst, applyEdits, extractEnclosingBlock } = require('../utils/ast-transform');
 
-const { APP_PC_DIST: PC_DIST, resolveLazyLoginBundles } = require('../utils/paths');
+const { APP_PC_DIST: PC_DIST, APP_MAIN_DIST: MAIN_DIST, resolveLazyLoginBundles } = require('../utils/paths');
 
 // Resolve lazy filenames only when the standalone CLI runs. Group callers
 // supply pre-scanned entries and must not trigger a second lazy-directory scan
@@ -46,21 +53,57 @@ function getGlobTargets(pcDistDir = PC_DIST) {
 const ORIGINAL = 'let ae=()=>{{const e=$znode.os.release();if(e){if(Number(e.split(".")[0])<17)return ae=()=>!1,!1}}return ae=()=>!0,ae()};';
 const PATCHED = 'let ae=()=>{{const e=$znode.os.release();if(e){if("linux"!==$znode.os.platform()&&Number(e.split(".")[0])<17)return ae=()=>!1,!1}}return ae=()=>!0,ae()};';
 
-// Static feature defaults have calls disabled (enableCall:!1, enableVideoCall:!1);
-// the server may override them via settings.chat.enable_call, but if it does
-// not send them, flip the defaults so calls are available out of the box.
-const DEFAULTS_ORIGINAL = 'enableCall:!1,enableTag:!0,enableVideoCall:!1';
-const DEFAULTS_PATCHED = 'enableCall:!0,enableTag:!0,enableVideoCall:!0';
+// Call UI gates read Zalo's own feature flags. Keep those flags on instead of
+// overriding each gate method, so the Settings call section and call buttons
+// follow the same config Zalo reads.
+const CALL_SUPPORT_REPLACEMENTS = [
+ // Server settings may clear these after the static defaults are loaded.
+ [/(\.settings\.chat\.enable_call;[\w$]+\.enableCall=)[\w$]+\}/g, '$1!0}'],
+ [/(\.settings\.chat\.enable_video_call;[\w$]+\.enableVideoCall=)[\w$]+\}/g, '$1!0}'],
+ [/(\.default\.enable_ipc_call=)[\w$]+\.setttings\.features\.enable_ipc_call/g, '$1!0'],
+ [/(\.default\.enable_mac_call=)[\w$]+\.setttings\.features\.enable_mac_call/g, '$1!0'],
+ [/(\.default\.enable_group_call_for_user=)[\w$]+\.setttings\.features\.enable_group_call_for_user/g, '$1!0'],
+ [/(\.default\.enable_group_call_entry_for_group=)[\w$]+\.setttings\.features\.enable_group_call_entry_for_group/g, '$1!0'],
+ // Zalo's server does not always send group-call features; enable the defaults too.
+ ['enable_group_call_for_user:0', 'enable_group_call_for_user:1'],
+ ['enable_group_call_entry_for_group:0', 'enable_group_call_entry_for_group:1'],
+];
+const PRELOAD_SQLITE_REPLACEMENTS = [
+ [CALL_SETTING('enable_call', 'enableCall'), '$1!0}'],
+ [CALL_SETTING('enable_video_call', 'enableVideoCall'), '$1!0}'],
+ ['enable_group_call_for_user:0,enable_group_call_entry_for_group:0', 'enable_group_call_for_user:1,enable_group_call_entry_for_group:1'],
+];
+
+// `try{let t=1==e.settings.chat.enable_call;rt.enableCall=t}` -> `...=!0}`
+function CALL_SETTING(setting, field) {
+ return new RegExp(`(try\\{let ([\\w$]+)=1==[\\w$]+\\.settings\\.chat\\.${setting};[\\w$]+\\.${field}=)\\2\\}`, 'g');
+}
+
+function patchContent(content, replacements) {
+ let updated = content;
+ for (const [from, to] of replacements) {
+  if (typeof from === 'string') updated = updated.includes(from) ? updated.replaceAll(from, to) : updated;
+  else { from.lastIndex = 0; if (from.test(updated)) { from.lastIndex = 0; updated = updated.replace(from, to); } }
+ }
+ return { content: updated, changed: updated !== content };
+}
+
+function patchCallBundleContent(content) {
+ return patchContent(content, CALL_SUPPORT_REPLACEMENTS);
+}
+
+function patchPreloadSqliteContent(content) {
+ return patchContent(content, PRELOAD_SQLITE_REPLACEMENTS);
+}
 
 function isFullyPatched(content) {
- const kernelPatched = content.includes('"linux"!==$znode.os.platform()') || content.includes('"linux" !== $znode.os.platform()');
- const defaultsNeedPatch = /\benableCall\s*:\s*!1/.test(content) || /\benableVideoCall\s*:\s*!1/.test(content);
- return kernelPatched && !defaultsNeedPatch;
+ return content.includes('"linux"!==$znode.os.platform()') || content.includes('"linux" !== $znode.os.platform()');
 }
 
 function hasCallgateTargetSignature(content) {
  return content.includes('split(".")[0])<17') || content.includes(ORIGINAL) ||
-  /\benableCall\s*:\s*!1/.test(content) || /\benableVideoCall\s*:\s*!1/.test(content);
+  /enable_group_call_for_user:\s*0/.test(content) ||
+  /\.default\.enable_(?:ipc|mac)_call=\w+\.setttings/.test(content);
 }
 
 async function main() {
@@ -102,9 +145,23 @@ async function main() {
 
   let content = fs.readFileSync(filePath, 'utf8');
   let changed = false;
+  let supportPatched = false;
+  const hasTarget = hasCallgateTargetSignature(content);
+
+  const support = patchCallBundleContent(content);
+  if (support.changed) {
+   content = support.content;
+   changed = true;
+   supportPatched = true;
+   logger.dim(`Patched call UI gates in ${file}`);
+  }
 
   if (isFullyPatched(content)) {
    // already patched
+  } else if (!hasTarget && !supportPatched) {
+   logger.dim('callgate target absent: ' + file);
+   patchedCount++;
+   continue;
   } else {
    let astPatched = false;
    try {
@@ -122,13 +179,6 @@ async function main() {
      if (kernelMatch) {
       edits.push(kernelMatch.replace(`("linux"!==$znode.os.platform()&&${kernelMatch.text()})`));
      }
-     // 2. Default feature toggles (scoped pair query instead of scanning all !1 literals)
-     const callPair = root.findAll({ rule: { kind: 'pair', has: { field: 'key', regex: '^enableCall$' } } })
-      .find(p => p.field('value')?.text() === '!1');
-     if (callPair) edits.push(callPair.replace('enableCall:!0'));
-     const videoPair = root.findAll({ rule: { kind: 'pair', has: { field: 'key', regex: '^enableVideoCall$' } } })
-      .find(p => p.field('value')?.text() === '!1');
-     if (videoPair) edits.push(videoPair.replace('enableVideoCall:!0'));
 
      if (edits.length > 0) {
       content = applyEdits(root, edits);
@@ -145,13 +195,9 @@ async function main() {
     if (content.includes(ORIGINAL)) {
      content = content.split(ORIGINAL).join(PATCHED);
      changed = true;
-    } else {
+    } else if (!supportPatched) {
      missing.push(file + ': kernel gate');
      continue;
-    }
-    if (content.includes(DEFAULTS_ORIGINAL)) {
-     content = content.split(DEFAULTS_ORIGINAL).join(DEFAULTS_PATCHED);
-     changed = true;
     }
    }
   }
@@ -167,7 +213,19 @@ async function main() {
  if (missing.length || patchedCount === 0) {
   throw new Error('callgate patch not applied: ' + (missing.join('; ') || 'no targets'));
  }
+ if (!workerFile) patchPreloadSqlite();
  if (!workerFile) logger.success(`zcall callgate patched (${patchedCount} files)`);
+}
+
+function patchPreloadSqlite() {
+ const filePath = path.join(MAIN_DIST, 'preload-sqlite.js');
+ if (!fs.existsSync(filePath)) return false;
+ const source = fs.readFileSync(filePath, 'utf8');
+ const result = patchPreloadSqliteContent(source);
+ if (!result.changed) return false;
+ fs.writeFileSync(filePath, result.content, 'utf8');
+ logger.dim('Patched call settings in preload-sqlite.js');
+ return true;
 }
 
 function patchCallgateViaSnippetAst(content) {
@@ -191,26 +249,6 @@ function patchCallgateViaSnippetAst(content) {
   }
  }
 
- const toggleIdx = updated.indexOf('enableCall:');
- if (toggleIdx !== -1) {
-  const block = extractEnclosingBlock(updated, toggleIdx, { levels: 1 });
-  if (block) {
-   const root = parseAst(block.snippet);
-   const edits = [];
-   const callPair = root.findAll({ rule: { kind: 'pair', has: { field: 'key', regex: '^enableCall$' } } })
-    .find(p => p.field('value')?.text() === '!1');
-   if (callPair) edits.push(callPair.replace('enableCall:!0'));
-   const videoPair = root.findAll({ rule: { kind: 'pair', has: { field: 'key', regex: '^enableVideoCall$' } } })
-    .find(p => p.field('value')?.text() === '!1');
-   if (videoPair) edits.push(videoPair.replace('enableVideoCall:!0'));
-   if (edits.length > 0) {
-    const patched = applyEdits(root, edits);
-    updated = updated.slice(0, block.start) + patched + updated.slice(block.end);
-    editCount += edits.length;
-   }
-  }
- }
-
  return { content: updated, editCount };
 }
 
@@ -225,13 +263,6 @@ function collectCallgateEdits(content, root) {
   const kernelMatch = root.find('Number($E.split(".")[0]) < 17');
   if (kernelMatch) edits.push(kernelMatch.replace(`("linux"!==$znode.os.platform()&&${kernelMatch.text()})`));
  }
- // 2. Default feature toggles (scoped pair query instead of scanning all !1 literals)
- const callPair = root.findAll({ rule: { kind: 'pair', has: { field: 'key', regex: '^enableCall$' } } })
-  .find(p => p.field('value')?.text() === '!1');
- if (callPair) edits.push(callPair.replace('enableCall:!0'));
- const videoPair = root.findAll({ rule: { kind: 'pair', has: { field: 'key', regex: '^enableVideoCall$' } } })
-  .find(p => p.field('value')?.text() === '!1');
- if (videoPair) edits.push(videoPair.replace('enableVideoCall:!0'));
 
  return { edits, alreadyPatched: false };
 }
@@ -258,10 +289,15 @@ module.exports = {
  collectCallgateEdits,
  patchCallgateViaSnippetAst,
  resolveGlobTarget,
+ CALL_SETTING,
+ CALL_SUPPORT_REPLACEMENTS,
+ PRELOAD_SQLITE_REPLACEMENTS,
+ patchContent,
+ patchCallBundleContent,
+ patchPreloadSqliteContent,
+ patchPreloadSqlite,
  ORIGINAL,
  PATCHED,
- DEFAULTS_ORIGINAL,
- DEFAULTS_PATCHED,
  isFullyPatched,
  hasCallgateTargetSignature,
 };

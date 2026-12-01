@@ -192,17 +192,15 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
     }
   });
 
-  it('does not skip callgate defaults when only the kernel guard is already patched', () => {
+  it('treats callgate as patched once the kernel guard is installed', () => {
     const callgate = require('../scripts/patches/patch-zcall-callgate');
     const kernelOnly = `${callgate.PATCHED} enableCall:!1,enableTag:!0,enableVideoCall:!1`;
     const spacedKernelOnly = `${callgate.PATCHED} enableCall : !1,enableTag:!0,enableVideoCall : !1`;
-    const complete = `${callgate.PATCHED} enableCall:!0,enableTag:!0,enableVideoCall:!0`;
-    assert.equal(callgate.isFullyPatched(kernelOnly), false);
-    assert.equal(callgate.isFullyPatched(spacedKernelOnly), false);
-    assert.equal(callgate.isFullyPatched(complete), true);
+    assert.equal(callgate.isFullyPatched(kernelOnly), true);
+    assert.equal(callgate.isFullyPatched(spacedKernelOnly), true);
     assert.equal(callgate.hasCallgateTargetSignature('const worker = true;'), false);
     assert.equal(callgate.hasCallgateTargetSignature('const enableCall = !1;'), false);
-    assert.equal(callgate.hasCallgateTargetSignature('const cfg = { enableCall: !1 };'), true);
+    assert.equal(callgate.hasCallgateTargetSignature('const cfg = { enable_group_call_for_user: 0 };'), true);
   });
 
   it('does not silently treat the legacy znotification worker as an App Lock titlebar target', () => {
@@ -348,7 +346,6 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
     fs.writeFileSync(target, 'source');
     const runner = String.raw`
       const fs = require('node:fs');
-      const db = require('./scripts/patches/patch-db-cross-v4');
       const os = require('./scripts/patches/patch-os-sys-info');
       const zcall = require('./scripts/patches/patch-zcall-native');
       const badge = require('./scripts/patches/patch-notification-badge');
@@ -356,7 +353,6 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
       const network = require('./scripts/patches/patch-network-and-sync-fix');
       network.patchMainContent = content => ({ content: content + '|network' });
       network.verifyMainContent = () => {};
-      db.patchMainContent = content => ({ content: content + '|db' });
       os.patchMainContent = content => ({ content: content + '|os' });
       zcall.patchMainContent = content => ({ content: content + '|zcall' });
       badge.patchContent = content => ({ content: content + '|badge' });
@@ -381,11 +377,11 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
       assert.equal(evidence.reads, 1);
       assert.equal(evidence.writes, 1);
       assert.deepEqual(evidence.applied, [
-        'patch-db-cross-v4-platform-id', 'patch-os-sys-info-main',
+        'patch-os-sys-info-main',
         'patch-zcall-native-main', 'patch-notification-badge-main',
         'patch-network-and-sync-fix-main', 'patch-flatpak-file-transfer-main',
       ]);
-      assert.equal(fs.readFileSync(target, 'utf8'), 'source|db|os|zcall|badge|network|flatpak');
+      assert.equal(fs.readFileSync(target, 'utf8'), 'source|os|zcall|badge|network|flatpak');
     } finally {
       fs.rmSync(app, { recursive: true, force: true });
     }
