@@ -709,9 +709,11 @@ mod tests {
         let exercise = || -> Result<(u8, bool), String> {
             let changed_volume = if before.pct >= 90 { 70 } else { 95 };
             super::pipewire_set_sink_volume(None, changed_volume)?;
+            std::thread::sleep(std::time::Duration::from_millis(100));
             let volume = super::pipewire_get_sink_info(None)
                 .ok_or_else(|| "read changed PipeWire sink volume".to_owned())?;
             super::pipewire_set_sink_mute(None, !before.muted)?;
+            std::thread::sleep(std::time::Duration::from_millis(100));
             let mute = super::pipewire_get_sink_info(None)
                 .ok_or_else(|| "read changed PipeWire sink mute".to_owned())?;
             Ok((volume.pct, mute.muted))
@@ -739,9 +741,11 @@ mod tests {
         let exercise = || -> Result<(u8, bool), String> {
             let changed_volume = if before.pct >= 90 { 70 } else { 95 };
             super::pipewire_set_source_volume(None, changed_volume)?;
+            std::thread::sleep(std::time::Duration::from_millis(100));
             let volume = super::pipewire_get_source_info(None)
                 .ok_or_else(|| "read changed PipeWire microphone volume".to_owned())?;
             super::pipewire_set_source_mute(None, !before.muted)?;
+            std::thread::sleep(std::time::Duration::from_millis(100));
             let mute = super::pipewire_get_source_info(None)
                 .ok_or_else(|| "read changed PipeWire microphone mute".to_owned())?;
             Ok((volume.pct, mute.muted))
