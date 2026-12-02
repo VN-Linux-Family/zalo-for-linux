@@ -21,7 +21,6 @@ const patchAppLockTitlebar = require('../patches/patch-app-lock-titlebar');
 const patchPastingImg = require('../patches/patch-pasting-img');
 const patchOfflineStartup = require('../patches/patch-offline-startup');
 const patchCallSignalFix = require('../patches/patch-call-signal-fix');
-const patchDbCrossV4 = require('../patches/patch-db-cross-v4');
 const patchOsSysInfo = require('../patches/patch-os-sys-info');
 const patchZcallNative = require('../patches/patch-zcall-native');
 const patchNotificationBadge = require('../patches/patch-notification-badge');
@@ -45,10 +44,6 @@ function createMainJsFinalContentSteps() {
 function createMainJsTailContentSteps() {
   const mainJsPath = path.join(APP_MAIN_DIST, 'main.js');
   return [
-    {
-      name: 'patch-db-cross-v4-platform-id',
-      transform: ({ content }) => ({ content: patchDbCrossV4.patchMainContent(content).content }),
-    },
     {
       name: 'patch-os-sys-info-main',
       transform: ({ content }) => ({ content: patchOsSysInfo.patchMainContent(content).content }),
@@ -174,27 +169,27 @@ function runPcDistBundleGroup(bundleKey) {
     {
       name: 'patch-zcall-callgate',
       transform: ({ content }) => {
-        if (patchCallgate.isFullyPatched(content)) {
-          return { content };
+        const support = patchCallgate.patchCallBundleContent(content);
+        let updated = support.content;
+        if (patchCallgate.isFullyPatched(updated)) {
+          return { content: updated };
         }
         if (!spec.requireCallgate && !patchCallgate.hasCallgateTargetSignature(content)) {
-          return { content };
+          return { content: updated };
         }
-        const snippetRes = patchCallgate.patchCallgateViaSnippetAst(content);
+        const snippetRes = patchCallgate.patchCallgateViaSnippetAst(updated);
         if (snippetRes.editCount > 0) return { content: snippetRes.content };
         const { parseAst, applyEdits } = require('./ast-transform');
         try {
-          const root = parseAst(content);
-          const { edits } = patchCallgate.collectCallgateEdits(content, root);
+          const root = parseAst(updated);
+          const { edits } = patchCallgate.collectCallgateEdits(updated, root);
           if (edits.length > 0) return { content: applyEdits(root, edits) };
         } catch (_) {}
-        if (!content.includes(patchCallgate.ORIGINAL)) {
+        if (!updated.includes(patchCallgate.ORIGINAL)) {
+          if (support.changed) return { content: updated };
           throw new Error(`callgate patch not applied: ${path.basename(targetPath)}: kernel gate`);
         }
-        let updated = content.split(patchCallgate.ORIGINAL).join(patchCallgate.PATCHED);
-        if (updated.includes(patchCallgate.DEFAULTS_ORIGINAL)) {
-          updated = updated.split(patchCallgate.DEFAULTS_ORIGINAL).join(patchCallgate.DEFAULTS_PATCHED);
-        }
+        updated = updated.split(patchCallgate.ORIGINAL).join(patchCallgate.PATCHED);
         return { content: updated };
       },
     },
@@ -375,10 +370,24 @@ async function runMainDistGroup() {
     ],
   });
 
+  // Call settings live in the SQLite preload, not in the renderer bundles.
+  const preloadSqlitePath = path.join(APP_MAIN_DIST, 'preload-sqlite.js');
+  if (fs.existsSync(preloadSqlitePath)) {
+    runFileGroup({
+      targetPath: preloadSqlitePath,
+      contentSteps: [
+        {
+          name: 'patch-zcall-callgate-preload',
+          transform: ({ content }) => ({ content: patchCallgate.patchPreloadSqliteContent(content).content }),
+        }
+      ],
+    });
+  }
+
   // Remaining non-AST main-dist patches. compact-app.js has its own disjoint
   // group, where Flatpak and DevTools are applied in that bundle's file pass.
   const remaining = [
-    { name: 'patch-db-cross-v4', args: [{ skipGroupedMainJs: true }] },
+    { name: 'patch-db-cross-v4', args: [] },
     { name: 'patch-os-sys-info', args: [{ skipGroupedMainJs: true }] },
     { name: 'patch-zcall-native', args: [undefined, { skipGroupedMainJs: true }] },
     { name: 'patch-notification-badge', args: [{ skipGroupedMainJs: true }] },

@@ -13,6 +13,7 @@ const vm = require('node:vm');
 
 const devtools = require('../scripts/patches/patch-devtools');
 const callSignal = require('../scripts/patches/patch-call-signal-fix');
+const callgate = require('../scripts/patches/patch-zcall-callgate');
 const networkSync = require('../scripts/patches/patch-network-and-sync-fix');
 
 const GATE_26_11_20 = '"Qd+r":function(e,t,n){"use strict";function r(){return!1}n.r(t),n.d(t,"canOpenDevTools",function(){return r})},';
@@ -71,21 +72,25 @@ describe('Zalo 26.11.20 patches', () => {
     for (const [obj, err] of [['at', 'ht'], ['rt', 'ft']]) {
       const source = `try{let t=1==e.settings.chat.enable_call;${obj}.enableCall=t}catch(${err}){}` +
         `try{let t=1==e.settings.chat.enable_video_call;${obj}.enableVideoCall=t}catch(${err}){}`;
-      const patched = source
-        .replace(networkSync.CALL_SETTING('enable_call', 'enableCall'), '$1!0}')
-        .replace(networkSync.CALL_SETTING('enable_video_call', 'enableVideoCall'), '$1!0}');
+      const patched = callgate.patchPreloadSqliteContent(source).content;
       assert.equal(patched, source.replace(`${obj}.enableCall=t`, `${obj}.enableCall=!0`).replace(`${obj}.enableVideoCall=t`, `${obj}.enableVideoCall=!0`));
+      assert.equal(callgate.patchPreloadSqliteContent(patched).changed, false, 'idempotent');
     }
   });
 
-  it('enables the SQLite backup flags in main.js and utility-process-sqlite.js', () => {
-    for (const source of [
-      'const a=!1,s="--backupdata",c="ABORT_BACKING_UP_FOR_ALL_SESSION",l="CREATE_BACKING_UP_FOR_NO_SESSION";const u=!1}',
-      'const s=!1,a="--backupdata",c="ABORT_BACKING_UP_FOR_ALL_SESSION",l="CREATE_BACKING_UP_FOR_NO_SESSION";const u=!1}',
-    ]) {
-      const patched = source.replace(networkSync.BACKUP_FLAGS, '$1!0$2!0');
-      assert.equal(patched, source.replace(/=!1/g, '=!0'));
-    }
+  it('enables 2FA and keeps the chat socket available', () => {
+    const tfa = 'function i(){return !!(navigator.platform&&/^Linux/i.test(navigator.platform))||!!a.default.tfa.enable}';
+    const patched = networkSync.patchPcBundleContent(tfa).content;
+    assert.equal(patched, 'function i(){return!0}');
+
+    const socketGate = 'ut.getItem("off_socket")&&(t.setttings.features.socket={enable_chat_socket:!1})' +
+      'validateServerConfig(e){"boolean"!=typeof e.enable_chat_socket&&delete e.enable_chat_socket;' +
+      'isDisabled(){return!l.default.socket.enable_chat_socket||this._isDisable}';
+    const socketPatched = networkSync.patchPcBundleContent(socketGate).content;
+    assert.ok(!socketPatched.includes('off_socket'));
+    assert.ok(socketPatched.includes('enable_chat_socket:!0'));
+    assert.ok(socketPatched.includes('isDisabled(){return!l.default.socket.enable_chat_socket'), 'socket state machine stays native');
+    assert.equal(networkSync.patchPcBundleContent(socketPatched).changed, false);
   });
 
   it('batches offline auth/preload into existing groups and leaves shared pages in wave 2', () => {
@@ -196,14 +201,13 @@ describe('Zalo 26.11.20 patches', () => {
     const lazy = path.join(pcDist, 'lazy');
     fs.mkdirSync(mainDist, { recursive: true });
     fs.mkdirSync(lazy, { recursive: true });
-    const support = 'isSupport(){return !0}isSupportVideoCall(){return !0}canUseIpcCall(){return !0}';
-    const backup = 'const a=!0,s="--backupdata",c="ABORT_BACKING_UP_FOR_ALL_SESSION",l="CREATE_BACKING_UP_FOR_NO_SESSION";const u=!0';
-    fs.writeFileSync(path.join(pcDist, 'compact-app-pc.fixture.js'), support);
-    fs.writeFileSync(path.join(lazy, 'default-login-main-startup-shared-worker.fixture.js'), support);
-    fs.writeFileSync(path.join(lazy, 'main-startup.fixture.js'), 'a.getStateNetwork()===b.DISCONNECT||c.getSocketState()!==d.OPEN;');
-    fs.writeFileSync(path.join(mainDist, 'main.js'), backup);
-    fs.writeFileSync(path.join(mainDist, 'utility-process-sqlite.js'), backup);
-    fs.writeFileSync(path.join(mainDist, 'preload-sqlite.js'), 'e.settings.chat.enable_call;a.enableCall=!0}e.settings.chat.enable_video_call;b.enableVideoCall=!0}cross_setting:{enable:!0,');
+    const bundle = 'case"transfer_msg":a.ModuleContainer.resolve(b.SyncController).isFeatureEnabled()?c._processSync2Ctrl(d[e]):f.SyncMessageController.handleTransferAfterLoginCtrlEvents(d[e]);break;' +
+      'isFeatureEnabled(){return c.key("enabled").boolean}function i(){return!!a.default.tfa.enable}';
+    const syncGate = 'isFeatureEnabled(){return this.remoteConfig.key(Kge).value}' +
+      'isFeatureEnabledBySyncSource(e){if(!this.isFeatureEnabled())return!1;switch(e){case sO.i.SETTING:return this.remoteConfig.key(Qge).value;default:return this.remoteConfig.key(Kge).value}}';
+    fs.writeFileSync(path.join(pcDist, 'compact-app-pc.fixture.js'), bundle);
+    fs.writeFileSync(path.join(lazy, 'default-login-main-startup-shared-worker.fixture.js'), bundle);
+    fs.writeFileSync(path.join(lazy, 'main-startup.fixture.js'), syncGate);
 
     const runner = String.raw`
       const fs=require('node:fs'),path=require('node:path');
@@ -235,7 +239,8 @@ describe('Zalo 26.11.20 patches', () => {
       assert.deepEqual(evidence.grouped.scans, [], 'grouped Wave 2 must not rescan PC/lazy directories');
       assert.equal(evidence.standalone.reads.filter(file => file.endsWith('main-startup.fixture.js')).length, 1);
       assert.deepEqual(evidence.standalone.scans.sort(), [pcDist, lazy].sort());
-      assert.ok(evidence.startup.includes('!1'), 'standalone CLI still patches main-startup');
+      assert.ok(evidence.startup.includes('this.remoteConfig.key(Kge).value'), 'standalone CLI leaves the sync flag native');
+      assert.ok(evidence.startup.includes('isFeatureEnabledBySyncSource(e){if(!this.isFeatureEnabled())'), 'standalone CLI leaves the source gate native');
     } finally {
       fs.rmSync(app, { recursive: true, force: true });
     }

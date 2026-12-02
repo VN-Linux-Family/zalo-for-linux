@@ -47,6 +47,18 @@ describe('db-cross-v4 Native Rust Addon', () => {
   it('validates patch-db-cross-v4.js exports and structure', () => {
     const patchDb = require(path.join(__dirname, '..', 'scripts', 'patches', 'patch-db-cross-v4.js'));
     assert.strictEqual(typeof patchDb.main, 'function');
+    assert.strictEqual(typeof patchDb.patchBindingContent, 'function');
+  });
+
+  it('loads the Linux binding with the runtime process arch', () => {
+    const { patchBindingContent } = require(path.join(__dirname, '..', 'scripts', 'patches', 'patch-db-cross-v4.js'));
+    const source = `let addon;\nif (process.platform === 'darwin') {\n    addon = require('../prebuilt/darwin/electron/x64/db-cross-v4-native.node');\n}\nelse {\n    if (process.arch === 'x64') {\n        addon = require('../prebuilt/window/electron_x86_64/db-cross-v4-native.node');\n    }\n}`;
+    const patched = patchBindingContent(source);
+    assert.match(patched, /addon = require\(`\.\.\/prebuilt\/linux\/electron\/\$\{process\.arch\}\/db-cross-v4-native\.node`\);/);
+    assert.equal(patchBindingContent(patched), patched, 'idempotent');
+
+    const hardcoded = "else if (process.platform === 'linux') {\n    addon = require('../prebuilt/linux/electron/x64/db-cross-v4-native.node');\n}";
+    assert.match(patchBindingContent(hardcoded), /\$\{process\.arch\}/);
   });
 
   it('binary exists and is a valid Linux ELF shared library', { skip: !hasBinary ? 'db-cross-v4-native.node not compiled in clean checkout' : false }, () => {
