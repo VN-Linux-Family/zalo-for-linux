@@ -3887,16 +3887,12 @@ impl EngineCore {
                 self.observed_audio_backend = Some(current.audio_backend);
                 let call_active = self.call.is_some() || self.group.is_some();
 
-                if camera_backend_changed {
-                    if call_active {
-                        Self::log("camera backend preference changed; active call keeps its current backend until the next call");
-                    } else {
-                        self.stop_camera_capture();
-                        if Self::start_camera_capture(self) {
-                            Self::log("camera backend preference changed; probing the selected backend now");
-                        }
-                    }
+                if camera_backend_changed && call_active {
+                    Self::log("camera backend preference changed; active call keeps its current backend until the next call");
                 }
+                // Never open the camera outside a call: the saved backend is
+                // picked up when capture starts, and probing here lit the
+                // camera indicator every time Zalo sent its init options.
 
                 if audio_backend_changed {
                     if call_active {
@@ -4212,9 +4208,9 @@ impl EngineCore {
             }
             group.flags.sharing_screen = true;
             group.camera.was_on = group.camera.on;
-            // The legacy renderer stopped its camera track first, then
-            // requested the share, then reasserted video-on. Preserve that
-            // signaling order while Rust owns the actual capture worker.
+            // The share request carries the camera bit peers draw. Keep what
+            // they already see instead of reporting camera-off during a share.
+            let video_state = i32::from(!group.camera.was_on);
             group.camera.on = false;
             Some((
                 group.share_screen_id,
@@ -4223,7 +4219,7 @@ impl EngineCore {
                 group.local_uid,
                 group.camera.was_on,
                 i32::from(group.audio.muted),
-                1,
+                video_state,
             ))
         });
         let Some((
@@ -4311,6 +4307,7 @@ impl EngineCore {
             let camera_was_on = call.camera.on;
             call.camera.was_on = camera_was_on;
             call.camera.on = false;
+            call.camera.sharing_screen = true;
             (
                 camera_was_on,
                 Some(json!({
@@ -4321,15 +4318,10 @@ impl EngineCore {
             )
         });
         if let Some(data) = data {
-            // Match the legacy order: stop the camera bit first (when it was
-            // active), start screen share, then keep the peer-visible video bit
-            // on while screen frames replace camera frames.
-            if camera_was_on {
-                self.camera_state(false);
-            }
-            if let Some(call) = self.call.as_mut() {
-                call.camera.sharing_screen = true;
-            }
+            // Start the share and then keep the peer-visible video bit on while
+            // screen frames replace camera frames. Never advertise camera-off
+            // first: the phone can apply that trailing signal after the share
+            // and show an avatar instead of the screen.
             self.emit(json!({"type":"sendSignal","command":12064,"data":data}));
             self.camera_state(true);
             self.sync_ui_state();

@@ -537,7 +537,7 @@ fn screen_share_is_signalled_only_after_native_capture_is_ready() {
         .filter(|frame| frame["type"] == "sendSignal" && frame["command"] == 12006)
         .map(|frame| frame["data"]["isOnCam"].as_i64().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(camera_states, vec![0, 1]);
+    assert_eq!(camera_states, vec![1]);
     assert!(engine.call.as_ref().unwrap().camera.sharing_screen);
     assert!(engine.call.as_ref().unwrap().camera.was_on);
     assert!(!engine.call.as_ref().unwrap().camera.on);
@@ -1483,6 +1483,7 @@ fn group_screen_share_uses_12044_to_allocate_and_release_share_uid() {
         event["type"] == "sendSignal"
             && event["command"] == 12044
             && event["data"]["status"] == 1
+            && event["data"]["videoState"] == 0
             && event["data"]["data"]
                 .as_str()
                 .is_some_and(|value| value.contains("\"shareScreenId\":0"))
