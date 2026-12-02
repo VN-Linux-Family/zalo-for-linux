@@ -6,16 +6,12 @@
  * Zalo's main process starts a call helper (ZaloCall.exe on Windows,
  * ZaloHelper.app on macOS) and talks to it over two local channels carrying
  * AES-encrypted JSON: named pipes on Windows, unix sockets on macOS. On Linux
- * this patch makes it
- *   - listen on loopback TCP ports 29631 (helper -> Zalo) and 29632
- *     (Zalo -> helper), and require a per-launch token as the first line of
- *     each connection;
- *   - spawn zcall-native/native-engine/zcall-native.js (path in
- *     ZCALL_ENGINE_JS, set by plugins/zcall) on Zalo's own Electron
- *     (ELECTRON_RUN_AS_NODE) with the ports and the token;
- *   - await plugins/zcall's global.__zcallPrepare() first (system packages).
- * Transport crypto, message handling and renderer IPC are untouched; Windows
- * and macOS keep their branches.
+ * this patch points the helper path at app/native/zcall/zcall (the prebuilt
+ * Rust engine Zalo starts and supervises itself) and makes the channels
+ * listen on loopback TCP ports 29631 (helper -> Zalo) and 29632
+ * (Zalo -> helper), requiring a per-launch token as the first line of each
+ * connection. Transport crypto, message handling and renderer IPC are
+ * untouched; Windows and macOS keep their branches.
  *
  * Also fixes two bugs of the non-Windows path that the helper exposes:
  * makeCall racing the init message, and a send queue that stalls after the
@@ -122,7 +118,7 @@ function deployZcallBinary() {
 }
 
 function patchMainContent(content, mainJs = MAIN_JS) {
- if (content.includes('ZCALL_ENGINE_JS')) return { content, status: 'already' };
+ if (content.includes('process.env.TMPDIR')) return { content, status: 'already' };
  const steps = getSteps(content);
  const missing = [];
  for (const [what, from, to] of steps) {
