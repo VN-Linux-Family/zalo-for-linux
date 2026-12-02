@@ -740,6 +740,7 @@ impl PipeWireClient {
     pub fn set_audio_controls(
         &mut self,
         object: &PipeWireObject,
+        channels: u32,
         volume: Option<f32>,
         mute: Option<bool>,
     ) -> io::Result<()> {
@@ -764,12 +765,16 @@ impl PipeWireClient {
                 "At least one audio control must be specified",
             ));
         }
-        let param = encode_audio_props(volume, mute)?;
+        let param = encode_audio_props(volume, mute, channels)?;
         let payload = encode_set_param(2, 0, &param)?;
+        // SetParam has no direct reply. A bounded barrier lets the server apply
+        // the update without hanging forever behind a stalled audio graph.
         self.send_message(object.id, 3, payload)?;
-        // SetParam has no direct reply. A Core.Sync barrier guarantees the
-        // server applied the update before callers read the new Props state.
-        self.sync().map(|_| ())
+        match self.sync_with_cancellation(Duration::from_millis(500), || false) {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     /// Read the current volume and mute values exposed by a Node or Device's SPA Props.
@@ -845,8 +850,19 @@ impl PipeWireClient {
             encode_ints(&[object.id.cast_signed(), done_seq.cast_signed()])?,
         )?;
         let mut params = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_millis(200);
         loop {
-            let message = self.receive()?;
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Timed out waiting for PipeWire EnumParams",
+                ));
+            }
+            let Some(message) = self.receive_timeout(remaining.min(Duration::from_millis(50)))?
+            else {
+                continue;
+            };
             if message.header.id == object.id && message.header.opcode == 1 {
                 let mut parser = pipewire_native_spa::pod::parser::Parser::new(&message.payload);
                 let item = parser
@@ -1110,12 +1126,24 @@ impl PipeWireClient {
     }
 }
 
-fn encode_audio_props(volume: Option<f32>, mute: Option<bool>) -> io::Result<Vec<u8>> {
-    let mut buffer = [0_u8; 256];
+fn encode_audio_props(
+    volume: Option<f32>,
+    mute: Option<bool>,
+    channels: u32,
+) -> io::Result<Vec<u8>> {
+    // `volume` is the linear per-channel gain; `channelVolumes` is the value
+    // PipeWire applies to a hardware route (the scalar `volume` prop is a
+    // separate soft-volume hint and does not change the route).
+    let volumes = vec![volume.unwrap_or(1.0); channels.clamp(1, 64) as usize];
+    let mut buffer = vec![0_u8; 64 + 32 * volumes.len()];
     let encoded = Builder::new(&mut buffer)
         .push_object(ObjectType::Props, ParamType::Props, |mut object| {
-            if let Some(volume) = volume {
-                object = object.push_property(Prop::Volume, PropertyFlags::empty(), volume);
+            if volume.is_some() {
+                object = object.push_property(
+                    Prop::ChannelVolumes,
+                    PropertyFlags::empty(),
+                    volumes.as_slice(),
+                );
             }
             if let Some(mute) = mute {
                 object = object.push_property(Prop::Mute, PropertyFlags::empty(), mute);
@@ -1767,7 +1795,7 @@ mod tests {
 
     #[test]
     fn audio_controls_encode_native_spa_props_for_node_set_param() {
-        let props = encode_audio_props(Some(0.5), Some(true)).unwrap();
+        let props = encode_audio_props(Some(0.5), Some(true), 2).unwrap();
         let pod = RawPod::wrap(&props).unwrap();
         assert_eq!(pod.type_(), pipewire_native_spa::pod::types::Type::Object);
         assert_eq!(
@@ -1778,16 +1806,9 @@ mod tests {
             u32::from_ne_bytes(props[12..16].try_into().unwrap()),
             ParamType::Props as u32
         );
-        assert_eq!(
-            u32::from_ne_bytes(props[16..20].try_into().unwrap()),
-            Prop::Volume as u32
-        );
-        assert_eq!(f32::from_ne_bytes(props[32..36].try_into().unwrap()), 0.5);
-        assert_eq!(
-            u32::from_ne_bytes(props[40..44].try_into().unwrap()),
-            Prop::Mute as u32
-        );
-        assert_eq!(u32::from_ne_bytes(props[56..60].try_into().unwrap()), 1);
+        let controls = crate::audio::decode_audio_controls(&pod).unwrap();
+        assert_eq!(controls.volume, Some(0.5));
+        assert_eq!(controls.mute, Some(true));
 
         let payload = encode_set_param(2, 0, &props).unwrap();
         let mut parser = Parser::new(&payload);
@@ -1845,7 +1866,7 @@ mod tests {
         // Write the exact values just read so the live test exercises Node.SetParam
         // without changing the user's current output level or mute state.
         client
-            .set_audio_controls(&object, controls.volume, controls.mute)
+            .set_audio_controls(&object, 2, controls.volume, controls.mute)
             .unwrap();
         let events = client.sync().unwrap();
         assert!(!events.iter().any(|event| {

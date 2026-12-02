@@ -386,6 +386,7 @@ pub fn decode_audio_format_with_defaults(
 }
 
 /// Decode a native SPA Props POD, ignoring unrelated properties.
+#[allow(clippy::cast_precision_loss)] // channel counts are at most 64
 pub fn decode_audio_controls(pod: &RawPod<'_>) -> io::Result<AudioControls> {
     let (object_type, param_type, controls) = Parser::new(pod.data())
         .pop_object_raw::<ParamType, _>(|properties, object_type, param_type| {
@@ -395,8 +396,17 @@ pub fn decode_audio_controls(pod: &RawPod<'_>) -> io::Result<AudioControls> {
             };
             while let Some((key, _, value)) = properties.pop_property()? {
                 match key {
+                    key if key == Prop::ChannelVolumes as u32 => {
+                        let volumes = value.decode::<&[f32]>()?;
+                        if !volumes.is_empty() {
+                            controls.volume =
+                                Some(volumes.iter().sum::<f32>() / volumes.len() as f32);
+                        }
+                    }
                     key if key == Prop::Volume as u32 => {
-                        controls.volume = Some(value.decode::<f32>()?);
+                        if controls.volume.is_none() {
+                            controls.volume = Some(value.decode::<f32>()?);
+                        }
                     }
                     key if key == Prop::Mute as u32 => {
                         controls.mute = Some(value.decode::<bool>()?);

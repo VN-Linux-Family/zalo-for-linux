@@ -232,7 +232,7 @@ fn selected_audio_global<'a>(
 fn with_audio_node<T>(
     device: Option<&str>,
     media_class: &str,
-    action: impl FnOnce(&mut PipeWireClient, &PipeWireObject) -> io::Result<T>,
+    action: impl FnOnce(&mut PipeWireClient, &PipeWireObject, u32) -> io::Result<T>,
 ) -> Result<T, String> {
     let (mut client, globals) = connect_control_client()?;
     let (default_source, default_sink) = default_audio_names(&mut client, &globals);
@@ -242,23 +242,28 @@ fn with_audio_node<T>(
         default_sink.as_deref()
     };
     let global = selected_audio_global(&globals, device, media_class, default)?;
+    let channels = global
+        .property("audio.channels")
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|channels| (1..=64).contains(channels))
+        .unwrap_or(2);
     let object = client
         .bind_global(global)
         .map_err(|error| format!("bind PipeWire audio node: {error}"))?;
-    action(&mut client, &object)
+    action(&mut client, &object, channels)
         .map_err(|error| format!("PipeWire audio node control failed: {error}"))
 }
 
 /// Current `PipeWire` source controls, converted to the percentage scale used by zcall.
 pub fn pipewire_get_source_info(source: Option<&str>) -> Option<super::pulse::PulseSourceInfo> {
-    let controls = with_audio_node(source, "Audio/Source", |client, object| {
+    let controls = with_audio_node(source, "Audio/Source", |client, object, _channels| {
         client.get_audio_controls(object)
     })
     .ok()
     .flatten()?;
     Some(super::pulse::PulseSourceInfo {
         pct: controls.volume.map_or(100, |volume| {
-            (volume * 100.0).round().clamp(0.0, 150.0) as u8
+            (volume.cbrt() * 100.0).round().clamp(0.0, 150.0) as u8
         }),
         muted: controls.mute.unwrap_or(false),
         resolved_name: source.map(str::to_owned),
@@ -266,28 +271,29 @@ pub fn pipewire_get_source_info(source: Option<&str>) -> Option<super::pulse::Pu
 }
 
 pub fn pipewire_set_source_volume(source: Option<&str>, percent: u8) -> Result<(), String> {
-    let volume = f32::from(percent.min(100)) / 100.0;
-    with_audio_node(source, "Audio/Source", |client, object| {
-        client.set_audio_controls(object, Some(volume), None)
+    let ratio = f32::from(percent.min(100)) / 100.0;
+    let volume = ratio * ratio * ratio;
+    with_audio_node(source, "Audio/Source", |client, object, channels| {
+        client.set_audio_controls(object, channels, Some(volume), None)
     })
 }
 
 pub fn pipewire_set_source_mute(source: Option<&str>, mute: bool) -> Result<(), String> {
-    with_audio_node(source, "Audio/Source", |client, object| {
-        client.set_audio_controls(object, None, Some(mute))
+    with_audio_node(source, "Audio/Source", |client, object, channels| {
+        client.set_audio_controls(object, channels, None, Some(mute))
     })
 }
 
 /// Current `PipeWire` output sink volume and mute state.
 pub fn pipewire_get_sink_info(sink: Option<&str>) -> Option<super::pulse::PulseSourceInfo> {
-    let controls = with_audio_node(sink, "Audio/Sink", |client, object| {
+    let controls = with_audio_node(sink, "Audio/Sink", |client, object, _channels| {
         client.get_audio_controls(object)
     })
     .ok()
     .flatten()?;
     Some(super::pulse::PulseSourceInfo {
         pct: controls.volume.map_or(100, |volume| {
-            (volume * 100.0).round().clamp(0.0, 150.0) as u8
+            (volume.cbrt() * 100.0).round().clamp(0.0, 150.0) as u8
         }),
         muted: controls.mute.unwrap_or(false),
         resolved_name: sink.map(str::to_owned),
@@ -295,15 +301,16 @@ pub fn pipewire_get_sink_info(sink: Option<&str>) -> Option<super::pulse::PulseS
 }
 
 pub fn pipewire_set_sink_volume(sink: Option<&str>, percent: u8) -> Result<(), String> {
-    let volume = f32::from(percent.min(100)) / 100.0;
-    with_audio_node(sink, "Audio/Sink", |client, object| {
-        client.set_audio_controls(object, Some(volume), None)
+    let ratio = f32::from(percent.min(100)) / 100.0;
+    let volume = ratio * ratio * ratio;
+    with_audio_node(sink, "Audio/Sink", |client, object, channels| {
+        client.set_audio_controls(object, channels, Some(volume), None)
     })
 }
 
 pub fn pipewire_set_sink_mute(sink: Option<&str>, mute: bool) -> Result<(), String> {
-    with_audio_node(sink, "Audio/Sink", |client, object| {
-        client.set_audio_controls(object, None, Some(mute))
+    with_audio_node(sink, "Audio/Sink", |client, object, channels| {
+        client.set_audio_controls(object, channels, None, Some(mute))
     })
 }
 
@@ -360,6 +367,7 @@ fn pipewire_inventory_from_globals(
 /// Native `PipeWire` PCM playback using an output `ClientNode` and SPA buffers.
 pub struct PipeWirePlayer {
     stream: PipeWireStream,
+    converted: Vec<u8>,
 }
 
 impl PipeWirePlayer {
@@ -381,7 +389,7 @@ impl PipeWirePlayer {
         let caps = AudioFormatCaps {
             default: AudioSampleFormat::F32P,
             alternatives: vec![AudioSampleFormat::F32P],
-            rate: (16_000, 16_000, 16_000),
+            rate: (48_000, 48_000, 48_000),
             channels: (1, 1, 1),
         };
         let options = StreamOptions {
@@ -394,8 +402,9 @@ impl PipeWirePlayer {
                 ("stream.is-live".into(), "true".into()),
                 ("node.loop.class".into(), "main".into()),
                 ("node.async".into(), "false".into()),
-                ("node.rate".into(), "1/16000".into()),
-                ("node.latency".into(), "320/16000".into()),
+                ("node.rate".into(), "1/48000".into()),
+                ("node.latency".into(), "960/48000".into()),
+                ("node.force-quantum".into(), "960".into()),
                 ("node.target".into(), target_serial),
                 ("target.object".into(), target_object),
             ],
@@ -407,7 +416,10 @@ impl PipeWirePlayer {
             .map_err(|error| format!("connect PipeWire playback: {error}"))?;
         let stream = PipeWireStream::connect_audio_playback(remote, &caps, &options)
             .map_err(|error| format!("open PipeWire playback stream: {error}"))?;
-        Ok(Self { stream })
+        Ok(Self {
+            stream,
+            converted: Vec::with_capacity(3_840),
+        })
     }
 
     pub fn write(&mut self, buffer: &[u8]) -> Result<(), String> {
@@ -417,15 +429,25 @@ impl PipeWirePlayer {
         if !buffer.len().is_multiple_of(2) {
             return Err("PipeWire playback received a partial S16 sample".into());
         }
-        let samples = buffer
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|sample| (f32::from(i16::from_le_bytes(*sample)) / 32_768.0).to_le_bytes())
-            .collect::<Vec<_>>();
+        // The call pipeline runs at 16 kHz; the playback graph runs at 48 kHz.
+        // Upsample with linear interpolation so PipeWire does not have to
+        // resample the linked stream port.
+        let input = buffer.as_chunks::<2>().0;
+        self.converted.clear();
+        self.converted.reserve(input.len().saturating_mul(12));
+        for (index, pair) in input.iter().enumerate() {
+            let current = f32::from(i16::from_le_bytes(*pair)) / 32_768.0;
+            let next = input.get(index + 1).map_or(current, |pair| {
+                f32::from(i16::from_le_bytes(*pair)) / 32_768.0
+            });
+            for position in [0.0_f32, 1.0 / 3.0, 2.0 / 3.0] {
+                let sample = current + (next - current) * position;
+                self.converted.extend_from_slice(&sample.to_le_bytes());
+            }
+        }
         if self
             .stream
-            .queue_audio_frame(&samples, Duration::from_millis(100))
+            .queue_audio_stereo_frame(&self.converted, &self.converted, Duration::from_millis(100))
             .map_err(|error| format!("PipeWire playback write failed: {error}"))?
         {
             Ok(())

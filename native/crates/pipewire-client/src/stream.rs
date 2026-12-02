@@ -367,7 +367,7 @@ impl PipeWireStream {
                     rate: caps.rate.0,
                     channels: caps.channels.0,
                 }),
-                split_audio_ports: caps.default == AudioSampleFormat::F32P && caps.channels.0 > 1,
+                split_audio_ports: caps.default == AudioSampleFormat::F32P,
             },
         )
     }
@@ -658,7 +658,9 @@ impl PipeWireStream {
             if remaining.is_zero() {
                 return Ok(None);
             }
-            self.wait_and_dispatch(remaining)?;
+            // Capture buffers can become readable in shared memory without a
+            // protocol wakeup; recheck the IO area at a bounded interval.
+            self.wait_and_dispatch(remaining.min(Duration::from_millis(2)))?;
         }
     }
 
@@ -732,17 +734,25 @@ impl PipeWireStream {
     }
 
     fn available_output_buffer(&self, requested: u32) -> io::Result<Option<usize>> {
+        self.available_output_buffer_in(&self.port_buffers, requested)
+    }
+
+    fn available_output_buffer_in(
+        &self,
+        buffers: &[PipeWireBuffer],
+        requested: u32,
+    ) -> io::Result<Option<usize>> {
         let is_available = |index: usize| -> io::Result<bool> {
-            self.port_buffers[index]
+            buffers[index]
                 .busy_count(&self.client)
                 .map(|busy| busy.unwrap_or(0) == 0)
         };
         if let Ok(index) = usize::try_from(requested) {
-            if index < self.port_buffers.len() && is_available(index)? {
+            if index < buffers.len() && is_available(index)? {
                 return Ok(Some(index));
             }
         }
-        for index in 0..self.port_buffers.len() {
+        for index in 0..buffers.len() {
             if is_available(index)? {
                 return Ok(Some(index));
             }
@@ -827,6 +837,91 @@ impl PipeWireStream {
                             // Keep the protocol socket drained: the server can
                             // otherwise block on this stream's pending events
                             // and stall other clients in the same process.
+                            self.dispatch_socket_messages()?;
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(false);
+            }
+            self.wait_and_dispatch(remaining.min(Duration::from_millis(20)))?;
+        }
+    }
+
+    /// Queue one planar stereo frame by writing one mono plane to each output
+    /// port. `left` and `right` must contain F32 samples at the negotiated rate.
+    pub fn queue_audio_stereo_frame(
+        &mut self,
+        left: &[u8],
+        right: &[u8],
+        timeout: Duration,
+    ) -> io::Result<bool> {
+        if self.media != StreamMedia::Audio
+            || self.port_direction != PortDirection::Output
+            || self.audio_port_layout != AudioPortLayout::SplitStereo
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Stereo playback requires a split planar audio stream",
+            ));
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.streaming {
+                if let (Some(io_left), Some(io_right)) = (self.io, self.second_io) {
+                    let left_state =
+                        IoBuffers::read(&self.client, io_left.0, io_left.1, io_left.2)?;
+                    let right_state =
+                        IoBuffers::read(&self.client, io_right.0, io_right.1, io_right.2)?;
+                    let ready = |state: IoBuffers| {
+                        matches!(
+                            state.status,
+                            IoBuffers::STATUS_OK | IoBuffers::STATUS_NEED_DATA
+                        )
+                    };
+                    if ready(left_state) && ready(right_state) {
+                        let left_buffer = self
+                            .available_output_buffer_in(&self.port_buffers, left_state.buffer_id)?;
+                        let right_buffer = self.available_output_buffer_in(
+                            &self.second_port_buffers,
+                            right_state.buffer_id,
+                        )?;
+                        if let (Some(left_index), Some(right_index)) = (left_buffer, right_buffer) {
+                            let left_buffer = &self.port_buffers[left_index];
+                            let right_buffer = &self.second_port_buffers[right_index];
+                            left_buffer.acquire(&self.client)?;
+                            if let Err(error) = right_buffer.acquire(&self.client) {
+                                let _ = left_buffer.release(&self.client);
+                                return Err(error);
+                            }
+                            let write_result = left_buffer
+                                .write_plane(&self.client, 0, left, 4)
+                                .and_then(|()| right_buffer.write_plane(&self.client, 0, right, 4));
+                            if let Err(error) = write_result {
+                                let _ = left_buffer.release(&self.client);
+                                let _ = right_buffer.release(&self.client);
+                                return Err(error);
+                            }
+                            IoBuffers::write(
+                                &self.client,
+                                io_left.0,
+                                io_left.1,
+                                IoBuffers::STATUS_HAVE_DATA,
+                                u32::try_from(left_index)
+                                    .map_err(|_| invalid_data("PipeWire buffer index overflow"))?,
+                            )?;
+                            IoBuffers::write(
+                                &self.client,
+                                io_right.0,
+                                io_right.1,
+                                IoBuffers::STATUS_HAVE_DATA,
+                                u32::try_from(right_index)
+                                    .map_err(|_| invalid_data("PipeWire buffer index overflow"))?,
+                            )?;
+                            self.trigger_peer_activations()?;
                             self.dispatch_socket_messages()?;
                             return Ok(true);
                         }
