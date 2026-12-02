@@ -36,15 +36,13 @@ fn live_pipewire_playback_is_audible_on_sink_monitor() {
         .take(320)
         .flat_map(|sample| sample.to_le_bytes())
         .collect::<Vec<_>>();
-    for _ in 0..50 {
-        player
-            .write(&tone)
-            .expect("queue consecutive PipeWire PCM frames");
-    }
     let mut active_frames = 0;
     let mut peak = 0_u16;
     let mut captured = [0_u8; 640];
     for _ in 0..50 {
+        player
+            .write(&tone)
+            .expect("queue consecutive PipeWire PCM frames");
         recorder
             .read(&mut captured)
             .expect("capture PipeWire sink monitor");
