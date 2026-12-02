@@ -20,7 +20,7 @@ pub mod build_info {
 }
 
 pub use audio::{AudioControls, AudioFormatCaps, AudioSampleFormat, NegotiatedAudioFormat};
-pub use client::{PipeWireGlobal, PipeWireObject, PipeWireParam};
+pub use client::{PipeWireGlobal, PipeWireMetadata, PipeWireObject, PipeWireParam};
 pub use node::{ClientNode, ClientNodeEvent, IoBuffers, PipeWireBuffer, PortDirection};
 pub use remote::PipeWireRemote;
 pub use stream::{

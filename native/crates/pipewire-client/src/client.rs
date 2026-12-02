@@ -78,6 +78,16 @@ impl PipeWireGlobal {
     }
 }
 
+/// One property advertised by a `PipeWire:Interface:Metadata` global.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipeWireMetadata {
+    pub subject: u32,
+    pub key: String,
+    pub type_name: String,
+    /// `None` when the property was cleared by the server.
+    pub value: Option<String>,
+}
+
 /// An object allocated in the remote `PipeWire` connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipeWireObject {
@@ -594,6 +604,33 @@ impl PipeWireClient {
             interface: global.interface.clone(),
             version,
         })
+    }
+
+    /// Read every property currently published by a metadata global.
+    ///
+    /// The native metadata object emits its whole property table when bound, so
+    /// one bind/sync round trip is enough for a point-in-time snapshot. The
+    /// temporary proxy is destroyed before returning.
+    pub fn read_metadata(
+        &mut self,
+        metadata: &PipeWireGlobal,
+    ) -> io::Result<Vec<PipeWireMetadata>> {
+        if metadata.interface != "PipeWire:Interface:Metadata" {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Metadata properties require a PipeWire Metadata global",
+            ));
+        }
+        let object = self.bind_global(metadata)?;
+        let events = self.sync()?;
+        let mut properties = Vec::new();
+        for message in &events {
+            if message.header.id == object.id && message.header.opcode == 0 {
+                properties.push(decode_metadata_property(&message.payload)?);
+            }
+        }
+        self.destroy_object(&object)?;
+        Ok(properties)
     }
 
     /// Create a server object using a registered `PipeWire` factory.
@@ -1201,6 +1238,35 @@ fn decode_global(payload: &[u8]) -> io::Result<PipeWireGlobal> {
     Ok(global)
 }
 
+fn decode_metadata_property(payload: &[u8]) -> io::Result<PipeWireMetadata> {
+    let mut parser = pipewire_native_spa::pod::parser::Parser::new(payload);
+    parser
+        .pop_struct(|fields| {
+            let subject = fields.pop_int()?;
+            let key = fields.pop_string()?;
+            let type_name = fields.pop_string()?;
+            let value = fields.pop_string()?;
+            if fields.available() != 0 {
+                return Err(pipewire_native_spa::pod::Error::Invalid(
+                    "Unexpected trailing PipeWire metadata fields".into(),
+                ));
+            }
+            Ok(PipeWireMetadata {
+                subject: subject.cast_unsigned(),
+                key,
+                type_name,
+                value: (!value.is_empty()).then_some(value),
+            })
+        })
+        .map(|value| value.0)
+        .map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Decode PipeWire metadata property: {error:?}"),
+            )
+        })
+}
+
 fn decode_done(payload: &[u8]) -> io::Result<(u32, u32)> {
     let mut parser = pipewire_native_spa::pod::parser::Parser::new(payload);
     parser
@@ -1244,6 +1310,40 @@ mod tests {
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
     use std::thread;
+
+    #[test]
+    fn decodes_metadata_properties_and_treats_cleared_values_as_none() {
+        let mut buffer = [0_u8; 256];
+        let encoded = Builder::new(&mut buffer)
+            .push_struct(|fields| {
+                fields
+                    .push_int(0)
+                    .push_string("default.audio.source")
+                    .push_string("Spa:String:JSON")
+                    .push_string("{\"name\":\"mic\"}")
+            })
+            .build()
+            .unwrap();
+        let decoded = decode_metadata_property(encoded).unwrap();
+        assert_eq!(decoded.subject, 0);
+        assert_eq!(decoded.key, "default.audio.source");
+        assert_eq!(decoded.type_name, "Spa:String:JSON");
+        assert_eq!(decoded.value.as_deref(), Some("{\"name\":\"mic\"}"));
+
+        let mut cleared_buffer = [0_u8; 256];
+        let cleared = Builder::new(&mut cleared_buffer)
+            .push_struct(|fields| {
+                fields
+                    .push_int(0)
+                    .push_string("default.audio.source")
+                    .push_string("")
+                    .push_string("")
+            })
+            .build()
+            .unwrap();
+        let decoded = decode_metadata_property(cleared).unwrap();
+        assert_eq!(decoded.value, None);
+    }
 
     #[test]
     fn shared_memory_counters_use_atomic_operations() {

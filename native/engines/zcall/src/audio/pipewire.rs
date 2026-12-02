@@ -23,36 +23,12 @@ impl PipeWireRecorder {
             .map_err(|error| format!("connect to PipeWire socket: {error}"))?;
         let mut discovery = PipeWireClient::connect(discovery_remote)
             .map_err(|error| format!("initialize PipeWire registry client: {error}"))?;
-        let mut sources = discovery
+        let globals = discovery
             .list_globals()
-            .map_err(|error| format!("enumerate PipeWire audio sources: {error}"))?
-            .into_iter()
-            .filter(|global| {
-                global.interface == "PipeWire:Interface:Node"
-                    && global.property("media.class") == Some("Audio/Source")
-            })
-            .collect::<Vec<_>>();
-        sources.sort_by_key(|global| {
-            std::cmp::Reverse(
-                global
-                    .property("priority.session")
-                    .and_then(|value| value.parse::<u32>().ok())
-                    .unwrap_or(0),
-            )
-        });
-        let selected = if let Some(device) = device.filter(|device| !device.is_empty()) {
-            sources
-                .iter()
-                .find(|global| {
-                    global.property("node.name") == Some(device)
-                        || global.property("object.serial") == Some(device)
-                })
-                .ok_or_else(|| format!("PipeWire audio source '{device}' was not found"))?
-        } else {
-            sources
-                .first()
-                .ok_or_else(|| "PipeWire has no capture audio source nodes".to_owned())?
-        };
+            .map_err(|error| format!("enumerate PipeWire audio sources: {error}"))?;
+        let (default_source, _) = default_audio_names(&mut discovery, &globals);
+        let selected =
+            selected_audio_global(&globals, device, "Audio/Source", default_source.as_deref())?;
         let node_id = selected.id;
         let target_object = selected.target_object().map(str::to_owned);
         let target_serial = selected
@@ -178,10 +154,44 @@ fn connect_control_client() -> Result<(PipeWireClient, Vec<PipeWireGlobal>), Str
     Ok((client, globals))
 }
 
+/// Resolve the session's default audio source and sink names from the native
+/// `default` metadata object (`default.audio.source` / `default.audio.sink`).
+fn default_audio_names(
+    client: &mut PipeWireClient,
+    globals: &[PipeWireGlobal],
+) -> (Option<String>, Option<String>) {
+    let Some(metadata) = globals.iter().find(|global| {
+        global.interface == "PipeWire:Interface:Metadata"
+            && global.property("metadata.name") == Some("default")
+    }) else {
+        return (None, None);
+    };
+    let Ok(properties) = client.read_metadata(metadata) else {
+        return (None, None);
+    };
+    let name = |key: &str| {
+        properties
+            .iter()
+            .find(|property| property.subject == 0 && property.key == key)
+            .and_then(|property| property.value.as_deref())
+            .and_then(default_audio_name)
+    };
+    (name("default.audio.source"), name("default.audio.sink"))
+}
+
+fn default_audio_name(value: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(value)
+        .ok()?
+        .get("name")?
+        .as_str()
+        .map(str::to_owned)
+}
+
 fn selected_audio_global<'a>(
     globals: &'a [PipeWireGlobal],
     device: Option<&str>,
     media_class: &str,
+    default_name: Option<&str>,
 ) -> Result<&'a PipeWireGlobal, String> {
     let matches = |global: &&PipeWireGlobal| {
         global.interface == "PipeWire:Interface:Node"
@@ -197,6 +207,14 @@ fn selected_audio_global<'a>(
                     || global.id.to_string() == device
             })
             .ok_or_else(|| format!("PipeWire audio node '{device}' was not found"));
+    }
+    if let Some(default_name) = default_name.filter(|value| !value.is_empty()) {
+        if let Some(global) = globals.iter().filter(matches).find(|global| {
+            global.property("node.name") == Some(default_name)
+                || global.property("object.serial") == Some(default_name)
+        }) {
+            return Ok(global);
+        }
     }
     globals
         .iter()
@@ -216,7 +234,13 @@ fn with_audio_node<T>(
     action: impl FnOnce(&mut PipeWireClient, &PipeWireObject) -> io::Result<T>,
 ) -> Result<T, String> {
     let (mut client, globals) = connect_control_client()?;
-    let global = selected_audio_global(&globals, device, media_class)?;
+    let (default_source, default_sink) = default_audio_names(&mut client, &globals);
+    let default = if media_class == "Audio/Source" {
+        default_source.as_deref()
+    } else {
+        default_sink.as_deref()
+    };
+    let global = selected_audio_global(&globals, device, media_class, default)?;
     let object = client
         .bind_global(global)
         .map_err(|error| format!("bind PipeWire audio node: {error}"))?;
@@ -283,13 +307,20 @@ pub fn pipewire_set_sink_mute(sink: Option<&str>, mute: bool) -> Result<(), Stri
 }
 
 pub fn pipewire_device_inventory() -> Option<super::pulse::PulseDeviceInventory> {
-    let (client, globals) = connect_control_client().ok()?;
+    let (mut client, globals) = connect_control_client().ok()?;
+    let (default_source, default_sink) = default_audio_names(&mut client, &globals);
     drop(client);
-    Some(pipewire_inventory_from_globals(&globals))
+    Some(pipewire_inventory_from_globals(
+        &globals,
+        default_source.as_deref(),
+        default_sink.as_deref(),
+    ))
 }
 
 fn pipewire_inventory_from_globals(
     globals: &[PipeWireGlobal],
+    default_source: Option<&str>,
+    default_sink: Option<&str>,
 ) -> super::pulse::PulseDeviceInventory {
     let mut sources = Vec::new();
     let mut sinks = Vec::new();
@@ -320,8 +351,8 @@ fn pipewire_inventory_from_globals(
     super::pulse::PulseDeviceInventory {
         sources,
         sinks,
-        default_source: String::new(),
-        default_sink: String::new(),
+        default_source: default_source.unwrap_or_default().to_owned(),
+        default_sink: default_sink.unwrap_or_default().to_owned(),
     }
 }
 
@@ -332,8 +363,10 @@ pub struct PipeWirePlayer {
 
 impl PipeWirePlayer {
     pub fn new(device: Option<&str>) -> Result<Self, String> {
-        let (discovery, globals) = connect_control_client()?;
-        let selected = selected_audio_global(&globals, device, "Audio/Sink")?;
+        let (mut discovery, globals) = connect_control_client()?;
+        let (_, default_sink) = default_audio_names(&mut discovery, &globals);
+        let selected =
+            selected_audio_global(&globals, device, "Audio/Sink", default_sink.as_deref())?;
         let node_id = selected.id;
         let target_object = selected
             .target_object()
@@ -448,25 +481,63 @@ mod tests {
             ),
         ];
         assert_eq!(
-            selected_audio_global(&globals, Some("mic.usb"), "Audio/Source")
+            selected_audio_global(&globals, Some("mic.usb"), "Audio/Source", None)
                 .unwrap()
                 .id,
             11
         );
         assert_eq!(
-            selected_audio_global(&globals, Some("101"), "Audio/Source")
+            selected_audio_global(&globals, Some("101"), "Audio/Source", None)
                 .unwrap()
                 .id,
             11
         );
         assert_eq!(
-            selected_audio_global(&globals, Some("12"), "Audio/Sink")
+            selected_audio_global(&globals, Some("12"), "Audio/Sink", None)
                 .unwrap()
                 .id,
             12
         );
-        assert!(selected_audio_global(&globals, Some("speaker.usb"), "Audio/Source").is_err());
-        assert!(selected_audio_global(&globals, Some("missing"), "Audio/Sink").is_err());
+        assert!(
+            selected_audio_global(&globals, Some("speaker.usb"), "Audio/Source", None).is_err()
+        );
+        assert!(selected_audio_global(&globals, Some("missing"), "Audio/Sink", None).is_err());
+    }
+
+    #[test]
+    fn server_default_audio_node_overrides_session_priority() {
+        let globals = vec![
+            global(
+                11,
+                "PipeWire:Interface:Node",
+                &[
+                    ("media.class", "Audio/Source"),
+                    ("node.name", "mic.default"),
+                    ("priority.session", "10"),
+                ],
+            ),
+            global(
+                12,
+                "PipeWire:Interface:Node",
+                &[
+                    ("media.class", "Audio/Source"),
+                    ("node.name", "mic.high-priority"),
+                    ("priority.session", "100"),
+                ],
+            ),
+        ];
+        assert_eq!(
+            selected_audio_global(&globals, None, "Audio/Source", Some("mic.default"))
+                .unwrap()
+                .id,
+            11
+        );
+        assert_eq!(
+            selected_audio_global(&globals, None, "Audio/Source", Some("missing"))
+                .unwrap()
+                .id,
+            12
+        );
     }
 
     #[test]
@@ -492,7 +563,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            selected_audio_global(&globals, None, "Audio/Sink")
+            selected_audio_global(&globals, None, "Audio/Sink", None)
                 .unwrap()
                 .id,
             12
@@ -532,7 +603,7 @@ mod tests {
                 &[("media.class", "Audio/Source")],
             ),
         ];
-        let inventory = pipewire_inventory_from_globals(&globals);
+        let inventory = pipewire_inventory_from_globals(&globals, Some("mic.usb"), Some("202"));
         assert_eq!(inventory.sources.len(), 2);
         assert_eq!(inventory.sources[0].id, "mic.usb");
         assert_eq!(inventory.sources[0].label, "USB Microphone");
@@ -541,6 +612,8 @@ mod tests {
         assert_eq!(inventory.sinks.len(), 1);
         assert_eq!(inventory.sinks[0].id, "202");
         assert_eq!(inventory.sinks[0].label, "USB Speakers");
+        assert_eq!(inventory.default_source, "mic.usb");
+        assert_eq!(inventory.default_sink, "202");
     }
 
     #[test]
@@ -555,6 +628,52 @@ mod tests {
             !inventory.sinks.is_empty(),
             "PipeWire reported no audio sinks"
         );
+        if !inventory.default_source.is_empty() {
+            assert!(
+                inventory
+                    .sources
+                    .iter()
+                    .any(|device| device.id == inventory.default_source),
+                "default PipeWire source must be listed"
+            );
+        }
+        if !inventory.default_sink.is_empty() {
+            assert!(
+                inventory
+                    .sinks
+                    .iter()
+                    .any(|device| device.id == inventory.default_sink),
+                "default PipeWire sink must be listed"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a live PipeWire session with default audio metadata"]
+    fn native_pipewire_defaults_resolve_to_audio_nodes() {
+        let (mut client, globals) =
+            super::connect_control_client().expect("connect to PipeWire control client");
+        let (source, sink) = super::default_audio_names(&mut client, &globals);
+        if let Some(source) = source {
+            assert!(
+                globals.iter().any(|global| {
+                    global.interface == "PipeWire:Interface:Node"
+                        && global.property("media.class") == Some("Audio/Source")
+                        && global.property("node.name") == Some(source.as_str())
+                }),
+                "default source '{source}' must match an audio source node"
+            );
+        }
+        if let Some(sink) = sink {
+            assert!(
+                globals.iter().any(|global| {
+                    global.interface == "PipeWire:Interface:Node"
+                        && global.property("media.class") == Some("Audio/Sink")
+                        && global.property("node.name") == Some(sink.as_str())
+                }),
+                "default sink '{sink}' must match an audio sink node"
+            );
+        }
     }
 
     #[test]
@@ -568,6 +687,18 @@ mod tests {
         assert!(meter.frames > 0);
         assert!(meter.peak.is_finite() && meter.peak >= 0.0);
         assert!(meter.rms.is_finite() && meter.rms >= 0.0);
+    }
+
+    #[test]
+    #[ignore = "requires a live PipeWire session with an output sink; writes silence"]
+    fn native_pipewire_playback_accepts_silence() {
+        let mut player = super::PipeWirePlayer::new(None).expect("open PipeWire playback");
+        for _ in 0..5 {
+            player
+                .write(&[0_u8; 640])
+                .expect("write a 20 ms silence frame to PipeWire playback");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     #[test]
