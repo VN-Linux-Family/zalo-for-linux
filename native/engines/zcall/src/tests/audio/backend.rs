@@ -67,6 +67,19 @@ fn live_pipewire_playback_is_audible_on_sink_monitor() {
 }
 
 #[test]
+#[ignore = "requires a running PipeWire session; opens two native streams in one process"]
+fn live_pipewire_two_playback_streams_open_concurrently() {
+    let mut first = super::super::pipewire::PipeWirePlayer::new(None)
+        .expect("open first native PipeWire playback stream");
+    first.write(&[0_u8; 640]).expect("queue first silent frame");
+    let mut second = super::super::pipewire::PipeWirePlayer::new(None)
+        .expect("open second native PipeWire playback stream");
+    second
+        .write(&[0_u8; 640])
+        .expect("queue second silent frame");
+}
+
+#[test]
 #[ignore = "requires a running PulseAudio/PipeWire session; query-only test"]
 fn live_pulse_queries_read_default_source_and_own_capture_stream() {
     let mut connection = pulse_connection().expect("connect to PulseAudio-compatible server");

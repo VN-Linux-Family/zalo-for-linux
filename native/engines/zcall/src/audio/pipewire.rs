@@ -51,7 +51,6 @@ impl PipeWireRecorder {
                 ("audio.position".into(), "[ FL FR ]".into()),
                 ("audio.channels".into(), "2".into()),
                 ("stream.is-live".into(), "true".into()),
-                ("node.autoconnect".into(), "true".into()),
                 ("node.loop.class".into(), "main".into()),
                 ("node.async".into(), "true".into()),
                 ("node.rate".into(), "1/48000".into()),
@@ -166,7 +165,9 @@ fn default_audio_names(
     }) else {
         return (None, None);
     };
-    let Ok(properties) = client.read_metadata(metadata) else {
+    let Ok(properties) =
+        client.read_metadata_timeout(metadata, std::time::Duration::from_millis(150))
+    else {
         return (None, None);
     };
     let name = |key: &str| {
@@ -391,7 +392,6 @@ impl PipeWirePlayer {
                 ("audio.position".into(), "[ MONO ]".into()),
                 ("audio.channels".into(), "1".into()),
                 ("stream.is-live".into(), "true".into()),
-                ("node.autoconnect".into(), "true".into()),
                 ("node.loop.class".into(), "main".into()),
                 ("node.async".into(), "false".into()),
                 ("node.rate".into(), "1/16000".into()),

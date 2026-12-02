@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
-use std::os::fd::{BorrowedFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, Timespec};
@@ -107,6 +107,22 @@ pub struct PipeWireParam {
     pub pod: Vec<u8>,
 }
 
+/// Map a `PipeWire` memfd that may already be mapped by another stream client
+/// in this process. `PipeWire` shares activation memfds between clients, so the
+/// crate's exclusive-mapping check does not apply.
+#[allow(unsafe_code)]
+fn map_shared_memory(
+    file: &File,
+    mode: MmapMode,
+) -> Result<MemoryMappedFile, mmap_io::MmapIoError> {
+    let path = format!("/proc/self/fd/{}", file.as_raw_fd());
+    // SAFETY: PipeWire owns this shared memory and multiple stream clients may
+    // map it at once; this crate only touches atomic SPA fields or a buffer
+    // plane it allocated for its own port.
+    let builder = unsafe { MemoryMappedFile::builder(&path).mode(mode).allow_aliasing() };
+    builder.open()
+}
+
 /// A memory object supplied by the `PipeWire` core through Core.AddMem.
 pub struct PipeWireMemory {
     file: File,
@@ -125,7 +141,14 @@ impl PipeWireMemory {
             } else {
                 MmapMode::ReadWrite
             };
-            match MemoryMappedFile::from_file(file.try_clone()?, mode, "PipeWire shared memory") {
+            let mapped = if memory_type == SPA_DATA_DMA_BUF {
+                MemoryMappedFile::from_file(file.try_clone()?, mode, "PipeWire shared memory")
+            } else {
+                map_shared_memory(&file, mode).or_else(|_| {
+                    MemoryMappedFile::from_file(file.try_clone()?, mode, "PipeWire shared memory")
+                })
+            };
+            match mapped {
                 Ok(mapping) => Some(mapping),
                 Err(error)
                     if memory_type == SPA_DATA_MEM_FD || flags & SPA_DATA_FLAG_MAPPABLE != 0 =>
@@ -627,6 +650,54 @@ impl PipeWireClient {
         for message in &events {
             if message.header.id == object.id && message.header.opcode == 0 {
                 properties.push(decode_metadata_property(&message.payload)?);
+            }
+        }
+        self.destroy_object(&object)?;
+        Ok(properties)
+    }
+
+    /// Read metadata properties, returning whatever arrived before `timeout`.
+    ///
+    /// Unlike [`Self::read_metadata`], a stalled server or a client that is not
+    /// draining another stream cannot block this call indefinitely.
+    pub fn read_metadata_timeout(
+        &mut self,
+        metadata: &PipeWireGlobal,
+        timeout: Duration,
+    ) -> io::Result<Vec<PipeWireMetadata>> {
+        if metadata.interface != "PipeWire:Interface:Metadata" {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Metadata properties require a PipeWire Metadata global",
+            ));
+        }
+        let object = self.bind_global(metadata)?;
+        let sync_seq = ASYNC_SEQ_BIT | (self.next_seq & ASYNC_SEQ_MASK);
+        self.send_message(
+            CORE_OBJECT_ID,
+            CORE_SYNC_OPCODE,
+            encode_ints(&[CORE_OBJECT_ID.cast_signed(), sync_seq.cast_signed()])?,
+        )?;
+        let deadline = std::time::Instant::now() + timeout;
+        let mut properties = Vec::new();
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let Some(message) = self.receive_timeout(remaining.min(Duration::from_millis(50)))?
+            else {
+                continue;
+            };
+            if message.header.id == object.id && message.header.opcode == 0 {
+                properties.push(decode_metadata_property(&message.payload)?);
+            } else if message.header.id == CORE_OBJECT_ID
+                && message.header.opcode == CORE_DONE_OPCODE
+            {
+                let (id, seq) = decode_done(&message.payload)?;
+                if id == CORE_OBJECT_ID && seq == sync_seq {
+                    break;
+                }
             }
         }
         self.destroy_object(&object)?;

@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsFd, BorrowedFd};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use pipewire_native_spa::{
@@ -33,6 +34,13 @@ const INTERFACE_NODE: &str = "PipeWire:Interface:Node";
 const PORT_ID: u32 = 0;
 const PORT_COUNT: u32 = 2;
 const NODE_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
+
+static STREAM_SEQUENCE: AtomicU32 = AtomicU32::new(0);
+
+fn unique_stream_node_name(base: &str) -> String {
+    let sequence = STREAM_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{base} {}-{sequence}", std::process::id())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AudioPortLayout {
@@ -374,6 +382,14 @@ impl PipeWireStream {
     where
         F: FnMut() -> bool,
     {
+        // Several streams can share one base name in a process. A unique node
+        // name keeps the registry lookup in `create_graph_link` bound to this
+        // stream instead of a sibling that happens to start first.
+        let options = StreamOptions {
+            name: unique_stream_node_name(&options.name),
+            ..options.clone()
+        };
+        let options = &options;
         let StreamConfiguration {
             media,
             port_direction,
@@ -808,6 +824,10 @@ impl PipeWireStream {
                                     .map_err(|_| invalid_data("PipeWire buffer index overflow"))?,
                             )?;
                             self.trigger_peer_activations()?;
+                            // Keep the protocol socket drained: the server can
+                            // otherwise block on this stream's pending events
+                            // and stall other clients in the same process.
+                            self.dispatch_socket_messages()?;
                             return Ok(true);
                         }
                     }
@@ -1504,7 +1524,17 @@ fn node_properties(target_node_id: u32, options: &StreamOptions) -> Vec<(String,
         ("media.category".into(), "Capture".into()),
         ("media.role".into(), "Screen".into()),
         ("node.name".into(), options.name.clone()),
-        ("node.autoconnect".into(), "true".into()),
+        // Explicit graph links and session-manager autoconnect must not both
+        // connect the same ports: the second link fails with EEXIST.
+        (
+            "node.autoconnect".into(),
+            if options.auto_link && target_node_id != PIPEWIRE_ID_ANY {
+                "false"
+            } else {
+                "true"
+            }
+            .into(),
+        ),
         ("node.loop.class".into(), "main".into()),
         ("node.async".into(), "true".into()),
         ("media.class".into(), "Stream/Input/Video".into()),
@@ -2712,6 +2742,37 @@ mod tests {
         assert!(properties.contains(&("node.name".into(), "Test Capture".into())));
         assert!(properties.contains(&("node.target".into(), "42".into())));
         assert!(properties.contains(&("node.description".into(), "test stream".into())));
+    }
+
+    #[test]
+    fn stream_node_names_are_unique_per_stream() {
+        let first = unique_stream_node_name("ZaloCall Playback");
+        let second = unique_stream_node_name("ZaloCall Playback");
+        assert_ne!(first, second);
+        assert!(first.starts_with("ZaloCall Playback "));
+        assert!(second.starts_with("ZaloCall Playback "));
+    }
+
+    #[test]
+    fn explicit_graph_links_disable_session_manager_autoconnect() {
+        let linked = StreamOptions {
+            auto_link: true,
+            ..StreamOptions::default()
+        };
+        assert!(node_properties(42, &linked).contains(&("node.autoconnect".into(), "false".into())));
+
+        let managed = StreamOptions {
+            auto_link: false,
+            ..StreamOptions::default()
+        };
+        assert!(node_properties(42, &managed).contains(&("node.autoconnect".into(), "true".into())));
+
+        let manager_routed = StreamOptions {
+            auto_link: true,
+            ..StreamOptions::default()
+        };
+        assert!(node_properties(PIPEWIRE_ID_ANY, &manager_routed)
+            .contains(&("node.autoconnect".into(), "true".into())));
     }
 
     #[test]
