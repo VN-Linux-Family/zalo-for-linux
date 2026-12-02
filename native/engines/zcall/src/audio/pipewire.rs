@@ -756,6 +756,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a live PipeWire session; syncs source controls while capturing"]
+    fn native_pipewire_source_controls_track_external_changes() {
+        let before = super::pipewire_get_source_info(None).expect("read source controls");
+        let mut recorder = super::PipeWireRecorder::new(None).expect("open capture");
+        let mut pcm = [0_u8; 640];
+        recorder.read(&mut pcm).expect("prime capture");
+
+        let changed_volume = if before.pct >= 90 { 70 } else { 95 };
+        super::pipewire_set_source_volume(None, changed_volume).expect("set volume");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let volume = super::pipewire_get_source_info(None).expect("read changed volume");
+        assert_eq!(volume.pct, changed_volume);
+
+        super::pipewire_set_source_mute(None, !before.muted).expect("toggle mute");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let mute = super::pipewire_get_source_info(None).expect("read toggled mute");
+        assert_eq!(mute.muted, !before.muted);
+
+        super::pipewire_set_source_volume(None, before.pct).expect("restore volume");
+        super::pipewire_set_source_mute(None, before.muted).expect("restore mute");
+        recorder.read(&mut pcm).expect("capture after control");
+    }
+
+    #[test]
     #[ignore = "requires a live PipeWire session; changes and restores microphone controls"]
     fn native_pipewire_microphone_volume_and_mute_are_applied_and_restored() {
         let before = super::pipewire_get_source_info(None)

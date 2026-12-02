@@ -3,14 +3,15 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, Timespec};
 
 use mmap_io::{MemoryMappedFile, MmapMode};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::sync::atomic::Ordering;
+use std::sync::{Mutex, OnceLock};
 
 use pipewire_native_spa::{
     param::{props::Prop, ParamType},
@@ -107,26 +108,51 @@ pub struct PipeWireParam {
     pub pod: Vec<u8>,
 }
 
-/// Map a `PipeWire` memfd that may already be mapped by another stream client
-/// in this process. `PipeWire` shares activation memfds between clients, so the
-/// crate's exclusive-mapping check does not apply.
-#[allow(unsafe_code)]
+type SharedMemoryKey = (u64, u64);
+
+struct SharedMapping {
+    mapping: MemoryMappedFile,
+    refs: usize,
+}
+
+fn shared_mappings() -> &'static Mutex<HashMap<SharedMemoryKey, SharedMapping>> {
+    static MAPPINGS: OnceLock<Mutex<HashMap<SharedMemoryKey, SharedMapping>>> = OnceLock::new();
+    MAPPINGS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Share one mapped handle for a `PipeWire` memfd used by several clients in
+/// this process. Mapping the same memfd twice is not required; cloning the
+/// existing mapping keeps `mmap-io`'s exclusive-mapping contract intact.
 fn map_shared_memory(
     file: &File,
     mode: MmapMode,
-) -> Result<MemoryMappedFile, mmap_io::MmapIoError> {
-    let path = format!("/proc/self/fd/{}", file.as_raw_fd());
-    // SAFETY: PipeWire owns this shared memory and multiple stream clients may
-    // map it at once; this crate only touches atomic SPA fields or a buffer
-    // plane it allocated for its own port.
-    let builder = unsafe { MemoryMappedFile::builder(&path).mode(mode).allow_aliasing() };
-    builder.open()
+) -> io::Result<(MemoryMappedFile, SharedMemoryKey)> {
+    let metadata = file.metadata()?;
+    let key = (metadata.dev(), metadata.ino());
+    let mut mappings = shared_mappings()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(entry) = mappings.get_mut(&key) {
+        entry.refs += 1;
+        return Ok((entry.mapping.clone(), key));
+    }
+    let mapping = MemoryMappedFile::from_file(file.try_clone()?, mode, "PipeWire shared memory")
+        .map_err(io::Error::other)?;
+    mappings.insert(
+        key,
+        SharedMapping {
+            mapping: mapping.clone(),
+            refs: 1,
+        },
+    );
+    Ok((mapping, key))
 }
 
 /// A memory object supplied by the `PipeWire` core through Core.AddMem.
 pub struct PipeWireMemory {
     file: File,
     mapping: Option<MemoryMappedFile>,
+    shared_key: Option<SharedMemoryKey>,
     pub memory_type: u32,
     pub flags: u32,
 }
@@ -135,6 +161,7 @@ impl PipeWireMemory {
     fn new(file: OwnedFd, memory_type: u32, flags: u32) -> io::Result<Self> {
         let file = File::from(file);
         let metadata = file.metadata()?;
+        let mut shared_key = None;
         let mapping = if metadata.len() > 0 {
             let mode = if memory_type == SPA_DATA_DMA_BUF {
                 MmapMode::ReadOnly
@@ -144,9 +171,17 @@ impl PipeWireMemory {
             let mapped = if memory_type == SPA_DATA_DMA_BUF {
                 MemoryMappedFile::from_file(file.try_clone()?, mode, "PipeWire shared memory")
             } else {
-                map_shared_memory(&file, mode).or_else(|_| {
-                    MemoryMappedFile::from_file(file.try_clone()?, mode, "PipeWire shared memory")
-                })
+                match map_shared_memory(&file, mode) {
+                    Ok((mapping, key)) => {
+                        shared_key = Some(key);
+                        Ok(mapping)
+                    }
+                    Err(_) => MemoryMappedFile::from_file(
+                        file.try_clone()?,
+                        mode,
+                        "PipeWire shared memory",
+                    ),
+                }
             };
             match mapped {
                 Ok(mapping) => Some(mapping),
@@ -163,6 +198,7 @@ impl PipeWireMemory {
         Ok(Self {
             file,
             mapping,
+            shared_key,
             memory_type,
             flags,
         })
@@ -337,6 +373,26 @@ impl PipeWireMemory {
             written += count;
         }
         Ok(())
+    }
+}
+
+impl Drop for PipeWireMemory {
+    fn drop(&mut self) {
+        let Some(key) = self.shared_key else {
+            return;
+        };
+        // Drop this handle before releasing the registry reference so a
+        // concurrent map of the same memfd never observes two live mappings.
+        drop(self.mapping.take());
+        let mut mappings = shared_mappings()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = mappings.get_mut(&key) {
+            entry.refs = entry.refs.saturating_sub(1);
+            if entry.refs == 0 {
+                mappings.remove(&key);
+            }
+        }
     }
 }
 
@@ -1464,6 +1520,30 @@ mod tests {
                 .kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn shares_one_mapping_for_the_same_memfd() {
+        let fd = rustix::fs::memfd_create("pipewire-shared-test", rustix::fs::MemfdFlags::CLOEXEC)
+            .unwrap();
+        let file = File::from(fd);
+        file.set_len(64).unwrap();
+        file.write_at(b"pipewire", 0).unwrap();
+
+        let first =
+            PipeWireMemory::new(OwnedFd::from(file.try_clone().unwrap()), SPA_DATA_MEM_FD, 0)
+                .unwrap();
+        let second =
+            PipeWireMemory::new(OwnedFd::from(file.try_clone().unwrap()), SPA_DATA_MEM_FD, 0)
+                .unwrap();
+        assert_eq!(first.read_at(0, 8).unwrap(), b"pipewire");
+        assert_eq!(second.read_at(0, 8).unwrap(), b"pipewire");
+
+        drop((first, second));
+        let reused =
+            PipeWireMemory::new(OwnedFd::from(file.try_clone().unwrap()), SPA_DATA_MEM_FD, 0)
+                .unwrap();
+        assert_eq!(reused.read_at(0, 8).unwrap(), b"pipewire");
     }
 
     #[test]
