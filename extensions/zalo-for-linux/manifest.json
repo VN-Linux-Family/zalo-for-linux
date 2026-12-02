@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "Zalo for Linux",
+  "version": "1.0.0",
+  "description": "Zalo for Linux",
+  "minimum_chrome_version": "121",
+  "incognito": "spanning",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://zalo.me/pc",
+        "https://zalo.me/pc/*",
+        "https://zalo.me/pc*",
+        "https://zalo.me/g/*",
+        "https://zalo.me/alias/*",
+        "https://zalo.me/phone/*",
+        "https://zalo.me/creategroup",
+        "https://zalo.me/creategroup/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
+  "action": {
+    "default_title": "Zalo for Linux",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  }
+}

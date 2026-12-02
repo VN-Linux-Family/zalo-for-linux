@@ -55,6 +55,14 @@
   "build": {
     "appId": "net.vietnamlinuxfamily.zalo_for_linux",
     "productName": "Zalo",
+    "protocols": [
+      {
+        "name": "Zalo",
+        "schemes": [
+          "zalo"
+        ]
+      }
+    ],
     "directories": {
       "output": "dist"
     },

@@ -1,18 +1,28 @@
-const { execSync } = require('child_process');
 const fs = require('fs-extra');
 const path = require('path');
 const logger = require('../utils/logger');
 const { arch } = process;
 
-const { ROOT, APP_MAIN_DIST, APP_NATIVE_LIBS, NATIVELIBS_DIR, resolvePrebuiltBinary } = require('../utils/paths');
+const { ROOT, APP_NATIVE_LIBS, NATIVELIBS_DIR, resolvePrebuiltBinary } = require('../utils/paths');
 const DB_CROSS_V4_DIR = path.join(NATIVELIBS_DIR, 'db-cross-v4');
 
-function patchMainContent(content) {
-  if (!content.includes('case"LINUX":return 25;')) return { content, status: 'already' };
-  return { content: content.replace(/case"LINUX":return 25;/g, 'case"LINUX":return 23;'), status: 'patched' };
+const LINUX_ADDON_REQUIRE = 'require(`../prebuilt/linux/electron/${process.arch}/db-cross-v4-native.node`)';
+const LINUX_BRANCH = `else if (process.platform === 'linux') {\n    addon = ${LINUX_ADDON_REQUIRE};\n}\nelse {`;
+const LINUX_REQUIRE_PATTERN = /require\((['"`])\.\.\/prebuilt\/linux\/electron\/[^'"`]+\/db-cross-v4-native\.node\1\)/g;
+
+function patchBindingContent(content) {
+  let updated = content;
+  if (!updated.includes("process.platform === 'linux'")) {
+    updated = updated.replace(
+      /else \{\s*if \(process\.arch === 'x64'\)/,
+      `${LINUX_BRANCH}\n    if (process.arch === 'x64')`
+    );
+  }
+  updated = updated.replace(LINUX_REQUIRE_PATTERN, LINUX_ADDON_REQUIRE);
+  return updated;
 }
 
-async function main({ skipGroupedMainJs = false } = {}) {
+async function main() {
   logger.info('Installing db-cross-v4 native addon...');
 
   const rootFallback = path.join(ROOT, 'target', 'release', 'db-cross-v4-native.node');
@@ -30,43 +40,11 @@ async function main({ skipGroupedMainJs = false } = {}) {
 
   const bindingJsPath = path.join(APP_NATIVE_LIBS, 'db-cross-v4', 'dist', 'binding.js');
   if (fs.existsSync(bindingJsPath)) {
-    let content = fs.readFileSync(bindingJsPath, 'utf8');
-
-    if (!content.includes("process.platform === 'linux'")) {
-      content = content.replace(
-        /else \{\s*if \(process\.arch === 'x64'\)/,
-        `else if (process.platform === 'linux') {\n    addon = require('../prebuilt/linux/electron/${arch}/db-cross-v4-native.node');\n}\nelse {\n    if (process.arch === 'x64')`
-      );
-      fs.writeFileSync(bindingJsPath, content, 'utf8');
+    const content = fs.readFileSync(bindingJsPath, 'utf8');
+    const patched = patchBindingContent(content);
+    if (patched !== content) {
+      fs.writeFileSync(bindingJsPath, patched, 'utf8');
       logger.dim('Patched binding.js for Linux support');
-    }
-  }
-
-  const mainJsPath = path.join(APP_MAIN_DIST, 'main.js');
-  if (!skipGroupedMainJs && fs.existsSync(mainJsPath)) {
-    let content = fs.readFileSync(mainJsPath, 'utf8');
-
-    // PLATFORM ID PATCH
-    // ---------------------------------------------------------------
-    // Switching the platform ID from 25 to another ID is required to
-    // make the patch's features work. The only observed difference
-    // is how Zalo's tray icon behaves:
-    //
-    //   25 → 23 (macOS)   ← currently used
-    //       Zalo's tray icon does not appear, so only our own icon
-    //       is shown.
-    //
-    //   25 → 24 (Windows)
-    //       Zalo's tray icon also appears alongside ours, but the
-    //       actual Zalo logo is missing — it shows a default/blank
-    //       icon. Result: two tray icons, with the Zalo one looking
-    //       wrong.
-    // ---------------------------------------------------------------
-    const result = patchMainContent(content);
-    if (result.content !== content) {
-      content = result.content;
-      fs.writeFileSync(mainJsPath, content, 'utf8');
-      logger.dim('Patched platform ID (25 -> 23, macOS)');
     }
   }
 
@@ -77,4 +55,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { main, patchMainContent };
+module.exports = { main, patchBindingContent };

@@ -1,6 +1,7 @@
 const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, screen, dialog, shell } = require('electron');
 const { registerMainTransport } = require('./plugins/language-core/main-transport');
 const { buildTrayMenuTemplate } = require('./plugins/tray-menu');
+const deepLink = require('./plugins/deep-link');
 const path = require('path');
 const fs = require('fs');
 
@@ -86,6 +87,14 @@ const BACKGROUND_WINDOW_TITLES = ['Shared Worker', 'SQLite'];
 // Linux optimizations & environment defaults
 if (process.platform === 'linux') {
   const isFlatpak = Boolean(process.env.FLATPAK_ID || fs.existsSync('/.flatpak-info'));
+  // Electron's Linux setAsDefaultProtocolClient() delegates to xdg-settings
+  // with $CHROME_DESKTOP; without it Zalo's own zalo:// registration is a
+  // no-op. Keep the name in sync with the desktop entry written at build time.
+  if (!process.env.CHROME_DESKTOP) {
+    process.env.CHROME_DESKTOP = isFlatpak
+      ? `${process.env.FLATPAK_ID || 'net.vietnamlinuxfamily.zalo_for_linux'}.desktop`
+      : 'zalo.desktop';
+  }
   if (isFlatpak) {
     // Electron 22 crashes in Notification::Close() with libnotify's portal backend.
     // Use the already permitted org.freedesktop.Notifications service instead.
@@ -202,9 +211,10 @@ app.on('will-quit', () => {
   if (isPrimaryInstance()) zcall.stop();
 });
 
-// Registered before Zalo's bootstrap, so this runs before Zalo's own
-// second-instance handler tries to show the window.
-app.on('second-instance', () => {
+// Registered before Zalo's bootstrap, so this mutates the shared command line
+// before Zalo's own second-instance handler parses it.
+app.on('second-instance', (_evt, commandLine) => {
+  deepLink.prepareArguments(commandLine);
   startHidden.release();
 });
 
@@ -333,5 +343,8 @@ function bootstrap() {
   }
 }
 
+// Cold start: the launcher puts the URL in argv, but Zalo's parser expects a
+// literal "--" before it and a zalo:// URL. macOS delivers URLs via open-url.
+if (process.platform !== 'darwin') deepLink.prepareArguments(process.argv);
 bootstrap();
 zcall.configure(app); // Chromium switches (PipeWire screen capture on Wayland): after Zalo's own
