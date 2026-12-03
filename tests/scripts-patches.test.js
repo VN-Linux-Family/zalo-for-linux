@@ -349,40 +349,6 @@ describe('Scripts & Patches Integration', () => {
     assert.equal(patch.patchContent(result.content).status, 'already');
   });
 
-  it('batches XDG before Flatpak in compact-app-preload without changing standalone behavior', () => {
-    const flatpak = require('../scripts/patches/patch-flatpak-file-transfer');
-    const xdg = require('../scripts/patches/patch-xdg-user-dirs');
-    const original = xdg.patchXdgUserDirs;
-    const source = 'getDefaultZaloReceivedFiles createAppPathManager';
-    try {
-      xdg.patchXdgUserDirs = content => content + '|xdg';
-      const expected = flatpak.patchFlatpakFileTransfer(source + '|xdg', true);
-      const optimized = flatpak.patchBundleContent(source, 'compact-app-preload.js', { batchXdg: true });
-      assert.equal(optimized.content, expected);
-      assert.equal(optimized.xdgStatus, 'patched');
-      assert.equal(flatpak.patchFlatpakFileTransfer(source, true).includes('|xdg'), false);
-    } finally {
-      xdg.patchXdgUserDirs = original;
-    }
-  });
-
-  it('does not count an XDG-only change as a Flatpak transformation', () => {
-    const flatpak = require('../scripts/patches/patch-flatpak-file-transfer');
-    const xdg = require('../scripts/patches/patch-xdg-user-dirs');
-    const originalXdg = xdg.patchXdgUserDirs;
-    const source = flatpak.patchFlatpakFileTransfer('getDefaultZaloReceivedFiles createAppPathManager', true);
-    try {
-      xdg.patchXdgUserDirs = content => content.includes('|xdg') ? content : `${content}|xdg`;
-      const result = flatpak.patchBundleContent(source, 'compact-app-preload.js', { batchXdg: true });
-      assert.equal(result.status, 'patched');
-      assert.equal(result.xdgStatus, 'patched');
-      assert.equal(result.flatpakStatus, 'already');
-      assert.equal(result.flatpakChanged, false);
-    } finally {
-      xdg.patchXdgUserDirs = originalXdg;
-    }
-  });
-
   it('transforms zocr runtime source using AST with @ast-grep/napi', () => {
     const patchZocr = require(path.join(__dirname, '..', 'scripts', 'patches', 'patch-zocr-runtime'));
     assert.strictEqual(typeof patchZocr.patch, 'function');

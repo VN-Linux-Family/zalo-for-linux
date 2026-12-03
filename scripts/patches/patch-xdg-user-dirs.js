@@ -183,7 +183,6 @@ function findJavaScriptFiles(directory, {
   excludeGroupedPcBundles = false,
   excludeGroupedMainDistBundles = false,
   excludeGroupedCompactApp = false,
-  excludeFlatpakCompactAppPreload = false,
   pcDistDir = APP_PC_DIST,
   mainDistDir = APP_MAIN_DIST,
 } = {}) {
@@ -191,14 +190,13 @@ function findJavaScriptFiles(directory, {
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const entryPath = path.join(directory, entry.name);
     if (entry.isDirectory()) return findJavaScriptFiles(entryPath, {
-      excludeGroupedPcBundles, excludeGroupedMainDistBundles, excludeGroupedCompactApp, excludeFlatpakCompactAppPreload, pcDistDir, mainDistDir,
+      excludeGroupedPcBundles, excludeGroupedMainDistBundles, excludeGroupedCompactApp, pcDistDir, mainDistDir,
     });
     if (!entry.isFile() || !entry.name.endsWith('.js')) return [];
     if (excludeGroupedPcBundles && isGroupOwnedPcBundle(entryPath, pcDistDir)) return [];
     const mainDistRelative = path.relative(mainDistDir, entryPath).split(path.sep).join('/');
     if (excludeGroupedMainDistBundles && ['main.js', 'preload-render.js'].includes(mainDistRelative)) return [];
     if (excludeGroupedCompactApp && mainDistRelative === 'compact-app.js') return [];
-    if (excludeFlatpakCompactAppPreload && mainDistRelative === 'compact-app-preload.js') return [];
     return [entryPath];
   });
 }
@@ -207,7 +205,6 @@ async function main({
   excludeGroupedPcBundles = false,
   excludeGroupedMainDistBundles = false,
   excludeGroupedCompactApp = false,
-  excludeFlatpakCompactAppPreload = false,
 } = {}) {
   logger.info('Patching XDG user directories...');
   const NEEDLE1 = Buffer.from('getDefaultZaloReceivedFiles');
@@ -216,7 +213,6 @@ async function main({
     excludeGroupedPcBundles: excludeGroupedPcBundles && directory === APP_PC_DIST,
     excludeGroupedMainDistBundles: excludeGroupedMainDistBundles && directory === APP_MAIN_DIST,
     excludeGroupedCompactApp: excludeGroupedCompactApp && directory === APP_MAIN_DIST,
-    excludeFlatpakCompactAppPreload: excludeFlatpakCompactAppPreload && directory === APP_MAIN_DIST,
   })).filter(filePath => !filePath.includes('utility-process-media.js'));
   let checkedCount = 0;
   let updatedCount = 0;

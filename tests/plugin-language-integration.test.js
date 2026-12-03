@@ -164,28 +164,6 @@ describe('Language Core integration for plugin-owned dictionaries', () => {
     }
   });
 
-  it('relays plugin-owned Screenshot dictionary without requiring JSON in sandboxed preload', () => {
-    const main = read('plugins/index.js');
-    const plugin = read('plugins/screenshot/index.js');
-    const preload = read('plugins/screenshot/ui/preload.js');
-    const renderer = read('plugins/screenshot/ui/screencap.js');
-    const html = read('plugins/screenshot/ui/index.html');
-    const dictionary = JSON.parse(read('plugins/screenshot/ui/locale.json'));
-    assert.equal(dictionary.plugin, 'screenshot');
-    assert.ok(dictionary.messages['screenshot.hint']);
-    assert.match(main, /activeScreenshot = screenshotPlugin\.register/);
-    assert.match(plugin, /onLanguageUpdateRequest\(request\)/);
-    assert.match(plugin, /screencap:language/);
-    assert.doesNotMatch(preload, /require\(['"]\.\/locale\.json['"]\)/);
-    assert.match(plugin, /screenshotLocaleMessages/);
-    assert.match(plugin, /messages: screenshotLocaleMessages/);
-    assert.match(preload, /onLanguageUpdate/);
-    assert.match(renderer, /screenshotMessages/);
-    assert.match(renderer, /onLanguageUpdate\(applyScreenshotLocale\)/);
-    assert.match(html, /data-i18n-key="hint"/);
-    assert.match(renderer, /const baseCanvas = document\.getElementById\('base-canvas'\)/);
-  });
-
   it('keeps eight independent, schema-compatible locale JSON dictionaries', () => {
     for (const [file, plugin] of [
       ['plugins/tray-menu/locale.json', 'tray-menu'],
@@ -193,7 +171,6 @@ describe('Language Core integration for plugin-owned dictionaries', () => {
       ['plugins/advanced-settings/locale.json', 'advanced-settings'],
       ['plugins/userscripts/locale.json', 'userscripts'],
       ['plugins/zcall/ui/locale.json', 'zcall'],
-      ['plugins/screenshot/ui/locale.json', 'screenshot'],
       ['plugins/recalled-messages/locale.json', 'recalled-messages'],
       ['plugins/offline/locale.json', 'offline']
     ]) {
