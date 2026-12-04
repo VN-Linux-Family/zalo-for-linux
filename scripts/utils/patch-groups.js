@@ -26,6 +26,7 @@ const patchZcallNative = require('../patches/patch-zcall-native');
 const patchNotificationBadge = require('../patches/patch-notification-badge');
 const patchNetworkAndSync = require('../patches/patch-network-and-sync-fix');
 const patchFlatpakFileTransfer = require('../patches/patch-flatpak-file-transfer');
+const patchDownloadIdleTimeout = require('../patches/patch-download-idle-timeout');
 const { patchXdgUserDirs } = require('../patches/patch-xdg-user-dirs');
 
 function createMainJsFinalContentSteps() {
@@ -70,6 +71,10 @@ function createMainJsTailContentSteps() {
       transform: ({ content }) => ({
         content: patchFlatpakFileTransfer.patchBundleContent(content, 'main.js', { batchDevtools: true }).content,
       }),
+    },
+    {
+      name: 'patch-download-idle-timeout-main',
+      transform: ({ content }) => ({ content: patchDownloadIdleTimeout.transformContent(content, 'main.js') }),
     },
   ];
 }
@@ -434,6 +439,10 @@ function runCompactAppGroup() {
         transform: ({ content }) => ({
           content: patchFlatpakFileTransfer.patchBundleContent(content, 'compact-app.js', { batchDevtools: true }).content,
         }),
+      },
+      {
+        name: 'patch-download-idle-timeout',
+        transform: ({ content }) => ({ content: patchDownloadIdleTimeout.transformContent(content, 'compact-app.js') }),
       },
     ],
   });
