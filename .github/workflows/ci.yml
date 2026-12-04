@@ -39,7 +39,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libopus-dev libpulse-dev libegl-dev libgles-dev libfontconfig1-dev ninja-build python3-pip pkg-config cmake
+          sudo apt-get install -y --no-install-recommends libopus-dev libpulse-dev libegl-dev libgles-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev ninja-build python3-pip pkg-config cmake
 
       - name: Cache WebRTC APM (v1.3)
         id: webrtc-apm
