@@ -133,6 +133,14 @@ if [[ -z "${DWARFS_COMP:-}" ]]; then
   fi
 fi
 
+# By default uruntime keeps a helper process alive for REUSE_CHECK_DELAY (5s)
+# after Zalo exits, so the next launch can reuse the mount. Zalo is
+# single-instance, so reuse buys little, and that helper keeps systemd waiting
+# 5s before it kills it at every logout and shutdown. Bake in 0 to exit at once.
+# https://github.com/VHSgunzo/uruntime/issues/27
+export ADD_PERMA_ENV_VARS="REUSE_CHECK_DELAY=0${ADD_PERMA_ENV_VARS:+
+$ADD_PERMA_ENV_VARS}"
+
 # Repack it with quick-sharun
 echo "Packaging $OUTNAME..."
 "$APPIMAGETOOL" --make-appimage
