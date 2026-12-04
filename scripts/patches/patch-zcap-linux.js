@@ -25,11 +25,11 @@ const MAC_HELPER_RE = new RegExp(
   'g'
 );
 
-function install({ destDir = APP_ZCAP_DIR } = {}) {
+function install({ destDir = APP_ZCAP_DIR, binary = null } = {}) {
   const rootBuilt = path.join(ROOT, 'target', 'release', BINARY_NAME);
   const localBuilt = path.join(ZCAP_DIR, 'target', 'release', BINARY_NAME);
   const fallback = fs.existsSync(rootBuilt) ? rootBuilt : localBuilt;
-  const source = resolvePrebuiltBinary(BINARY_NAME, fallback);
+  const source = binary || resolvePrebuiltBinary(BINARY_NAME, fallback);
   if (!source || !fs.existsSync(source)) {
     throw new Error(`Missing pre-built zcap binary at: ${source}. Please run "npm run build:native zcap" first.`);
   }
@@ -40,12 +40,13 @@ function install({ destDir = APP_ZCAP_DIR } = {}) {
   return dest;
 }
 
-function buildLinuxBranch(match, helper, isDev, join, electron) {
+function buildLinuxBranch(match, helper, _isDev, join, electron) {
   const rest = match.replace(/^else\s*/, '');
+  const dev = `${join}.join(__dirname,"..","native","zcap","zcap")`;
+  const user = `${join}.join(${join}.dirname(${electron}.getPath("exe")),"app","native","zcap","zcap")`;
   return (
-    `else if("linux"===process.platform){${helper}=` +
-    `${isDev}()?${join}.join(__dirname,"..","native","zcap","zcap"):` +
-    `${join}.join(${join}.dirname(${electron}.getPath("exe")),"app","native","zcap","zcap")}` +
+    `else if("linux"===process.platform){${helper}=${dev};` +
+    `if(!require("fs").existsSync(${helper}))${helper}=${user}}` +
     `else ${rest}`
   );
 }

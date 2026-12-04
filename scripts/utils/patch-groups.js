@@ -25,7 +25,21 @@ const patchZcallNative = require('../patches/patch-zcall-native');
 const patchZcapLinux = require('../patches/patch-zcap-linux');
 const patchNotificationBadge = require('../patches/patch-notification-badge');
 const patchNetworkAndSync = require('../patches/patch-network-and-sync-fix');
+const patchDevtools = require('../patches/patch-devtools');
 const { patchXdgUserDirs } = require('../patches/patch-xdg-user-dirs');
+
+function devtoolsStep() {
+  return {
+    name: 'patch-devtools',
+    transform: ({ content }) => {
+      const result = patchDevtools.patchContent(content);
+      if (result.status === 'missing') {
+        throw new Error('DevTools patch not applied, canOpenDevTools changed');
+      }
+      return { content: result.content };
+    },
+  };
+}
 
 function createMainJsFinalContentSteps() {
   return [
@@ -337,6 +351,7 @@ async function runMainDistGroup() {
             return { content: patchZcapLinux.patchContent(content).content };
           },
         },
+        devtoolsStep(),
         ...createMainJsFinalContentSteps(),
         ...createMainJsTailContentSteps(),
       ],
@@ -417,6 +432,7 @@ function runCompactAppGroup() {
         },
       },
       createXdgContentStep(),
+      devtoolsStep(),
     ],
   });
 }

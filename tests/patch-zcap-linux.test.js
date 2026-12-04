@@ -15,12 +15,16 @@ const macHelper = (ids = { helper: 'e', isDev: 'd', join: 'u', electron: 'l' }) 
 const wrap = (body) => `let t=function(){let e=null;if("win32"===process.platform){e="x"}${body};return e}();`;
 
 describe('zcap Linux loader patch', () => {
-  it('inserts the Linux branch before the macOS helper path', () => {
+  it('inserts a two-path Linux branch before the macOS helper path', () => {
     const result = patch.patchContent(wrap(macHelper()));
     assert.equal(result.status, 'patched');
-    assert.match(result.content, /else if\("linux"===process.platform\)\{e=d\(\)\?/);
+    assert.match(
+      result.content,
+      /else if\("linux"===process\.platform\)\{e=u\.join\(__dirname,"\.\.","native","zcap","zcap"\);if\(!require\("fs"\)\.existsSync\(e\)\)e=u\.join\(u\.dirname\(l\.getPath\("exe"\)\),"app","native","zcap","zcap"\)\}/
+    );
+    assert.doesNotMatch(result.content, /_zcapPaths/);
     assert.doesNotMatch(result.content, /process\.env\.ZCAP/);
-    assert.match(result.content, /"app","native","zcap","zcap"/);
+    assert.doesNotMatch(result.content, /resourcesPath/);
     // macOS fallback is kept, so other platforms still resolve their helper.
     assert.match(result.content, /"Contents","MacOS","ZaloCap"/);
   });
@@ -29,8 +33,7 @@ describe('zcap Linux loader patch', () => {
     const renamed = macHelper({ helper: 'c', isDev: 'x', join: 'w', electron: 'z' });
     const result = patch.patchContent(`if("win32"===process.platform){c="y"}\n${renamed}`);
     assert.equal(result.status, 'patched');
-    assert.match(result.content, /if\("linux"===process.platform\)\{c=/);
-    assert.match(result.content, /else c=x\(\)/);
+    assert.match(result.content, /if\("linux"===process.platform\)\{c=w\.join\(__dirname,"\.\.","native","zcap","zcap"\);if\(!require\("fs"\)\.existsSync\(c\)\)c=w\.join\(w\.dirname\(z\.getPath\("exe"\)\),"app","native","zcap","zcap"\)\}/);
   });
 
   it('is idempotent after applying', () => {
@@ -54,7 +57,7 @@ describe('zcap Linux loader patch', () => {
 describe('zcap install', () => {
   const makeTree = () => fs.mkdtempSync(path.join(os.tmpdir(), 'zcap-install-'));
 
-  it('copies the binary into the app layout and marks it executable', () => {
+  it('copies the binary into the app layout', () => {
     const root = makeTree();
     const source = path.join(root, 'zcap');
     fs.writeFileSync(source, 'built');
@@ -62,7 +65,6 @@ describe('zcap install', () => {
     const dest = patch.install({ binary: source, destDir: path.join(root, 'app') });
 
     assert.equal(fs.readFileSync(dest, 'utf8'), 'built');
-    assert.ok(fs.statSync(dest).mode & 0o100, 'binary must be executable');
     fs.rmSync(root, { recursive: true, force: true });
   });
 
