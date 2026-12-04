@@ -23,3 +23,5 @@ zlib1g-dev
 zsync
 libopus-dev
 libpulse-dev
+libegl-dev
+libgles-dev
