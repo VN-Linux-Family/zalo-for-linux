@@ -1,6 +1,6 @@
 //! Monitor discovery and screenshot capture.
 //!
-//! X11 uses `XRandR` through `xcap`. Wayland never touches X: outputs come from
+//! X11 uses `XRandR` through `x11rb`. Wayland never touches X: outputs come from
 //! `wl_output` and pixels from the desktop portal
 //! (`org.freedesktop.portal.Screenshot`), so no compositor-specific interface
 //! or `XWayland` is used.
@@ -11,9 +11,10 @@ use wayland_client::{
     Connection, Dispatch, QueueHandle, WEnum,
     protocol::{wl_output, wl_registry},
 };
-use xcap::Monitor;
 
 use crate::log;
+
+mod x11;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MonitorInfo {
@@ -263,17 +264,17 @@ fn crop_portal_region(
     Ok(imageops::crop_imm(full, left, top, w, h).to_image())
 }
 
-fn monitor_info(monitor: &Monitor) -> Result<MonitorInfo> {
-    Ok(MonitorInfo {
-        id: monitor.id()?,
-        name: monitor.name()?,
-        x: monitor.x()?,
-        y: monitor.y()?,
-        width: monitor.width()?,
-        height: monitor.height()?,
-        scale: monitor.scale_factor().unwrap_or(1.0).max(0.25),
-        primary: monitor.is_primary().unwrap_or(false),
-    })
+fn monitor_info(monitor: &x11::Monitor, scale: f32) -> MonitorInfo {
+    MonitorInfo {
+        id: monitor.output,
+        name: monitor.name.clone(),
+        x: (to_f32(monitor.x) / scale) as i32,
+        y: (to_f32(monitor.y) / scale) as i32,
+        width: (to_f32(monitor.width) / scale) as u32,
+        height: (to_f32(monitor.height) / scale) as u32,
+        scale: scale.max(0.25),
+        primary: monitor.primary,
+    }
 }
 
 /// The monitor used for a single-shot capture: primary, or the first output.
@@ -285,13 +286,13 @@ pub fn active_monitor_info() -> Result<MonitorInfo> {
             .next()
             .context("no Wayland output found");
     }
-    let monitors = Monitor::all().context("enumerate monitors")?;
+    let (monitors, scale) = x11::monitors().context("enumerate monitors")?;
     let monitor = monitors
         .iter()
-        .find(|m| m.is_primary().unwrap_or(false))
+        .find(|m| m.primary)
         .or_else(|| monitors.first())
         .context("no monitor found")?;
-    monitor_info(monitor)
+    Ok(monitor_info(monitor, scale))
 }
 
 /// Capture the whole X11 desktop so one overlay spans every monitor; on
@@ -316,14 +317,14 @@ pub fn capture_active() -> Result<Capture> {
             monitor: info,
         });
     }
-    let monitors = Monitor::all().context("enumerate monitors")?;
+    let (monitors, scale) = x11::monitors().context("enumerate monitors")?;
     if monitors.is_empty() {
         bail!("no monitor found");
     }
     {
         let mut infos = Vec::with_capacity(monitors.len());
         for monitor in &monitors {
-            infos.push(monitor_info(monitor)?);
+            infos.push(monitor_info(monitor, scale));
         }
         let min_x = infos.iter().map(|m| m.x).min().unwrap_or(0);
         let min_y = infos.iter().map(|m| m.y).min().unwrap_or(0);
@@ -377,7 +378,7 @@ pub fn capture_region(x: i32, y: i32, width: u32, height: u32, scale: f32) -> Re
         let full = portal_screenshot().context("capture region")?;
         return crop_portal_region(&full, (origin_x, origin_y), x, y, width, height, scale);
     }
-    let monitors = Monitor::all().context("enumerate monitors")?;
+    let (monitors, xft_scale) = x11::monitors().context("enumerate monitors")?;
     let scale = scale.max(0.25);
     let out_w = (to_f32(width) * scale).round().max(1.0) as u32;
     let out_h = (to_f32(height) * scale).round().max(1.0) as u32;
@@ -385,7 +386,7 @@ pub fn capture_region(x: i32, y: i32, width: u32, height: u32, scale: f32) -> Re
     let mut wrote = false;
 
     for monitor in &monitors {
-        let info = monitor_info(monitor)?;
+        let info = monitor_info(monitor, xft_scale);
         let mx0 = info.x;
         let my0 = info.y;
         let mx1 = info.x.saturating_add(info.width.cast_signed());
@@ -406,7 +407,7 @@ pub fn capture_region(x: i32, y: i32, width: u32, height: u32, scale: f32) -> Re
             "region monitor {} {}x{} at {},{} scale={}",
             info.name, info.width, info.height, info.x, info.y, info.scale
         ));
-        let image = monitor.capture_image().context("capture monitor region")?;
+        let image = x11::capture(monitor).context("capture monitor region")?;
         let monitor_scale = to_f32(image.width()) / to_f32(info.width.max(1));
         let sx = (to_f32(ix0 - mx0) * monitor_scale).round() as u32;
         let sy = (to_f32(iy0 - my0) * monitor_scale).round() as u32;

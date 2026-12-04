@@ -14,6 +14,15 @@ const APP_ZCAP_DIR = path.join(APP_NATIVE, BINARY_NAME);
 // Written by the Linux branch; its presence means the loader is already done.
 const MARKER = '"native","zcap"';
 
+// Zalo picks WithZalo/WithoutZalo before capturing but does not send the mode
+// to the helper. Both the state and the capture entry point live in one
+// module: wrap the capture call so it asks the host process for the delay
+// before spawning the helper, after the window has been hidden.
+const CAPTURE_STATE_RE = /\{([A-Za-z_$][\w$]*)=R,([A-Za-z_$][\w$]*)\([^)]*\)\}/;
+const CAPTURE_CALL_RE =
+  /function ([A-Za-z_$][\w$]*)\(([A-Za-z_$][\w$]*),([A-Za-z_$][\w$]*),([A-Za-z_$][\w$]*),([A-Za-z_$][\w$]*)="",([A-Za-z_$][\w$]*)=""\)\{([^}]*\.startCapture\([^}]*)\}/;
+const CAPTURE_MODE_MARKER = 'global.__zcapDelayMs';
+
 // else <e>=<d>()?<u>.join(__dirname,"..","native","qt-call-cap-mac","ZaloHelper.app"):
 // <u>.join(<u>.dirname(<l>.getPath("exe")),"..","ZaloHelper.app"),
 // <e>=<u>.join(<e>,"Contents","MacOS","ZaloCap");return <e>}()
@@ -51,19 +60,38 @@ function buildLinuxBranch(match, helper, _isDev, join, electron) {
   );
 }
 
+function patchCaptureMode(content) {
+  if (content.includes(CAPTURE_MODE_MARKER)) return { content, status: 'already' };
+  const state = content.match(CAPTURE_STATE_RE);
+  if (!state) return { content, status: 'missing' };
+  const call = content.match(CAPTURE_CALL_RE);
+  if (!call || call[1] !== state[2]) return { content, status: 'missing' };
+  const [match, name, first, second, third, fourth, fifth, body] = call;
+  const delayed =
+    `function ${name}(${first},${second},${third},${fourth}="",${fifth}=""){` +
+    `const __zcapRun=()=>{${body}};` +
+    `const __zcapMs=global.__zcapDelayMs?global.__zcapDelayMs("WithoutZalo"!==${state[1]}):0;` +
+    `__zcapMs?setTimeout(__zcapRun,__zcapMs):__zcapRun()}`;
+  return { content: content.replace(match, delayed), status: 'patched' };
+}
+
 function patchContent(content) {
-  if (content.includes(MARKER)) {
-    return { content, status: 'already' };
+  let patched = content;
+  let status = 'already';
+  if (!content.includes(MARKER)) {
+    let matched = false;
+    patched = content.replace(MAC_HELPER_RE, (...args) => {
+      matched = true;
+      return buildLinuxBranch(...args.slice(0, 5));
+    });
+    if (!matched) {
+      throw new Error('zcap loader patch not applied, Zalo changed: helper spawn path');
+    }
+    status = 'patched';
   }
-  let matched = false;
-  const patched = content.replace(MAC_HELPER_RE, (...args) => {
-    matched = true;
-    return buildLinuxBranch(...args.slice(0, 5));
-  });
-  if (!matched) {
-    throw new Error('zcap loader patch not applied, Zalo changed: helper spawn path');
-  }
-  return { content: patched, status: 'patched' };
+  const mode = patchCaptureMode(patched);
+  if (mode.status === 'patched') status = 'patched';
+  return { content: mode.content, status, captureMode: mode.status };
 }
 
 async function main(mainJs = MAIN_JS) {
@@ -71,6 +99,9 @@ async function main(mainJs = MAIN_JS) {
   if (!fs.existsSync(mainJs)) throw new Error('zcap loader patch: main.js not found');
   const original = fs.readFileSync(mainJs, 'utf8');
   const result = patchContent(original);
+  if (result.captureMode === 'missing') {
+    logger.warn('zcap loader patch: Zalo changed the capture call; capture delay is not applied');
+  }
   if (result.content !== original) {
     fs.writeFileSync(mainJs, result.content, 'utf8');
     logger.success('zcap loader patch applied');

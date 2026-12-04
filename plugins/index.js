@@ -10,6 +10,7 @@ const devModePlugin = require('./dev-mode');
 const offlinePlugin = require('./offline');
 const zadarkPlugin = require('./zadark');
 const recalledMessagesPlugin = require('./recalled-messages');
+const captureDelayPlugin = require('./capture-delay');
 
 let activeAdvancedSettings = null;
 let activeDevMode = null;
@@ -32,9 +33,12 @@ function safeRegister(name, fn) {
 }
 
 /*
- * Retained as a no-op for the main-process plugin lifecycle API.
+ * Runs before Zalo's bootstrap so the patched screencap bundle can read the
+ * configured capture delay from this process.
  */
-function initEarly() {}
+function initEarly(context = {}) {
+ if (context.app) captureDelayPlugin.install({ app: context.app });
+}
 
 /**
  * Registers all UI and IPC feature plugins.

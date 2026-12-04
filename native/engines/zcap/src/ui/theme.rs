@@ -68,8 +68,8 @@ mod tests {
     }
 }
 
-/// Runtime chrome colours. `ZaloCap` follows the desktop colour scheme through
-/// Qt; GPUI has no palette bridge, so detect the same signal here.
+/// Runtime chrome colours. `ZaloCap` ships a single dark theme; the desktop
+/// light/dark signal is not consulted.
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     pub border: Hsla,
@@ -78,95 +78,10 @@ pub struct Theme {
 
 impl Theme {
     #[must_use]
-    pub fn light() -> Self {
-        Self {
-            border: BORDER,
-            selected_bg: ACCENT_SOFT,
-        }
-    }
-
-    #[must_use]
     pub fn dark() -> Self {
         Self {
             border: hsla(0.0, 0.0, 0.24, 1.0),
             selected_bg: BLACK,
         }
     }
-
-    #[must_use]
-    pub fn detect() -> Self {
-        match env_dark() {
-            Some(true) => Self::dark(),
-            _ => Self::light(),
-        }
-    }
-}
-
-fn env_dark() -> Option<bool> {
-    if let Ok(value) = std::env::var("ZCAP_THEME") {
-        let value = value.to_ascii_lowercase();
-        if value.contains("dark") {
-            return Some(true);
-        }
-        if value.contains("light") {
-            return Some(false);
-        }
-    }
-    if let Ok(value) = std::env::var("GTK_THEME")
-        && value.to_ascii_lowercase().contains("dark")
-    {
-        return Some(true);
-    }
-    if let Some(dark) = kde_dark() {
-        return Some(dark);
-    }
-    if let Ok(output) = std::process::Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
-        .output()
-    {
-        let text = String::from_utf8_lossy(&output.stdout);
-        if text.contains("prefer-dark") {
-            return Some(true);
-        }
-        if text.contains("prefer-light") {
-            return Some(false);
-        }
-    }
-    if let Ok(output) = std::process::Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
-        .output()
-        && String::from_utf8_lossy(&output.stdout)
-            .to_ascii_lowercase()
-            .contains("dark")
-    {
-        return Some(true);
-    }
-    None
-}
-
-fn kde_dark() -> Option<bool> {
-    let home = std::env::var_os("HOME")?;
-    let text =
-        std::fs::read_to_string(std::path::PathBuf::from(home).join(".config/kdeglobals")).ok()?;
-    let mut in_window = false;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_window = line == "[Colors:Window]";
-            continue;
-        }
-        if in_window && let Some(value) = line.strip_prefix("BackgroundNormal=") {
-            let parts: Vec<u32> = value
-                .split(',')
-                .filter_map(|part| part.trim().parse().ok())
-                .collect();
-            if parts.len() >= 3 {
-                let luminance = 0.299 * f64::from(parts[0]) as f32
-                    + 0.587 * f64::from(parts[1]) as f32
-                    + 0.114 * f64::from(parts[2]) as f32;
-                return Some(luminance < 128.0);
-            }
-        }
-    }
-    None
 }

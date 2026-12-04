@@ -14,7 +14,7 @@ Không có bước nào được giao cho chương trình bên ngoài: không d�
 | Ngôn ngữ / UI | Rust, GPUI (`gpui-ce`) |
 | Điểm vào từ Zalo | `zcap zalo2017 <log-dir>` |
 | IPC | JSON theo dòng trên stdin, JSON có khung trên stdout |
-| Chụp trên X11 | XRandR qua `xcap` |
+| Chụp trên X11 | XRandR qua `x11rb` |
 | Chụp trên Wayland | `wl_output` + `org.freedesktop.portal.Screenshot` |
 | Clipboard | `arboard` (data-control trên Wayland, selection trên X11) |
 | Clipboard / chuyển file trong Flatpak | `org.freedesktop.portal.FileTransfer` |
@@ -133,7 +133,7 @@ Bộ theo dõi sự kiện OS khởi động cùng UI, không khởi động cù
 
 ### X11
 
-`xcap` liệt kê màn hình qua XRandR. Một lần chụp thường lấy toàn bộ desktop ảo để một lớp phủ có thể trải trên mọi màn hình. Khi chụp vùng (dùng cho cuộn), hình chữ nhật yêu cầu được giao với từng màn hình, mỗi màn hình được chụp ở mật độ điểm ảnh gốc và các phần cắt được đặt đúng độ lệch tương đối.
+`x11rb` liệt kê màn hình qua XRandR. Một lần chụp thường lấy toàn bộ desktop ảo để một lớp phủ có thể trải trên mọi màn hình. Khi chụp vùng (dùng cho cuộn), hình chữ nhật yêu cầu được giao với từng màn hình, mỗi màn hình được chụp ở mật độ điểm ảnh gốc và các phần cắt được đặt đúng độ lệch tương đối.
 
 ### Wayland
 
@@ -216,9 +216,9 @@ Các nút được tạo theo cờ của từng lần chụp:
 
 ### Tích hợp cửa sổ
 
-- Wayland: `wlr-layer-shell` với tương tác bàn phím độc quyền và namespace `zcap`; cửa sổ toàn màn hình thường là phương án dự phòng khi compositor không nhận tùy chọn layer-shell.
+- Wayland: `wlr-layer-shell` ở overlay layer, neo cả bốn cạnh với exclusive zone `-1`, tương tác bàn phím độc quyền và namespace `zcap`. Bề mặt vì vậy phủ lên thanh panel/bar và không bị dời hay thu nhỏ theo vùng dành riêng của chúng (niri, sway, Hyprland, GNOME). Cửa sổ toàn màn hình thường là phương án dự phòng khi compositor không nhận tùy chọn layer-shell.
 - X11: pop-up override-redirect được đánh dấu `_NET_WM_STATE_ABOVE` và `_NET_WM_STATE_SKIP_TASKBAR`. Vì window manager không map nó, helper tự nâng và lấy focus.
-- Phần chrome theo sơ đồ sáng/tối của desktop. `ZCAP_THEME` ghi đè việc dò; nếu không, các thiết lập `GTK_THEME`, `kdeglobals` của KDE và color-scheme của GNOME qua `gsettings` được xem xét.
+- Phần chrome dùng theme tối duy nhất đi kèm; thiết lập sáng/tối của desktop không được xem xét.
 
 ## Chú thích và xuất ảnh
 
@@ -304,8 +304,6 @@ Icon được tìm trong `icons/` của mỗi gốc và có thể ghi đè bằn
 
 Font được đọc từ `fonts/` và `ui/fonts/` của mỗi gốc (ghi đè: `$ZCAP_FONT_DIR`). Lớp phủ dùng các mặt Segoe UI Variable đi kèm; chú thích dùng `Segoe-UI-Variable-Static-Text.ttf` và lùi về font sans-serif của hệ thống. Bộ trích lúc build yêu cầu `fonts/Segoe-UI-Variable-Static-Small.ttf`, `icons/ocr.svg` và `msc_icons/crop-icon.svg`, và báo lỗi nếu helper của Zalo không còn cung cấp chúng.
 
-`ZCAP_THEME=dark` hoặc `ZCAP_THEME=light` ghi đè việc dò theme desktop. Nếu không có, `GTK_THEME`, `~/.config/kdeglobals` của KDE và `gsettings` của GNOME được xem xét; mặc định là sáng.
-
 ## Ghi log
 
 Khi Zalo khởi động helper kèm thư mục log, log là `<log-dir>/scrshot.log`. Nếu không, log là `$XDG_CONFIG_HOME/ZaloData/scrshot.log`, lùi về `~/.config/ZaloData/scrshot.log` rồi `/tmp/scrshot.log`.
@@ -329,7 +327,6 @@ Khởi động ghi tham số; chụp, clipboard, OCR, lưu, giới hạn cuộn,
 | `ZCAP_GPU_GL` | `1` giữ backend OpenGL thay vì tắt nó trên các driver Vulkan được bảo trì. |
 | `ZCAP_GPU_PREF` | `default` bỏ qua hoàn toàn bộ lọc GPU của compositor. |
 | `ZCAP_GPU_PREPARED` | Dấu nội bộ đặt khi re-exec vì GPU; ngăn lặp. |
-| `ZCAP_THEME` | `dark` hoặc `light`; ghi đè việc dò theme desktop. |
 | `ZCAP_FLATPAK` | `1` buộc dùng đường clipboard/portal của Flatpak. |
 | `ZCAP_PARENT_PID` | `--overlay` thoát khi tiến trình này biến mất. |
 | `MALLOC_TRIM_THRESHOLD_` | Đặt thành `65536` khi re-exec nếu chưa có, để bộ đệm tải lên được trả về kernel sớm hơn. |

@@ -926,7 +926,7 @@
       try {
         const saved = await rpc('saveScreenshotDelay', kind, value);
         if (saveVersions.current[statusKey] !== version) return;
-        const key = kind === 'withZalo' ? 'screenshotDelayWithZalo' : 'screenshotDelayWithoutZalo';
+        const key = kind === 'withZalo' ? 'zcapDelayWithZalo' : 'zcapDelayWithoutZalo';
         if (mounted.current) setSettings((old) => ({ ...old, [key]: saved[key] }));
         setStatus(statusKey, '');
       } catch (error) {
@@ -1044,7 +1044,7 @@
         }, 'medium', !!pending[kind] || !!pending['browse-' + kind])));
 
     const delayRow = (kind, label, fallback, edge) => {
-      const key = kind === 'withZalo' ? 'screenshotDelayWithZalo' : 'screenshotDelayWithoutZalo';
+      const key = kind === 'withZalo' ? 'zcapDelayWithZalo' : 'zcapDelayWithoutZalo';
       const statusKey = kind === 'withZalo' ? 'delay-with' : 'delay-without';
       const update = (value) => setSettings((old) => ({ ...old, [key]: normalizeDelay(value) }));
       const handleChange = (event) => {
@@ -1100,7 +1100,7 @@
         soundRow('ringtone', tr('ringtone'), 'first'), create('div', { className: 'setting-seperator' }), soundRow('ringback', tr('ringback'), 'last'),
         create('span', { className: 'setting-section-content__description', style: { padding: '12px 16px' } }, tr('soundHint'))), tr('soundDescription'), true),
       section(tr('screenshotTitle'), create(React.Fragment, null,
-        delayRow('withZalo', tr('withZalo'), 100, 'first'), delayRow('withoutZalo', tr('withoutZalo'), 500, 'last'),
+        delayRow('withZalo', tr('withZalo'), 0, 'first'), delayRow('withoutZalo', tr('withoutZalo'), 0, 'last'),
         create('span', { className: 'setting-section-content__description', style: { padding: '12px 16px' } }, tr('delayHint'))), tr('screenshotDescription')),
       section(tr('advancedFeaturesTitle'), row(tr('recalledTitle'), recalledToggle, 'recalled', 'single', tr('recalledDescription'), tr('recalledHint'))),
       section(tr('userscriptsTitle'), create(React.Fragment, null, create('div', {

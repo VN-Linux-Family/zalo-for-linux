@@ -23,6 +23,7 @@ const patchCallSignalFix = require('../patches/patch-call-signal-fix');
 const patchOsSysInfo = require('../patches/patch-os-sys-info');
 const patchZcallNative = require('../patches/patch-zcall-native');
 const patchZcapLinux = require('../patches/patch-zcap-linux');
+const patchScreenshotModeMenu = require('../patches/patch-screenshot-mode-menu');
 const patchNotificationBadge = require('../patches/patch-notification-badge');
 const patchNetworkAndSync = require('../patches/patch-network-and-sync-fix');
 const patchDevtools = require('../patches/patch-devtools');
@@ -229,6 +230,16 @@ function runPcDistBundleGroup(bundleKey) {
         transform: ({ content }) => ({ content: patchOfflineStartup.patchAuthBundle(content) }),
       });
     }
+    contentSteps.push({
+      name: 'patch-screenshot-mode-menu',
+      transform: ({ content, targetPath }) => {
+        const result = patchScreenshotModeMenu.patchContent(content);
+        if (result.status === 'missing') {
+          throw new Error(`screenshot mode menu patch not applied, Zalo changed: ${path.basename(targetPath)}`);
+        }
+        return { content: result.content };
+      },
+    });
     contentSteps.push({
       name: 'patch-call-signal-fix',
       transform: ({ content, targetPath }) => {

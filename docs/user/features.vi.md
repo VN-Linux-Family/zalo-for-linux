@@ -49,7 +49,7 @@ Tùy chỉnh nhạc chuông cuộc gọi đến và âm chờ cuộc gọi đi t
 Điều chỉnh thời gian chờ để tránh chụp nhầm khung hình khi Zalo đang ẩn/hiện hoặc desktop còn hiệu ứng chuyển cảnh.
 
 - **Cách truy cập**: Mở **Cài đặt → Cài đặt nâng cao → Chụp màn hình**.
-- **Hai chế độ**: **Chụp kèm với cửa sổ Zalo** (100 ms) và **Chụp KHÔNG kèm cửa sổ Zalo** (500 ms).
+- **Hai chế độ**: **Chụp kèm với cửa sổ Zalo** (0 ms) và **Chụp KHÔNG kèm cửa sổ Zalo** (0 ms).
 - **Thao tác**: Nhập 0–10.000 ms → tự lưu. Bấm **Mặc định** ở từng dòng để đặt lại riêng dòng đó.
 
 ---

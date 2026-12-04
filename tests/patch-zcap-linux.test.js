@@ -14,6 +14,14 @@ const macHelper = (ids = { helper: 'e', isDev: 'd', join: 'u', electron: 'l' }) 
 
 const wrap = (body) => `let t=function(){let e=null;if("win32"===process.platform){e="x"}${body};return e}();`;
 
+// The capture module: Zalo stores the mode in `re` before calling the helper.
+const captureModule =
+  'let re;' +
+  'function Ce(e,t,n,r="",i=""){ne?(ie=v,ne.startCapture(e,t,n,r,i)):' +
+  '(ie=b,a.zsymb(21,"DRSM8g",["null captureProcess","_n1n6r"]))}' +
+  'n?function(e,t,n,r="",i=""){re=R,Ce(e,t,n,r,i)}(r,i,o,s,c):function(e,t,n,r="",i=""){re=S,ce=f.hideAllChild();' +
+  'const o=_e();if(o)if(o.isMinimized())Ce(e,t,n,r,i);else{const a=()=>{o.once("hide",()=>{setTimeout(()=>{Ce(e,t,n,r,i)},200)})}}}';
+
 describe('zcap Linux loader patch', () => {
   it('inserts a two-path Linux branch before the macOS helper path', () => {
     const result = patch.patchContent(wrap(macHelper()));
@@ -44,6 +52,25 @@ describe('zcap Linux loader patch', () => {
   it('treats an existing zcap loader as already patched', () => {
     const legacy = 'else if("linux"===process.platform){e=u.join(__dirname,"..","native","zcap","zcap")}else e="ZaloCap";';
     assert.equal(patch.patchContent(legacy).status, 'already');
+  });
+
+  it('wraps the capture call with the configured delay', () => {
+    const result = patch.patchContent(wrap(macHelper()) + captureModule);
+    assert.equal(result.status, 'patched');
+    assert.equal(result.captureMode, 'patched');
+    assert.match(result.content, /__zcapMs=global\.__zcapDelayMs\?global\.__zcapDelayMs\("WithoutZalo"!==re\):0/);
+    assert.match(result.content, /__zcapMs\?setTimeout\(__zcapRun,__zcapMs\):__zcapRun\(\)/);
+    assert.match(result.content, /__zcapRun=\(\)=>\{ne\?\(ie=v,ne\.startCapture\(e,t,n,r,i\)\)/);
+    const again = patch.patchContent(result.content);
+    assert.equal(again.status, 'already');
+    assert.equal(again.captureMode, 'already');
+  });
+
+  it('leaves the capture call alone when Zalo changes it', () => {
+    const result = patch.patchContent(wrap(macHelper()));
+    assert.equal(result.status, 'patched');
+    assert.equal(result.captureMode, 'missing');
+    assert.doesNotMatch(result.content, /__zcapDelayMs/);
   });
 
   it('fails loudly when Zalo changes the helper spawn block', () => {

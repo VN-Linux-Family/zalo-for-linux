@@ -30,8 +30,8 @@ function createError(code) {
 const DEFAULT_SETTINGS = Object.freeze({
   ringtone: '',
   ringback: '',
-  screenshotDelayWithZalo: 100,
-  screenshotDelayWithoutZalo: 500,
+  zcapDelayWithZalo: 0,
+  zcapDelayWithoutZalo: 0,
   keepRecalled: false
 });
 
@@ -80,11 +80,11 @@ function createStore(userDataDir) {
       for (const kind of SOUND_KINDS) {
         if (typeof saved[kind] === 'string') settings[kind] = saved[kind];
       }
-      if (typeof saved.screenshotDelayWithZalo === 'number' && Number.isFinite(saved.screenshotDelayWithZalo) && saved.screenshotDelayWithZalo >= 0) {
-        settings.screenshotDelayWithZalo = Math.round(saved.screenshotDelayWithZalo);
+      if (typeof saved.zcapDelayWithZalo === 'number' && Number.isFinite(saved.zcapDelayWithZalo) && saved.zcapDelayWithZalo >= 0) {
+        settings.zcapDelayWithZalo = Math.round(saved.zcapDelayWithZalo);
       }
-      if (typeof saved.screenshotDelayWithoutZalo === 'number' && Number.isFinite(saved.screenshotDelayWithoutZalo) && saved.screenshotDelayWithoutZalo >= 0) {
-        settings.screenshotDelayWithoutZalo = Math.round(saved.screenshotDelayWithoutZalo);
+      if (typeof saved.zcapDelayWithoutZalo === 'number' && Number.isFinite(saved.zcapDelayWithoutZalo) && saved.zcapDelayWithoutZalo >= 0) {
+        settings.zcapDelayWithoutZalo = Math.round(saved.zcapDelayWithoutZalo);
       }
       if (saved.keepRecalled === true) settings.keepRecalled = true;
     } catch (error) {
@@ -135,12 +135,12 @@ function createStore(userDataDir) {
   function saveScreenshotDelay(kind, value) {
     let key;
     let fallback;
-    if (kind === 'withZalo' || kind === 'screenshotDelayWithZalo') {
-      key = 'screenshotDelayWithZalo';
-      fallback = DEFAULT_SETTINGS.screenshotDelayWithZalo;
-    } else if (kind === 'withoutZalo' || kind === 'screenshotDelayWithoutZalo') {
-      key = 'screenshotDelayWithoutZalo';
-      fallback = DEFAULT_SETTINGS.screenshotDelayWithoutZalo;
+    if (kind === 'withZalo') {
+      key = 'zcapDelayWithZalo';
+      fallback = DEFAULT_SETTINGS.zcapDelayWithZalo;
+    } else if (kind === 'withoutZalo') {
+      key = 'zcapDelayWithoutZalo';
+      fallback = DEFAULT_SETTINGS.zcapDelayWithoutZalo;
     } else {
       throw createError(ERROR_CODES.INVALID_SCREENSHOT_KIND);
     }

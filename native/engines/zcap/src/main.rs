@@ -29,7 +29,7 @@ use std::{
 };
 
 #[cfg(target_os = "linux")]
-use gpui::layer_shell::{Anchor, KeyboardInteractivity, LayerShellOptions};
+use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui::{
     AppContext, Bounds, SharedString, WindowBounds, WindowDecorations, WindowHandle, WindowKind,
     WindowOptions, point, px, size,
@@ -185,7 +185,7 @@ fn preload_assets(exe_dir: &Path) -> Preloaded {
     let ui_font = font::ui_family(&fonts).unwrap_or_else(|| "sans-serif".to_owned());
     let text_font = font::load_text_font(exe_dir);
     let ocr_client = ocr::OcrClient::discover(exe_dir);
-    let theme = ui::theme::Theme::detect();
+    let theme = ui::theme::Theme::dark();
     Preloaded {
         icons,
         fonts,
@@ -366,7 +366,7 @@ fn run_overlay(dir: &Path) -> anyhow::Result<()> {
         .map_or_else(|| SharedString::from("sans-serif"), SharedString::from);
     let text_font = font::load_text_font(&exe_dir);
     let ocr = ocr::OcrClient::discover(&exe_dir);
-    let theme = ui::theme::Theme::detect();
+    let theme = ui::theme::Theme::dark();
     let writer = Writer::stdout();
     let clipboard = Clipboard::spawn();
     let busy = Arc::new(AtomicBool::new(false));
@@ -463,7 +463,12 @@ fn overlay_options(monitor: &MonitorInfo) -> (WindowOptions, WindowOptions) {
                 show: false,
                 kind: WindowKind::LayerShell(LayerShellOptions {
                     namespace: "zcap".into(),
+                    // Overlay layer + exclusive zone -1: the compositor extends
+                    // the surface to every anchored edge and never moves it for
+                    // panels/bars that reserve space (niri, sway, Hyprland).
+                    layer: Layer::Overlay,
                     anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+                    exclusive_zone: Some(px(-1.0)),
                     keyboard_interactivity: KeyboardInteractivity::Exclusive,
                     ..Default::default()
                 }),

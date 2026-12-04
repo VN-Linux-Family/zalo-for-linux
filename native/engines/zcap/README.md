@@ -14,7 +14,7 @@ Nothing is delegated to external programs: no screenshot utility, no `xclip`/`wl
 | Language / UI | Rust, GPUI (`gpui-ce`) |
 | Zalo entry point | `zcap zalo2017 <log-dir>` |
 | IPC | newline JSON on stdin, framed JSON on stdout |
-| X11 capture | XRandR through `xcap` |
+| X11 capture | XRandR through `x11rb` |
 | Wayland capture | `wl_output` + `org.freedesktop.portal.Screenshot` |
 | Clipboard | `arboard` (Wayland data-control, X11 selection) |
 | Clipboard / file transfer in Flatpak | `org.freedesktop.portal.FileTransfer` |
@@ -133,7 +133,7 @@ The OS-event watcher starts with the UI, not with the idle helper.
 
 ### X11
 
-`xcap` enumerates monitors through XRandR. A normal capture grabs the whole virtual desktop so one overlay can span every monitor. Region captures (for scrolling) intersect the requested rectangle with each monitor, capture that monitor at its native pixel density and place the crops at their relative offsets.
+`x11rb` enumerates monitors through XRandR. A normal capture grabs the whole virtual desktop so one overlay can span every monitor. Region captures (for scrolling) intersect the requested rectangle with each monitor, capture that monitor at its native pixel density and place the crops at their relative offsets.
 
 ### Wayland
 
@@ -216,9 +216,9 @@ The buttons are built from the host flags for each capture:
 
 ### Window integration
 
-- Wayland: `wlr-layer-shell` with exclusive keyboard interactivity and the `zcap` namespace; a normal fullscreen window is the fallback when the compositor does not accept the layer shell options.
+- Wayland: `wlr-layer-shell` on the overlay layer, anchored to all edges with exclusive zone `-1`, exclusive keyboard interactivity and the `zcap` namespace. The surface therefore extends over panels/bars and is never moved or inset by their reserved zones (niri, sway, Hyprland, GNOME). A normal fullscreen window is the fallback when the compositor does not accept the layer shell options.
 - X11: an override-redirect pop-up marked `_NET_WM_STATE_ABOVE` and `_NET_WM_STATE_SKIP_TASKBAR`. Because the window manager does not map it, the helper raises and focuses it itself.
-- The chrome follows the desktop light/dark scheme. `ZCAP_THEME` overrides the detection; otherwise `GTK_THEME`, KDE `kdeglobals` and GNOME `gsettings` colour-scheme settings are consulted.
+- The chrome uses the single bundled dark theme; the desktop light/dark setting is not consulted.
 
 ## Annotations and export
 
@@ -304,8 +304,6 @@ Icons are looked up in each root's `icons/` and can be overridden with `$ZCAP_IC
 
 Fonts are read from each root's `fonts/` and `ui/fonts/` (override: `$ZCAP_FONT_DIR`). The overlay uses the bundled Segoe UI Variable faces; the annotation text uses `Segoe-UI-Variable-Static-Text.ttf` and falls back to the system sans-serif face. The build-time extractor requires `fonts/Segoe-UI-Variable-Static-Small.ttf`, `icons/ocr.svg` and `msc_icons/crop-icon.svg`, and fails if Zalo's helper no longer provides them.
 
-`ZCAP_THEME=dark` or `ZCAP_THEME=light` overrides desktop theme detection. Without it, `GTK_THEME`, KDE `~/.config/kdeglobals` and GNOME `gsettings` are consulted; light is the default.
-
 ## Logging
 
 When Zalo starts the helper with a log directory, the log is `<log-dir>/scrshot.log`. Otherwise it is `$XDG_CONFIG_HOME/ZaloData/scrshot.log`, falling back to `~/.config/ZaloData/scrshot.log` and then `/tmp/scrshot.log`.
@@ -329,7 +327,6 @@ Startup logs the arguments; capture, clipboard, OCR, save, scroll limits, unknow
 | `ZCAP_GPU_GL` | `1` keeps the OpenGL backend instead of disabling it on maintained Vulkan drivers. |
 | `ZCAP_GPU_PREF` | `default` skips the compositor-GPU filter entirely. |
 | `ZCAP_GPU_PREPARED` | Internal marker set on the GPU re-exec; prevents a loop. |
-| `ZCAP_THEME` | `dark` or `light`; overrides desktop theme detection. |
 | `ZCAP_FLATPAK` | `1` forces the Flatpak clipboard/portal path. |
 | `ZCAP_PARENT_PID` | `--overlay` exits when this process disappears. |
 | `MALLOC_TRIM_THRESHOLD_` | Set to `65536` on re-exec when unset, so freed upload buffers return to the kernel sooner. |
