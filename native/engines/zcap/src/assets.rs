@@ -73,6 +73,21 @@ pub fn roots(exe_dir: &Path) -> Vec<PathBuf> {
     roots
 }
 
+/// `icons/zalo.ico`, editable beside the deployed helper.
+#[must_use]
+pub fn window_icon(exe_dir: &Path) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = roots(exe_dir)
+        .into_iter()
+        .map(|root| root.join("icons"))
+        .collect();
+    if let Some(dir) = env_dir("ZCAP_ICON_DIR") {
+        dirs.insert(0, dir);
+    }
+    dirs.iter()
+        .map(|dir| dir.join("zalo.ico"))
+        .find(|p| p.is_file())
+}
+
 /// Extra directories explicitly configured for one asset type.
 #[must_use]
 pub fn env_dir(key: &str) -> Option<PathBuf> {
@@ -84,6 +99,17 @@ pub fn env_dir(key: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_icon_is_found_beside_the_binary() {
+        let exe = std::env::temp_dir().join(format!("zcap-icon-{}", std::process::id()));
+        let icons = exe.join("assets/icons");
+        std::fs::create_dir_all(&icons).unwrap();
+        std::fs::write(icons.join("zalo.ico"), b"ico").unwrap();
+        let found = window_icon(&exe).unwrap();
+        assert!(found.ends_with("icons/zalo.ico"));
+        let _ = std::fs::remove_dir_all(&exe);
+    }
 
     #[test]
     fn deployment_and_manifest_roots_are_both_present() {

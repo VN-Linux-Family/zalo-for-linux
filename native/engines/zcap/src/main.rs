@@ -208,6 +208,7 @@ fn run_ui(
     first: UiCommand,
 ) {
     os_events::spawn(writer.clone());
+    let window_icon = load_window_icon(exe_dir);
     let preload_dir = exe_dir.to_path_buf();
     let preload = std::thread::Builder::new()
         .name("zcap-preload".into())
@@ -264,7 +265,8 @@ fn run_ui(
                             if let Some(handle) = window.take() {
                                 let _ = handle.update(cx, |_, window, _| window.remove_window());
                             }
-                            let (primary, fallback) = overlay_options(&monitor);
+                            let (primary, fallback) =
+                                overlay_options(&monitor, window_icon.as_ref());
                             let config = |base: RgbaImage| Config {
                                 base,
                                 options: options.clone(),
@@ -370,6 +372,7 @@ fn run_overlay(dir: &Path) -> anyhow::Result<()> {
     let writer = Writer::stdout();
     let clipboard = Clipboard::spawn();
     let busy = Arc::new(AtomicBool::new(false));
+    let window_icon = load_window_icon(&exe_dir);
 
     gpui_platform::application()
         .with_quit_mode(gpui::QuitMode::Explicit)
@@ -394,7 +397,7 @@ fn run_overlay(dir: &Path) -> anyhow::Result<()> {
                 ocr: ocr.clone(),
                 theme,
             };
-            let (primary, fallback) = overlay_options(&monitor);
+            let (primary, fallback) = overlay_options(&monitor, window_icon.as_ref());
             let retry_base = base.clone();
             let result = cx.open_window(primary, |window, cx| {
                 let view = cx.new(|cx| Overlay::new(cx, make_config(base)));
@@ -424,7 +427,24 @@ fn run_overlay(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn overlay_options(monitor: &MonitorInfo) -> (WindowOptions, WindowOptions) {
+fn load_window_icon(exe_dir: &Path) -> Option<Arc<RgbaImage>> {
+    let path = assets::window_icon(exe_dir)?;
+    match image::open(&path) {
+        Ok(icon) => Some(Arc::new(icon.to_rgba8())),
+        Err(error) => {
+            log::warn(format!(
+                "load window icon {} failed: {error}",
+                path.display()
+            ));
+            None
+        }
+    }
+}
+
+fn overlay_options(
+    monitor: &MonitorInfo,
+    icon: Option<&Arc<RgbaImage>>,
+) -> (WindowOptions, WindowOptions) {
     let bounds = Bounds::new(
         point(
             px(f64::from(monitor.x) as f32),
@@ -450,6 +470,7 @@ fn overlay_options(monitor: &MonitorInfo) -> (WindowOptions, WindowOptions) {
         is_minimizable: false,
         app_id: Some("zcap".into()),
         window_decorations: Some(WindowDecorations::Client),
+        icon: icon.cloned(),
         ..Default::default()
     };
 
@@ -477,6 +498,7 @@ fn overlay_options(monitor: &MonitorInfo) -> (WindowOptions, WindowOptions) {
                 is_minimizable: false,
                 app_id: Some("zcap".into()),
                 window_decorations: Some(WindowDecorations::Client),
+                icon: icon.cloned(),
                 ..Default::default()
             },
             make_fallback(),
