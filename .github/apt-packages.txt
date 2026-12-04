@@ -25,3 +25,4 @@ libopus-dev
 libpulse-dev
 libegl-dev
 libgles-dev
+libfontconfig1-dev
