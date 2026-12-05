@@ -31,8 +31,8 @@ use std::{
 #[cfg(target_os = "linux")]
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui::{
-    AppContext, Bounds, SharedString, WindowBounds, WindowDecorations, WindowHandle, WindowKind,
-    WindowOptions, point, px, size,
+    AppContext, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowDecorations,
+    WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 use image::RgbaImage;
 
@@ -46,6 +46,9 @@ use crate::{
     session::UiCommand,
     ui::{CaptureOptions, Config, Overlay},
 };
+
+/// Zalo's own name for this helper; only the binary keeps the name `zcap`.
+const APP_NAME: &str = "ZaloCap";
 
 fn main() {
     if let Err(error) = run() {
@@ -449,6 +452,9 @@ fn run_overlay(dir: &Path) -> anyhow::Result<()> {
 }
 
 fn load_window_icon(exe_dir: &Path) -> Option<Arc<RgbaImage>> {
+    if let Some(icon) = assets::parent_window_icon() {
+        return Some(Arc::new(icon));
+    }
     let path = assets::window_icon(exe_dir)?;
     match image::open(&path) {
         Ok(icon) => Some(Arc::new(icon.to_rgba8())),
@@ -482,14 +488,17 @@ fn overlay_options(
         } else {
             WindowBounds::Windowed(bounds)
         }),
-        titlebar: None,
+        titlebar: Some(TitlebarOptions {
+            title: Some(APP_NAME.into()),
+            ..Default::default()
+        }),
         focus: true,
         show: true,
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
-        app_id: Some("zcap".into()),
+        app_id: Some(APP_NAME.into()),
         window_decorations: Some(WindowDecorations::Client),
         icon: icon.cloned(),
         ..Default::default()
@@ -500,7 +509,10 @@ fn overlay_options(
         return (
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: None,
+                titlebar: Some(TitlebarOptions {
+                    title: Some(APP_NAME.into()),
+                    ..Default::default()
+                }),
                 focus: true,
                 show: false,
                 kind: WindowKind::LayerShell(LayerShellOptions {
@@ -517,7 +529,7 @@ fn overlay_options(
                 is_movable: false,
                 is_resizable: false,
                 is_minimizable: false,
-                app_id: Some("zcap".into()),
+                app_id: Some(APP_NAME.into()),
                 window_decorations: Some(WindowDecorations::Client),
                 icon: icon.cloned(),
                 ..Default::default()
