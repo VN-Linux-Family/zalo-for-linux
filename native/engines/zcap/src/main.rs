@@ -67,6 +67,10 @@ fn run() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if args.iter().any(|arg| arg == "--gpu-check") {
+        std::process::exit(i32::from(!gpu::vulkan_available()));
+    }
+
     gpu::prefer_compositor_gpu(&args);
     let log_dir = (args.first().is_some_and(|arg| arg == "zalo2017"))
         .then(|| args.get(1).cloned())
@@ -265,8 +269,6 @@ fn run_ui(
                             if let Some(handle) = window.take() {
                                 let _ = handle.update(cx, |_, window, _| window.remove_window());
                             }
-                            let (primary, fallback) =
-                                overlay_options(&monitor, window_icon.as_ref());
                             let config = |base: RgbaImage| Config {
                                 base,
                                 options: options.clone(),
@@ -280,13 +282,18 @@ fn run_ui(
                                 ocr: ocr_client.clone(),
                                 theme,
                             };
-                            let opened = open_overlay(cx, primary, fallback, &base, &config);
-                            if let Ok(handle) = opened {
-                                window = Some(handle);
-                                cx.update(|cx| cx.activate(true));
-                            } else {
-                                writer.send("cap:cancelScrs", serde_json::json!(null));
-                                busy.store(false, Ordering::Relaxed);
+                            match open_overlay(cx, &monitor, window_icon.as_ref(), &base, &config) {
+                                Ok(handle) => {
+                                    window = Some(handle);
+                                    cx.update(|cx| cx.activate(true));
+                                }
+                                Err(error) => {
+                                    log::error(format!("open overlay failed: {error:#}"));
+                                    writer.send("cap:cancelScrs", serde_json::json!(null));
+                                    busy.store(false, Ordering::Relaxed);
+                                    cx.update(|cx| cx.quit());
+                                    return;
+                                }
                             }
                         }
                     }
@@ -296,45 +303,73 @@ fn run_ui(
         });
 }
 
-/// Open the overlay window, retrying with `fallback` when the primary options fail.
-fn open_overlay(
+/// Open the overlay window with the provided options.
+fn open_overlay_window(
     cx: &gpui::AsyncApp,
-    primary: WindowOptions,
-    fallback: WindowOptions,
+    options: WindowOptions,
     base: &RgbaImage,
     config: &dyn Fn(RgbaImage) -> Config,
 ) -> anyhow::Result<WindowHandle<Overlay>> {
-    let opened_at = std::time::Instant::now();
-    let retry_base = base.clone();
-    match cx.open_window(primary, |window, cx| {
+    cx.open_window(options, |window, cx| {
         let view = cx.new(|cx| Overlay::new(cx, config(base.clone())));
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
         view
-    }) {
+    })
+}
+
+/// Open the window once with the primary options, retrying as a normal
+/// fullscreen window when the compositor rejects the layer-shell surface.
+fn open_overlay_pair(
+    cx: &gpui::AsyncApp,
+    monitor: &MonitorInfo,
+    icon: Option<&Arc<RgbaImage>>,
+    base: &RgbaImage,
+    config: &dyn Fn(RgbaImage) -> Config,
+    step: &str,
+    opened_at: std::time::Instant,
+) -> anyhow::Result<WindowHandle<Overlay>> {
+    let (primary, fallback) = overlay_options(monitor, icon);
+    let primary_error = match open_overlay_window(cx, primary, base, config) {
         Ok(handle) => {
             log::info(format!(
-                "overlay window opened in {:?}",
+                "overlay window opened in {:?} ({step})",
                 opened_at.elapsed()
             ));
-            Ok(handle)
+            return Ok(handle);
         }
-        Err(error) => {
-            log::warn(format!(
-                "primary overlay window failed ({error:#}); trying a normal fullscreen window"
-            ));
-            cx.open_window(fallback, |window, cx| {
-                let view = cx.new(|cx| Overlay::new(cx, config(retry_base.clone())));
-                let focus = view.read(cx).focus.clone();
-                window.focus(&focus, cx);
-                view
-            })
-            .map_err(|error| {
-                log::error(format!("open overlay failed: {error:#}"));
-                error
-            })
-        }
-    }
+        Err(error) => error,
+    };
+    log::warn(format!(
+        "primary overlay window failed ({step}): {primary_error:#}; trying a normal fullscreen window"
+    ));
+    let handle = open_overlay_window(cx, fallback, base, config)?;
+    log::info(format!(
+        "overlay window opened in {:?} ({step}, fullscreen)",
+        opened_at.elapsed()
+    ));
+    Ok(handle)
+}
+
+/// Open the overlay window. Hardware Vulkan is selected by the GPU re-exec
+/// when it works; otherwise that re-exec already enabled OpenGL and the
+/// software drivers before this process started.
+fn open_overlay(
+    cx: &gpui::AsyncApp,
+    monitor: &MonitorInfo,
+    icon: Option<&Arc<RgbaImage>>,
+    base: &RgbaImage,
+    config: &dyn Fn(RgbaImage) -> Config,
+) -> anyhow::Result<WindowHandle<Overlay>> {
+    open_overlay_pair(
+        cx,
+        monitor,
+        icon,
+        base,
+        config,
+        "default",
+        std::time::Instant::now(),
+    )
 }
 
 fn run_overlay(dir: &Path) -> anyhow::Result<()> {
@@ -384,44 +419,30 @@ fn run_overlay(dir: &Path) -> anyhow::Result<()> {
                 }
             }
 
-            let make_config = |base: RgbaImage| Config {
-                base,
-                options: options.clone(),
-                standalone: true,
-                writer: writer.clone(),
-                clipboard: clipboard.clone(),
-                busy: busy.clone(),
-                icons: icons.clone(),
-                ui_font: ui_font.clone(),
-                text_font: text_font.clone(),
-                ocr: ocr.clone(),
-                theme,
-            };
-            let (primary, fallback) = overlay_options(&monitor, window_icon.as_ref());
-            let retry_base = base.clone();
-            let result = cx.open_window(primary, |window, cx| {
-                let view = cx.new(|cx| Overlay::new(cx, make_config(base)));
-                let focus = view.read(cx).focus.clone();
-                window.focus(&focus, cx);
-                view
-            });
-            if let Err(error) = result {
-                log::warn(format!(
-                    "primary overlay window failed ({error:#}); trying a normal fullscreen window"
-                ));
-                let retry = cx.open_window(fallback, |window, cx| {
-                    let view = cx.new(|cx| Overlay::new(cx, make_config(retry_base)));
-                    let focus = view.read(cx).focus.clone();
-                    window.focus(&focus, cx);
-                    view
-                });
-                if let Err(error) = retry {
-                    log::error(format!("open overlay failed: {error:#}"));
-                    writer.send("cap:cancelScrs", serde_json::json!(null));
-                    cx.quit();
+            cx.spawn(async move |cx| {
+                let make_config = |base: RgbaImage| Config {
+                    base,
+                    options: options.clone(),
+                    standalone: true,
+                    writer: writer.clone(),
+                    clipboard: clipboard.clone(),
+                    busy: busy.clone(),
+                    icons: icons.clone(),
+                    ui_font: ui_font.clone(),
+                    text_font: text_font.clone(),
+                    ocr: ocr.clone(),
+                    theme,
+                };
+                match open_overlay(cx, &monitor, window_icon.as_ref(), &base, &make_config) {
+                    Ok(_) => cx.update(|cx| cx.activate(true)),
+                    Err(error) => {
+                        log::error(format!("open overlay failed: {error:#}"));
+                        writer.send("cap:cancelScrs", serde_json::json!(null));
+                        cx.update(|cx| cx.quit());
+                    }
                 }
-            }
-            cx.activate(true);
+            })
+            .detach();
         });
 
     Ok(())

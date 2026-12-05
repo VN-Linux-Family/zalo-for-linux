@@ -126,6 +126,7 @@ Exit behaviour depends on the last action:
 - **Copy**, **Send to My Cloud** and **Done** publish the image, then exit after a 100 ms clipboard grace.
 - **Save** starts a detached `--save-portal` child, closes the overlay and keeps the helper alive until the dialog closes and the child has responded.
 - Any stdin close, quit command or UI close ends the process. Electron starts a fresh helper for the next capture, so GPU and texture memory are not retained between captures.
+- A failed capture, edit or overlay open also ends the helper immediately; no idle helper is left behind after a finished task.
 
 The OS-event watcher starts with the UI, not with the idle helper.
 
@@ -341,7 +342,7 @@ Before GPUI creates its wgpu instance, the helper asks the Wayland compositor fo
 - the matching EGL vendor file,
 - `MALLOC_TRIM_THRESHOLD_=65536` when it is not already set.
 
-On maintained Vulkan drivers (`i915`/`xe`, `amdgpu`/`radeon`, `nvidia`/`nvidia-drm`) the redundant GL backend is disabled by pointing EGL at a nonexistent vendor file, so Mesa's LLVM compiler and the other GPU's drivers are never mapped. Other drivers (Panfrost/Panthor, msm/freedreno, v3d/vc4, etnaviv, lima, PowerVR and vendor fallbacks) keep the GL fallback.
+On maintained Vulkan drivers (`i915`/`xe`, `amdgpu`/`radeon`, `nvidia`/`nvidia-drm`) a `--gpu-check` child process first tries a Vulkan instance and device with only that GPU's ICD. If it succeeds, the redundant GL backend is disabled by pointing EGL at a nonexistent vendor file, so Mesa's LLVM compiler and the other GPU's drivers are never mapped; this keeps the rendered helper under 50 MB. If Vulkan cannot create a device, the GPU re-exec keeps GL enabled and appends the lavapipe ICD when it is installed, so wgpu falls back to OpenGL and then to software rendering (lavapipe or llvmpipe). Other drivers (Panfrost/Panthor, msm/freedreno, v3d/vc4, etnaviv, lima, PowerVR and vendor fallbacks) keep GL enabled without probing.
 
 Detection is based on DRM device numbers and sysfs, not on architecture, so it also works on aarch64. If probing fails, the helper starts normally.
 

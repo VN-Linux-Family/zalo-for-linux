@@ -229,6 +229,9 @@ fn handle_capture(
         Err(error) => {
             busy.store(false, Ordering::Relaxed);
             report_capture_error(writer, &error);
+            // GPUI may already be warming up for this request; leave no idle
+            // helper behind once the task is over.
+            let _ = ui.try_send(UiCommand::Quit);
         }
     }
     false
@@ -245,6 +248,9 @@ fn handle_edit_photo(
         .filter(|value| !value.is_empty());
     let Some(local) = local else {
         log::warn("editPhoto without a local image");
+        if !busy.load(Ordering::Relaxed) {
+            let _ = ui.try_send(UiCommand::Quit);
+        }
         return false;
     };
     let path = local.strip_prefix("file://").unwrap_or(&local);
@@ -272,7 +278,12 @@ fn handle_edit_photo(
                 options,
             });
         }
-        Err(error) => log::error(format!("editPhoto open failed: {error:#}")),
+        Err(error) => {
+            log::error(format!("editPhoto open failed: {error:#}"));
+            if !busy.load(Ordering::Relaxed) {
+                let _ = ui.try_send(UiCommand::Quit);
+            }
+        }
     }
     false
 }

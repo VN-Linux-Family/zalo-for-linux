@@ -126,6 +126,7 @@ Hành vi thoát phụ thuộc thao tác cuối:
 - **Sao chép**, **Gửi vào My Cloud** và **Xong** đưa ảnh lên clipboard rồi thoát sau 100 ms ân hạn clipboard.
 - **Lưu** chạy tiến trình con `--save-portal` tách rời, đóng lớp phủ và giữ helper sống tới khi hộp thoại đóng và tiến trình con phản hồi.
 - Stdin đóng, lệnh thoát hoặc đóng UI đều kết thúc tiến trình. Electron khởi động helper mới cho lần chụp sau, nên bộ nhớ GPU và texture không được giữ lại giữa các lần chụp.
+- Chụp, sửa ảnh hoặc mở lớp phủ thất bại cũng kết thúc helper ngay; không để lại helper rảnh sau khi tác vụ xong.
 
 Bộ theo dõi sự kiện OS khởi động cùng UI, không khởi động cùng helper đang chờ.
 
@@ -341,7 +342,7 @@ Trước khi GPUI tạo instance wgpu, helper hỏi compositor Wayland `main_dev
 - file EGL vendor tương ứng,
 - `MALLOC_TRIM_THRESHOLD_=65536` khi chưa được đặt.
 
-Trên các driver Vulkan được bảo trì (`i915`/`xe`, `amdgpu`/`radeon`, `nvidia`/`nvidia-drm`), backend GL dư thừa bị tắt bằng cách trỏ EGL tới một file vendor không tồn tại, nên trình biên dịch LLVM của Mesa và driver của GPU kia không bao giờ được map. Các driver khác (Panfrost/Panthor, msm/freedreno, v3d/vc4, etnaviv, lima, PowerVR và phương án dự phòng theo vendor) giữ lại GL.
+Trên các driver Vulkan được bảo trì (`i915`/`xe`, `amdgpu`/`radeon`, `nvidia`/`nvidia-drm`), một tiến trình con `--gpu-check` thử tạo Vulkan instance và device chỉ với ICD của GPU đó. Nếu thành công, backend GL dư thừa bị tắt bằng cách trỏ EGL tới một file vendor không tồn tại, nên trình biên dịch LLVM của Mesa và driver của GPU kia không bao giờ được map; helper đang render giữ dưới 50 MB. Nếu Vulkan không tạo được device, bước re-exec giữ GL bật và thêm ICD lavapipe khi đã cài, để wgpu lần lượt fallback sang OpenGL rồi software render (lavapipe hoặc llvmpipe). Các driver khác (Panfrost/Panthor, msm/freedreno, v3d/vc4, etnaviv, lima, PowerVR và phương án dự phòng theo vendor) giữ GL mà không dò.
 
 Việc dò dựa trên số thiết bị DRM và sysfs, không dựa trên kiến trúc, nên cũng hoạt động trên aarch64. Nếu không dò được, helper khởi động bình thường.
 

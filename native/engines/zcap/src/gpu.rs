@@ -10,7 +10,8 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 use std::os::unix::process::CommandExt;
@@ -183,6 +184,105 @@ fn egl_vendor(device: &Gpu) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+const EGL_DISABLED: &str = "/nonexistent/zcap-egl-disabled.json";
+
+fn software_icd() -> Option<PathBuf> {
+    icd_files().into_iter().find(|path| {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("lvp_icd"))
+    })
+}
+
+/// Every EGL vendor JSON, so a failed hardware GL driver can still reach
+/// llvmpipe through Mesa on systems that ship more than one vendor.
+fn egl_vendors() -> Option<String> {
+    let mut files = fs::read_dir("/usr/share/glvnd/egl_vendor.d")
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect::<Vec<_>>();
+    files.sort();
+    if files.is_empty() {
+        return None;
+    }
+    Some(
+        files
+            .iter()
+            .map(|path| path.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(":"),
+    )
+}
+
+fn append_icd(current: Option<&str>, icd: &str) -> String {
+    match current {
+        Some(value) if value.split(':').any(|part| part == icd) => value.to_owned(),
+        Some(value) if !value.is_empty() => format!("{value}:{icd}"),
+        _ => icd.to_owned(),
+    }
+}
+
+/// Create a Vulkan instance and a device without a surface. Used by the
+/// `--gpu-check` child process, which has the compositor GPU's ICD selected.
+#[must_use]
+pub fn vulkan_available() -> bool {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        flags: wgpu::InstanceFlags::default(),
+        backend_options: wgpu::BackendOptions::default(),
+        memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+        display: None,
+    });
+    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+    })) {
+        Ok(adapter) if adapter.get_info().device_type != wgpu::DeviceType::Cpu => adapter,
+        _ => return false,
+    };
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("zcap-gpu-check"),
+        required_features: wgpu::Features::empty(),
+        required_limits: wgpu::Limits::downlevel_defaults(),
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        trace: wgpu::Trace::Off,
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+    }))
+    .is_ok()
+}
+
+/// Check the compositor GPU's Vulkan driver in a child process. The child gets
+/// the restricted ICD through its environment, so this process never has to
+/// mutate its own environment.
+fn probe_vulkan(exe: &Path, icd: &Path, device_id: u32) -> bool {
+    let Ok(mut child) = Command::new(exe)
+        .arg("--gpu-check")
+        .env("VK_ICD_FILENAMES", icd)
+        .env("VK_DRIVER_FILES", icd)
+        .env("ZED_DEVICE_ID", format!("{device_id:04x}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
 /// Re-exec the helper with only the compositor GPU's drivers visible.
 pub fn prefer_compositor_gpu(args: &[String]) {
     let helper = args.first().is_some_and(|arg| arg == "zalo2017");
@@ -206,28 +306,44 @@ pub fn prefer_compositor_gpu(args: &[String]) {
         return;
     };
 
+    let forced_gl = env::var("ZCAP_GPU_GL").is_ok_and(|value| value == "1");
+    // On maintained Vulkan drivers the GL backend is normally disabled to keep
+    // Mesa's compiler out of memory. Probe the compositor GPU first: if its
+    // Vulkan driver cannot create a device, keep GL and add lavapipe so the
+    // renderer can still fall back to software.
+    let hardware_vulkan =
+        forced_gl || !stable_vulkan_driver(&device) || probe_vulkan(&exe, &icd, device.device_id);
+    let icds = if hardware_vulkan {
+        icd.clone()
+    } else {
+        let current = icd.to_string_lossy();
+        software_icd().map_or_else(
+            || icd.clone(),
+            |lvp| PathBuf::from(append_icd(Some(&current), &lvp.to_string_lossy())),
+        )
+    };
+
     let mut command = Command::new(exe);
     command.args(env::args_os().skip(1));
     command.env("ZCAP_GPU_PREPARED", "1");
     command.env("ZED_DEVICE_ID", format!("{:04x}", device.device_id));
-    command.env("VK_ICD_FILENAMES", &icd);
-    command.env("VK_DRIVER_FILES", &icd);
+    command.env("VK_ICD_FILENAMES", &icds);
+    command.env("VK_DRIVER_FILES", &icds);
     if env::var_os("MALLOC_TRIM_THRESHOLD_").is_none() {
         // Return freed upload buffers to the kernel promptly.
         command.env("MALLOC_TRIM_THRESHOLD_", "65536");
     }
-    if env::var("ZCAP_GPU_GL").is_ok_and(|value| value == "1") {
-        if let Some(egl) = egl_vendor(&device) {
+    if forced_gl || !hardware_vulkan {
+        if let Some(egl) = egl_vendors()
+            .or_else(|| egl_vendor(&device).map(|path| path.to_string_lossy().into_owned()))
+        {
             command.env("__EGL_VENDOR_LIBRARY_FILENAMES", egl);
         }
     } else if stable_vulkan_driver(&device) {
-        // The compositor GPU has a maintained Vulkan driver here, so the GL
+        // The compositor GPU has a working Vulkan driver here, so the GL
         // backend is redundant. An empty vendor list stops EGL from loading
         // Mesa's LLVM compiler; Vulkan still renders the overlay.
-        command.env(
-            "__EGL_VENDOR_LIBRARY_FILENAMES",
-            "/nonexistent/zcap-egl-disabled.json",
-        );
+        command.env("__EGL_VENDOR_LIBRARY_FILENAMES", EGL_DISABLED);
     } else if let Some(egl) = egl_vendor(&device) {
         command.env("__EGL_VENDOR_LIBRARY_FILENAMES", egl);
     }
@@ -261,5 +377,35 @@ mod tests {
                 driver: driver.to_owned(),
             }));
         }
+    }
+
+    #[test]
+    fn icd_append_deduplicates() {
+        let icd = "/icd/lvp_icd.x86_64.json";
+        assert_eq!(super::append_icd(None, icd), icd);
+        assert_eq!(super::append_icd(Some(""), icd), icd);
+        assert_eq!(
+            super::append_icd(Some("/icd/intel_icd.json"), icd),
+            "/icd/intel_icd.json:/icd/lvp_icd.x86_64.json"
+        );
+        assert_eq!(
+            super::append_icd(Some("/icd/intel_icd.json:/icd/lvp_icd.x86_64.json"), icd),
+            "/icd/intel_icd.json:/icd/lvp_icd.x86_64.json"
+        );
+    }
+
+    #[test]
+    fn gpu_check_uses_the_child_exit_status() {
+        let icd = std::path::Path::new("/nonexistent/icd.json");
+        assert!(super::probe_vulkan(
+            std::path::Path::new("/bin/true"),
+            icd,
+            0
+        ));
+        assert!(!super::probe_vulkan(
+            std::path::Path::new("/bin/false"),
+            icd,
+            0
+        ));
     }
 }
