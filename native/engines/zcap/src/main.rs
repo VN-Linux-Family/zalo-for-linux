@@ -28,8 +28,6 @@ use std::{
     },
 };
 
-#[cfg(target_os = "linux")]
-use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui::{
     AppContext, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowDecorations,
     WindowHandle, WindowKind, WindowOptions, point, px, size,
@@ -47,7 +45,18 @@ use crate::{
     ui::{CaptureOptions, Config, Overlay},
 };
 
-/// Zalo's own name for this helper; only the binary keeps the name `zcap`.
+/// Wayland picks a window's icon and application name from its app id, by
+/// looking up `<app id>.desktop`; it ignores `WindowOptions::icon`. Reusing
+/// Zalo's own app id is therefore what makes the overlay inherit Zalo's icon.
+fn app_id() -> Cow<'static, str> {
+    match std::env::var("FLATPAK_ID") {
+        Ok(id) if !id.is_empty() => Cow::Owned(id),
+        _ => Cow::Borrowed("zalo"),
+    }
+}
+
+/// Window title shown by the compositor. The app id stays Zalo's, because
+/// Wayland takes the icon from `<app id>.desktop`, not from the title.
 const APP_NAME: &str = "ZaloCap";
 
 fn main() {
@@ -321,39 +330,6 @@ fn open_overlay_window(
     })
 }
 
-/// Open the window once with the primary options, retrying as a normal
-/// fullscreen window when the compositor rejects the layer-shell surface.
-fn open_overlay_pair(
-    cx: &gpui::AsyncApp,
-    monitor: &MonitorInfo,
-    icon: Option<&Arc<RgbaImage>>,
-    base: &RgbaImage,
-    config: &dyn Fn(RgbaImage) -> Config,
-    step: &str,
-    opened_at: std::time::Instant,
-) -> anyhow::Result<WindowHandle<Overlay>> {
-    let (primary, fallback) = overlay_options(monitor, icon);
-    let primary_error = match open_overlay_window(cx, primary, base, config) {
-        Ok(handle) => {
-            log::info(format!(
-                "overlay window opened in {:?} ({step})",
-                opened_at.elapsed()
-            ));
-            return Ok(handle);
-        }
-        Err(error) => error,
-    };
-    log::warn(format!(
-        "primary overlay window failed ({step}): {primary_error:#}; trying a normal fullscreen window"
-    ));
-    let handle = open_overlay_window(cx, fallback, base, config)?;
-    log::info(format!(
-        "overlay window opened in {:?} ({step}, fullscreen)",
-        opened_at.elapsed()
-    ));
-    Ok(handle)
-}
-
 /// Open the overlay window. Hardware Vulkan is selected by the GPU re-exec
 /// when it works; otherwise that re-exec already enabled OpenGL and the
 /// software drivers before this process started.
@@ -364,15 +340,13 @@ fn open_overlay(
     base: &RgbaImage,
     config: &dyn Fn(RgbaImage) -> Config,
 ) -> anyhow::Result<WindowHandle<Overlay>> {
-    open_overlay_pair(
-        cx,
-        monitor,
-        icon,
-        base,
-        config,
-        "default",
-        std::time::Instant::now(),
-    )
+    let opened_at = std::time::Instant::now();
+    let handle = open_overlay_window(cx, overlay_options(monitor, icon), base, config)?;
+    log::info(format!(
+        "overlay window opened in {:?}",
+        opened_at.elapsed()
+    ));
+    Ok(handle)
 }
 
 fn run_overlay(dir: &Path) -> anyhow::Result<()> {
@@ -468,10 +442,7 @@ fn load_window_icon(exe_dir: &Path) -> Option<Arc<RgbaImage>> {
     }
 }
 
-fn overlay_options(
-    monitor: &MonitorInfo,
-    icon: Option<&Arc<RgbaImage>>,
-) -> (WindowOptions, WindowOptions) {
+fn overlay_options(monitor: &MonitorInfo, icon: Option<&Arc<RgbaImage>>) -> WindowOptions {
     let bounds = Bounds::new(
         point(
             px(f64::from(monitor.x) as f32),
@@ -482,7 +453,7 @@ fn overlay_options(
             px(f64::from(monitor.height) as f32),
         ),
     );
-    let make_fallback = || WindowOptions {
+    WindowOptions {
         window_bounds: Some(if capture::is_wayland() {
             WindowBounds::Fullscreen(bounds)
         } else {
@@ -494,51 +465,15 @@ fn overlay_options(
         }),
         focus: true,
         show: true,
-        kind: WindowKind::PopUp,
+        kind: WindowKind::Normal,
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
-        app_id: Some(APP_NAME.into()),
+        app_id: Some(app_id().into()),
         window_decorations: Some(WindowDecorations::Client),
         icon: icon.cloned(),
         ..Default::default()
-    };
-
-    #[cfg(target_os = "linux")]
-    if capture::is_wayland() {
-        return (
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(APP_NAME.into()),
-                    ..Default::default()
-                }),
-                focus: true,
-                show: false,
-                kind: WindowKind::LayerShell(LayerShellOptions {
-                    namespace: "zcap".into(),
-                    // Overlay layer + exclusive zone -1: the compositor extends
-                    // the surface to every anchored edge and never moves it for
-                    // panels/bars that reserve space (niri, sway, Hyprland).
-                    layer: Layer::Overlay,
-                    anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-                    exclusive_zone: Some(px(-1.0)),
-                    keyboard_interactivity: KeyboardInteractivity::Exclusive,
-                    ..Default::default()
-                }),
-                is_movable: false,
-                is_resizable: false,
-                is_minimizable: false,
-                app_id: Some(APP_NAME.into()),
-                window_decorations: Some(WindowDecorations::Client),
-                icon: icon.cloned(),
-                ..Default::default()
-            },
-            make_fallback(),
-        );
     }
-
-    (make_fallback(), make_fallback())
 }
 
 fn selftest(has_icons: bool, text_font: Option<&ab_glyph::FontArc>) -> anyhow::Result<()> {

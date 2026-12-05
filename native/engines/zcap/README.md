@@ -140,7 +140,7 @@ The OS-event watcher starts with the UI, not with the idle helper.
 
 The helper talks pure Wayland. Outputs and their logical positions, current modes, transforms and integer scales come from `wl_output`; pixels come from the non-interactive `org.freedesktop.portal.Screenshot` request. The returned file is decoded, cropped to the requested output or region and deleted. No XRandR, XWayland or compositor-specific screenshot interface is used, and no screenshot binary is executed.
 
-A Wayland layer-shell surface belongs to one output, so one overlay covers one monitor. The X11 desktop canvas is not available on Wayland; the region is cut from the portal image at the requested logical-to-native scale.
+A Wayland fullscreen surface belongs to one output, so one overlay covers one monitor. The X11 desktop canvas is not available on Wayland; the region is cut from the portal image at the requested logical-to-native scale.
 
 ### Scrolling capture
 
@@ -190,7 +190,7 @@ The buttons are built from the host flags for each capture:
 - Right-click discards the annotation or text being edited; otherwise it cancels the capture. Double-click outside the chrome accepts the selection when **Done** is enabled.
 - Arrow keys move the selection by 1 px; with `Shift`, by 10 px.
 - With the Text tool, clicking an existing text annotation reopens it for editing. Other tools always create a new annotation.
-- Text is entered through `zwp_text_input_v3`/`EntityInputHandler`, so fcitx5 and ibus preedit, candidate windows and Vietnamese composition work. The candidate popup is anchored to the caret.
+- Text is entered through `zwp_text_input_v3` on Wayland and XIM on X11 (`EntityInputHandler`), so fcitx5 and ibus preedit, candidate windows and Vietnamese composition work whenever the compositor/XIM server provides an input context. The candidate popup is anchored to the caret.
 - `Esc` unwinds state in order: close a menu or palette, close the OCR panel, discard the annotation being drawn, cancel the capture.
 - `Enter` accepts only when the **Done** action is present. Numpad Enter is not distinguishable through GPUI and behaves like Return.
 
@@ -217,8 +217,8 @@ The buttons are built from the host flags for each capture:
 
 ### Window integration
 
-- Wayland: `wlr-layer-shell` on the overlay layer, anchored to all edges with exclusive zone `-1`, exclusive keyboard interactivity and the `zcap` namespace. The surface therefore extends over panels/bars and is never moved or inset by their reserved zones (niri, sway, Hyprland, GNOME). A normal fullscreen window is the fallback when the compositor does not accept the layer shell options.
-- X11: an override-redirect pop-up marked `_NET_WM_STATE_ABOVE` and `_NET_WM_STATE_SKIP_TASKBAR`. Because the window manager does not map it, the helper raises and focuses it itself.
+- Wayland: a normal fullscreen `xdg_toplevel`. The compositor keeps it as a managed window for focus and input methods, and fullscreen covers panels/bars (niri renders a stationary fullscreen window above its top/bar layer; GNOME, KDE, sway and Hyprland cover their panels in fullscreen).
+- X11: a managed fullscreen window marked `_NET_WM_STATE_FULLSCREEN`, `_NET_WM_STATE_ABOVE`, `_NET_WM_STATE_SKIP_TASKBAR` and `_NET_WM_STATE_SKIP_PAGER`. The window manager owns focus, so XIM can enable fcitx5/ibus; the helper still raises and focuses it itself as a fallback.
 - The chrome uses the single bundled dark theme; the desktop light/dark setting is not consulted.
 
 ## Annotations and export

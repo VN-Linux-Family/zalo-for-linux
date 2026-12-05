@@ -140,7 +140,7 @@ Bộ theo dõi sự kiện OS khởi động cùng UI, không khởi động cù
 
 Helper chỉ nói Wayland thuần. Output cùng vị trí logic, mode hiện tại, transform và tỉ lệ nguyên đến từ `wl_output`; điểm ảnh đến từ yêu cầu `org.freedesktop.portal.Screenshot` không tương tác. File trả về được giải mã, cắt theo output hoặc vùng yêu cầu rồi xóa. Không dùng XRandR, XWayland hay giao diện chụp riêng của compositor, và không chạy binary chụp màn hình nào.
 
-Một surface layer-shell trên Wayland thuộc về một output, nên một lớp phủ phủ một màn hình. Không có khung desktop ảo như X11; vùng được cắt từ ảnh portal theo tỉ lệ logic sang native đã yêu cầu.
+Một surface toàn màn hình trên Wayland thuộc về một output, nên một lớp phủ phủ một màn hình. Không có khung desktop ảo như X11; vùng được cắt từ ảnh portal theo tỉ lệ logic sang native đã yêu cầu.
 
 ### Chụp cuộn
 
@@ -189,7 +189,7 @@ Các nút được tạo theo cờ của từng lần chụp:
 - Lăn chuột phóng to từ 1× đến 8× quanh con trỏ; `Ctrl++`/`Ctrl+-` phóng to quanh tâm. Giữ nút giữa và kéo để di chuyển khung nhìn khi đã phóng to.
 - Phím mũi tên di chuyển vùng chọn 1 px; giữ `Shift` thì 10 px.
 - Với công cụ Văn bản, nhấp vào một chú thích văn bản có sẵn để mở lại để chỉnh sửa. Các công cụ khác luôn tạo chú thích mới.
-- Văn bản được nhập qua `zwp_text_input_v3`/`EntityInputHandler`, nên preedit, cửa sổ ứng viên và bộ gõ tiếng Việt của fcitx5 và ibus hoạt động. Cửa sổ ứng viên bám theo con trỏ.
+- Văn bản được nhập qua `zwp_text_input_v3` trên Wayland và XIM trên X11 (`EntityInputHandler`), nên preedit, cửa sổ ứng viên và bộ gõ tiếng Việt của fcitx5 và ibus hoạt động khi compositor/XIM server cấp input context. Cửa sổ ứng viên bám theo con trỏ.
 - Nhấp phải bỏ chú thích hoặc văn bản đang sửa; nếu không thì hủy lần chụp. Nhấp đúp ngoài vùng chrome chấp nhận vùng chọn khi **Xong** được bật.
 - `Esc` gỡ trạng thái theo thứ tự: đóng menu hoặc bảng màu, đóng bảng OCR, bỏ chú thích đang vẽ, hủy lần chụp.
 - `Enter` chỉ chấp nhận khi thao tác **Xong** có mặt. Enter ở numpad không phân biệt được qua GPUI và hành xử như Return.
@@ -217,8 +217,8 @@ Các nút được tạo theo cờ của từng lần chụp:
 
 ### Tích hợp cửa sổ
 
-- Wayland: `wlr-layer-shell` ở overlay layer, neo cả bốn cạnh với exclusive zone `-1`, tương tác bàn phím độc quyền và namespace `zcap`. Bề mặt vì vậy phủ lên thanh panel/bar và không bị dời hay thu nhỏ theo vùng dành riêng của chúng (niri, sway, Hyprland, GNOME). Cửa sổ toàn màn hình thường là phương án dự phòng khi compositor không nhận tùy chọn layer-shell.
-- X11: pop-up override-redirect được đánh dấu `_NET_WM_STATE_ABOVE` và `_NET_WM_STATE_SKIP_TASKBAR`. Vì window manager không map nó, helper tự nâng và lấy focus.
+- Wayland: cửa sổ `xdg_toplevel` toàn màn hình bình thường. Compositor quản lý nó như cửa sổ thường nên focus và input method hoạt động; chế độ toàn màn hình phủ lên panel/bar (niri vẽ cửa sổ toàn màn hình đứng yên phía trên top/bar layer; GNOME, KDE, sway và Hyprland phủ panel của chúng khi toàn màn hình).
+- X11: cửa sổ toàn màn hình do WM quản lý, đánh dấu `_NET_WM_STATE_FULLSCREEN`, `_NET_WM_STATE_ABOVE`, `_NET_WM_STATE_SKIP_TASKBAR` và `_NET_WM_STATE_SKIP_PAGER`. Window manager giữ focus nên XIM bật được fcitx5/ibus; helper vẫn tự nâng và lấy focus để dự phòng.
 - Phần chrome dùng theme tối duy nhất đi kèm; thiết lập sáng/tối của desktop không được xem xét.
 
 ## Chú thích và xuất ảnh

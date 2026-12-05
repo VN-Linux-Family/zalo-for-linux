@@ -109,9 +109,11 @@ impl Overlay {
         }
     }
 
-    /// On X11, ask the window manager to keep the notification surface above
-    /// panels and out of the taskbar. Wayland uses the layer-shell kind instead.
+    /// On X11, make the overlay a managed fullscreen window: the WM then owns
+    /// focus (needed for XIM/fcitx5) and fullscreen state covers panels.
     fn configure_x11(&mut self, window: &Window) {
+        use x11rb::protocol::xproto;
+
         if self.window_state.x11_ready || crate::capture::is_wayland() {
             return;
         }
@@ -124,9 +126,10 @@ impl Overlay {
             RawWindowHandle::Xcb(handle) => handle.window.get(),
             _ => return,
         };
-        let Ok((connection, _)) = x11rb::connect(None) else {
+        let Ok((connection, screen)) = x11rb::connect(None) else {
             return;
         };
+        let root = connection.setup().roots[screen].root;
         let atom = |name: &[u8]| {
             connection
                 .intern_atom(false, name)
@@ -137,33 +140,52 @@ impl Overlay {
         let Some(state) = atom(b"_NET_WM_STATE") else {
             return;
         };
+        let Some(fullscreen) = atom(b"_NET_WM_STATE_FULLSCREEN") else {
+            return;
+        };
         let Some(above) = atom(b"_NET_WM_STATE_ABOVE") else {
             return;
         };
-        let Some(skip) = atom(b"_NET_WM_STATE_SKIP_TASKBAR") else {
+        let Some(skip_taskbar) = atom(b"_NET_WM_STATE_SKIP_TASKBAR") else {
             return;
         };
+        let Some(skip_pager) = atom(b"_NET_WM_STATE_SKIP_PAGER") else {
+            return;
+        };
+        // The overlay spans the whole X11 desktop, so tell the WM which
+        // Xinerama monitors define its four edges before going fullscreen.
+        request_fullscreen_monitors(&connection, root, xid);
         let _ = connection.change_property32(
-            x11rb::protocol::xproto::PropMode::REPLACE,
+            xproto::PropMode::REPLACE,
             xid,
             state,
-            x11rb::protocol::xproto::AtomEnum::ATOM,
-            &[above, skip],
+            xproto::AtomEnum::ATOM,
+            &[fullscreen, above, skip_taskbar, skip_pager],
         );
+        // The property above only covers the initial map; EWMH state changes
+        // after that go through ClientMessage. `add` is idempotent.
+        for (first, second) in [(fullscreen, above), (skip_taskbar, skip_pager)] {
+            let message = xproto::ClientMessageEvent::new(32, xid, state, [1, first, second, 1, 0]);
+            let _ = connection.send_event(
+                false,
+                root,
+                xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
+                message,
+            );
+        }
         let _ = connection.flush();
 
-        // WindowKind::PopUp is created with override_redirect, so the WM never
-        // maps or raises it. Raise and focus it ourselves after mapping; retry
-        // briefly because the first requests can arrive before the map.
+        // The WM may not focus a window opened without an activation token.
+        // Raise and focus it ourselves after mapping; retry briefly because
+        // the first requests can arrive before the map.
         std::thread::spawn(move || {
             for _ in 0..10 {
                 let _ = connection.configure_window(
                     xid,
-                    &x11rb::protocol::xproto::ConfigureWindowAux::new()
-                        .stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
+                    &xproto::ConfigureWindowAux::new().stack_mode(xproto::StackMode::ABOVE),
                 );
                 let _ = connection.set_input_focus(
-                    x11rb::protocol::xproto::InputFocus::PARENT,
+                    xproto::InputFocus::PARENT,
                     xid,
                     x11rb::CURRENT_TIME,
                 );
@@ -1480,6 +1502,71 @@ fn paint_annotation(window: &mut Window, annotation: &Annotation) {
         }
         Tool::Text => {}
     }
+}
+
+/// Tell the WM that the overlay spans every Xinerama monitor, so EWMH
+/// fullscreen covers the whole virtual desktop instead of one output.
+fn request_fullscreen_monitors(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: u32,
+    xid: u32,
+) {
+    use x11rb::protocol::xinerama::ConnectionExt as _;
+    use x11rb::protocol::xproto;
+
+    let Ok(cookie) = connection.intern_atom(false, b"_NET_WM_FULLSCREEN_MONITORS") else {
+        return;
+    };
+    let Ok(reply) = cookie.reply() else {
+        return;
+    };
+    let monitors = reply.atom;
+    let Ok(cookie) = connection.xinerama_query_screens() else {
+        return;
+    };
+    let Ok(reply) = cookie.reply() else {
+        return;
+    };
+    if reply.screen_info.len() < 2 {
+        return;
+    }
+    let screens = &reply.screen_info;
+    let edge = |pick: fn(&x11rb::protocol::xinerama::ScreenInfo) -> i32, max: bool| {
+        let mut best: Option<(usize, i32)> = None;
+        for (index, screen) in screens.iter().enumerate() {
+            let value = pick(screen);
+            if best.is_none_or(|(_, current)| {
+                if max {
+                    value > current
+                } else {
+                    value < current
+                }
+            }) {
+                best = Some((index, value));
+            }
+        }
+        best.map(|(index, _)| index as u32)
+    };
+    let top = edge(|screen| i32::from(screen.y_org), false);
+    let bottom = edge(
+        |screen| i32::from(screen.y_org) + i32::from(screen.height),
+        true,
+    );
+    let left = edge(|screen| i32::from(screen.x_org), false);
+    let right = edge(
+        |screen| i32::from(screen.x_org) + i32::from(screen.width),
+        true,
+    );
+    let (Some(top), Some(bottom), Some(left), Some(right)) = (top, bottom, left, right) else {
+        return;
+    };
+    let message = xproto::ClientMessageEvent::new(32, xid, monitors, [top, bottom, left, right, 1]);
+    let _ = connection.send_event(
+        false,
+        root,
+        xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
+        message,
+    );
 }
 
 impl EntityInputHandler for Overlay {

@@ -28,7 +28,7 @@ smallvec = "1"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
 wgpu = "29"
-x11rb = { version = "0.13", features = ["image", "randr"] }
+x11rb = { version = "0.13", features = ["image", "randr", "xinerama"] }
 wl-clipboard-rs = "0.9"
 
 [lints]

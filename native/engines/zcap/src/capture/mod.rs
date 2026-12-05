@@ -296,7 +296,7 @@ pub fn active_monitor_info() -> Result<MonitorInfo> {
 }
 
 /// Capture the whole X11 desktop so one overlay spans every monitor; on
-/// Wayland a layer-shell surface belongs to one output, so use the first one.
+/// Wayland a fullscreen surface belongs to one output, so use the first one.
 pub fn capture_active() -> Result<Capture> {
     if is_wayland() {
         let monitors = wayland_monitors().context("enumerate Wayland outputs")?;
