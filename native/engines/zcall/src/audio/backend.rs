@@ -7,8 +7,17 @@ pub enum AudioPlayer {
 }
 
 impl AudioPlayer {
+    #[must_use]
+    pub const fn backend_name(&self) -> &'static str {
+        match self {
+            Self::Pulse(_) => "pulseaudio",
+            Self::PipeWire(_) => "pipewire",
+        }
+    }
+
     pub fn new(device: Option<&str>) -> Result<Self, String> {
-        select_audio_backend(
+        let preference = selected_backend();
+        let result = select_audio_backend(
             selected_backend(),
             "audio playback",
             || super::pulse::PulsePlayer::new(device).map(Self::Pulse),
@@ -17,7 +26,14 @@ impl AudioPlayer {
                     .map(Box::new)
                     .map(Self::PipeWire)
             },
-        )
+        );
+        if let Ok(player) = &result {
+            crate::zcall_log!(
+                "[zcall-audio] playback backend active={}, preference={preference:?}, device={device:?}",
+                player.backend_name()
+            );
+        }
+        result
     }
 
     pub fn write(&mut self, buffer: &[u8]) -> Result<(), String> {
@@ -61,10 +77,19 @@ impl AudioRecorder {
         }
     }
 
+    #[must_use]
+    pub const fn backend_name(&self) -> &'static str {
+        match self {
+            Self::Pulse(_) => "pulseaudio",
+            Self::PipeWire(_) => "pipewire",
+        }
+    }
+
     pub fn new(device: Option<&str>) -> Result<Self, String> {
         use crate::devices::load_prefs;
-        select_audio_backend(
-            load_prefs().audio_backend,
+        let preference = load_prefs().audio_backend;
+        let result = select_audio_backend(
+            preference,
             "audio capture",
             || super::pulse::PulseRecorder::new(device).map(Self::Pulse),
             || {
@@ -72,7 +97,14 @@ impl AudioRecorder {
                     .map(Box::new)
                     .map(Self::PipeWire)
             },
-        )
+        );
+        if let Ok(recorder) = &result {
+            crate::zcall_log!(
+                "[zcall-audio] capture backend active={}, preference={preference:?}, device={device:?}",
+                recorder.backend_name()
+            );
+        }
+        result
     }
 
     pub fn read(&mut self, output: &mut [u8]) -> Result<(), String> {
@@ -95,11 +127,26 @@ fn select_audio_backend<T>(
     pulse: impl FnOnce() -> Result<T, String>,
     pipewire: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    match backend {
-        crate::devices::AudioBackend::Pulse => pulse(),
-        crate::devices::AudioBackend::PipeWire => pipewire(),
+    let result = match backend {
+        crate::devices::AudioBackend::Pulse => {
+            crate::zcall_debug!("[zcall-audio] {purpose}: using PulseAudio (explicit)");
+            pulse()
+        }
+        crate::devices::AudioBackend::PipeWire => {
+            crate::zcall_debug!("[zcall-audio] {purpose}: using PipeWire (explicit)");
+            pipewire()
+        }
         crate::devices::AudioBackend::Auto => auto_fallback(purpose, pulse, pipewire),
+    };
+    match &result {
+        Ok(_) => {
+            crate::zcall_debug!("[zcall-audio] {purpose} backend ready (preference={backend:?})")
+        }
+        Err(_) => {
+            crate::zcall_debug!("[zcall-audio] {purpose} backend failed (preference={backend:?})")
+        }
     }
+    result
 }
 
 fn auto_fallback<T>(
@@ -107,11 +154,29 @@ fn auto_fallback<T>(
     pulse: impl FnOnce() -> Result<T, String>,
     pipewire: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    pulse().or_else(|pulse_error| {
-        pipewire().map_err(|pipewire_error| {
-            format!("{purpose} auto-detect failed (PulseAudio: {pulse_error}; PipeWire: {pipewire_error})")
+    crate::zcall_debug!("[zcall-audio] {purpose}: probing PulseAudio first");
+    pulse()
+        .map_err(|pulse_error| {
+            crate::zcall_debug!(
+                "[zcall-audio] {purpose}: PulseAudio unavailable, trying PipeWire: {pulse_error}"
+            );
+            pulse_error
         })
-    })
+        .or_else(|pulse_error| {
+            pipewire()
+                .map(|value| {
+                    crate::zcall_debug!(
+                        "[zcall-audio] {purpose}: PipeWire fallback succeeded"
+                    );
+                    value
+                })
+                .map_err(|pipewire_error| {
+                    crate::zcall_log!(
+                        "[zcall-audio] {purpose} failed on both backends (PulseAudio: {pulse_error}; PipeWire: {pipewire_error})"
+                    );
+                    format!("{purpose} auto-detect failed (PulseAudio: {pulse_error}; PipeWire: {pipewire_error})")
+                })
+        })
 }
 
 fn selected_backend() -> crate::devices::AudioBackend {

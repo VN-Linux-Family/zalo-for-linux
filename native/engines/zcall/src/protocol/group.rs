@@ -244,10 +244,25 @@ fn parse_spatial_layers(
 /// layer tables are not advertised to the SFU.
 #[must_use]
 pub fn group_video_plan(config: &serde_json::Value) -> Option<GroupVideoPlan> {
-    let group = config.get("groupcall")?;
-    let spatial_layers = group.get("spatialLayers")?.as_array()?;
-    let temporal = number(group.get("temporalNum"))? as i64;
+    let Some(group) = config.get("groupcall") else {
+        crate::zcall_debug!("[zcall-proto] group video plan missing: no groupcall config");
+        return None;
+    };
+    let Some(spatial_layers) = group
+        .get("spatialLayers")
+        .and_then(|value| value.as_array())
+    else {
+        crate::zcall_debug!("[zcall-proto] group video plan missing: no spatialLayers");
+        return None;
+    };
+    let Some(temporal) = number(group.get("temporalNum")).map(|value| value as i64) else {
+        crate::zcall_debug!("[zcall-proto] group video plan missing: no temporalNum");
+        return None;
+    };
     if !(1..=8).contains(&temporal) {
+        crate::zcall_debug!(
+            "[zcall-proto] group video plan rejected: temporalNum={temporal} outside 1..=8"
+        );
         return None;
     }
     let max_width = number(config.get("maxWidth"))
@@ -414,6 +429,10 @@ pub fn build_group_sync_packet(
 #[must_use]
 pub fn parse_room_updated(data: &[u8]) -> Option<Vec<u32>> {
     if !data.len().is_multiple_of(4) {
+        crate::zcall_debug!(
+            "[zcall-proto] room-updated rejected: {} bytes is not a multiple of 4",
+            data.len()
+        );
         return None;
     }
     let (chunks, remainder) = data.as_chunks::<4>();

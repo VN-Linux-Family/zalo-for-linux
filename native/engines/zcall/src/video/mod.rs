@@ -233,11 +233,20 @@ impl VideoAssembler {
             }
             let frame = self.ready.remove(&first_idx).expect("ready frame exists");
             if self.gate == FrameGate::AwaitingInitialKeyframe && !frame.key {
+                crate::zcall_debug!(
+                    "[zcall-video] dropping frame before initial keyframe (ts={}, {} bytes)",
+                    frame.timestamp,
+                    frame.data.len()
+                );
                 self.last_idx = Some(frame.last);
                 self.keyframe_requested = true;
                 continue;
             }
             if self.last_idx.is_some() {
+                crate::zcall_debug!(
+                    "[zcall-video] frame gap detected (ts={}), requesting keyframe",
+                    frame.timestamp
+                );
                 self.keyframe_requested = true;
                 if self.group {
                     self.gate = FrameGate::AwaitingGroupKeyframe;
@@ -257,6 +266,12 @@ impl VideoAssembler {
             self.gate = FrameGate::Started;
         }
         let codec = avc_codec_string(&frame.data).unwrap_or_else(|| "avc1.64001e".into());
+        crate::zcall_trace!(
+            "[zcall-video] frame ready: key={}, ts={}, {} bytes, codec={codec}",
+            frame.key,
+            frame.timestamp,
+            frame.data.len()
+        );
         output.push(VideoFrame {
             key: frame.key,
             codec,

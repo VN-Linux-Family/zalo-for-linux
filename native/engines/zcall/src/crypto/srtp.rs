@@ -48,6 +48,10 @@ fn kdf(master_key: &[u8; 16], master_salt: &[u8], label: u8, out_len: usize) -> 
 
 pub fn session_keys(master30: &[u8]) -> Result<SrtpKeys, String> {
     if master30.len() < 30 {
+        crate::zcall_log!(
+            "[zcall-crypto] SRTP key derivation rejected: master length {} < 30",
+            master30.len()
+        );
         return Err("master key+salt must be at least 30 bytes".to_string());
     }
     let mut mk = [0u8; 16];
@@ -65,11 +69,19 @@ pub fn session_keys(master30: &[u8]) -> Result<SrtpKeys, String> {
     let mut salt = [0u8; 14];
     salt.copy_from_slice(&salt_bytes);
 
+    crate::zcall_debug!(
+        "[zcall-crypto] SRTP session keys derived (master={} bytes, enc=16, auth=20, salt=14)",
+        master30.len()
+    );
     Ok(SrtpKeys { enc, auth, salt })
 }
 
 pub fn master_from_sess_id(sess_id: &[u8]) -> Result<[u8; 30], String> {
     if sess_id.len() < 30 {
+        crate::zcall_log!(
+            "[zcall-crypto] SRTP master rejected: session id length {} < 30",
+            sess_id.len()
+        );
         return Err("sessId shorter than 30".to_string());
     }
     let mut m = [0u8; 30];

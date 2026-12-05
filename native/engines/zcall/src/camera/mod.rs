@@ -24,6 +24,7 @@ pub struct EncodedCameraFrame {
 }
 
 pub struct CameraCapture {
+    backend: &'static str,
     stop: Arc<AtomicBool>,
     force_keyframe: Arc<AtomicBool>,
     frames: Receiver<EncodedCameraFrame>,
@@ -112,13 +113,25 @@ fn select_camera_backend<T>(
         CameraBackend::V4l2 => v4l2(),
         CameraBackend::PipeWire => pipewire(),
         CameraBackend::Portal => portal(),
-        CameraBackend::Auto => v4l2().or_else(|v4l2_error| {
-            pipewire().or_else(|pipewire_error| {
-                portal().map_err(|portal_error| {
-                    format!("camera auto-select failed (V4L2: {v4l2_error}; PipeWire: {pipewire_error}; portal: {portal_error})")
-                })
+        CameraBackend::Auto => v4l2()
+            .map_err(|error| {
+                crate::zcall_debug!("[zcall-camera] auto backend V4L2 failed: {error}");
+                error
             })
-        }),
+            .or_else(|v4l2_error| {
+                pipewire()
+                    .map_err(|error| {
+                        crate::zcall_debug!(
+                            "[zcall-camera] auto backend PipeWire failed: {error}"
+                        );
+                        error
+                    })
+                    .or_else(|pipewire_error| {
+                        portal().map_err(|portal_error| {
+                            format!("camera auto-select failed (V4L2: {v4l2_error}; PipeWire: {pipewire_error}; portal: {portal_error})")
+                        })
+                    })
+            }),
     }
 }
 
@@ -132,12 +145,33 @@ impl CameraCapture {
         fps: u32,
         bitrate: u32,
     ) -> Result<Self, String> {
-        select_camera_backend(
-            crate::devices::load_prefs().camera_backend,
+        let backend = crate::devices::load_prefs().camera_backend;
+        crate::zcall_log!(
+            "[zcall-camera] starting capture: backend={backend:?}, device={device_path:?}, requested={}x{}@{}fps, bitrate={}bps",
+            width,
+            height,
+            fps,
+            bitrate
+        );
+        let result = select_camera_backend(
+            backend,
             || Self::start(device_path, width, height, fps, bitrate),
             || Self::start_pipewire_direct_selected(device_path, width, height, fps, bitrate),
             || Self::start_pipewire_portal(width, height, fps, bitrate),
-        )
+        );
+        match &result {
+            Ok(capture) => crate::zcall_log!(
+                "[zcall-camera] capture backend active: preference={backend:?}, actual={}, device={device_path:?}, {}x{}@{}fps",
+                capture.backend_name(),
+                width,
+                height,
+                fps
+            ),
+            Err(error) => crate::zcall_log!(
+                "[zcall-camera] capture backend failed (preference={backend:?}): {error}"
+            ),
+        }
+        result
     }
 
     pub fn start(
@@ -148,6 +182,11 @@ impl CameraCapture {
         bitrate: u32,
     ) -> Result<Self, String> {
         v4l2::start_v4l2(device_path, width, height, fps, bitrate)
+    }
+
+    #[must_use]
+    pub const fn backend_name(&self) -> &'static str {
+        self.backend
     }
 
     pub fn try_recv(&self) -> Option<EncodedCameraFrame> {
@@ -164,10 +203,12 @@ impl CameraCapture {
     /// Force the next captured frame through a fresh encoder, producing SPS/PPS
     /// and an IDR frame for a remote decoder that requested recovery.
     pub fn request_keyframe(&self) {
+        crate::zcall_debug!("[zcall-camera] keyframe requested");
         self.force_keyframe.store(true, Ordering::Release);
     }
 
     pub fn stop(&self) {
+        crate::zcall_log!("[zcall-camera] capture stop requested");
         self.stop.store(true, Ordering::Release);
         if let Ok(mut worker) = self.worker.lock() {
             if let Some(worker) = worker.take() {

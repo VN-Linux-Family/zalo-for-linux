@@ -38,6 +38,13 @@ impl CameraCapture {
         fps: u32,
         bitrate: u32,
     ) -> Result<Self, String> {
+        crate::zcall_log!(
+            "[zcall-camera] PipeWire camera: connecting to default remote (requested={}x{}@{}fps, bitrate={}bps, device={device_path:?})",
+            width,
+            height,
+            fps,
+            bitrate
+        );
         let remote = PipeWireRemote::connect_default(0)
             .map_err(|error| format!("Connect to PipeWire camera remote: {error}"))?;
         let mut client = PipeWireClient::connect(remote)
@@ -62,10 +69,23 @@ impl CameraCapture {
         let target_object = selected
             .target_object()
             .map_or_else(|| node_id.to_string(), str::to_owned);
+        crate::zcall_log!(
+            "[zcall-camera] PipeWire camera node selected: id={node_id}, target={target_object}, name={:?}, description={:?}",
+            selected.property("node.name"),
+            selected.property("node.description")
+        );
         drop(client);
         let remote = PipeWireRemote::connect_default(PIPEWIRE_ID_ANY)
             .map_err(|error| format!("Connect PipeWire camera node: {error}"))?;
-        Self::start_pipewire_remote(remote, Some(target_object), width, height, fps, bitrate)
+        Self::start_pipewire_remote(
+            remote,
+            Some(target_object),
+            width,
+            height,
+            fps,
+            bitrate,
+            "pipewire",
+        )
     }
 
     pub(super) fn start_pipewire_remote(
@@ -75,6 +95,7 @@ impl CameraCapture {
         height: u32,
         fps: u32,
         bitrate: u32,
+        backend: &'static str,
     ) -> Result<Self, String> {
         let width = width.clamp(160, 1920) & !1;
         let height = height.clamp(120, 1080) & !1;
@@ -115,6 +136,16 @@ impl CameraCapture {
         };
         let stream = PipeWireStream::connect_with_options(remote, &caps, &options)
             .map_err(|error| format!("Open PipeWire camera stream: {error}"))?;
+        crate::zcall_log!(
+            "[zcall-camera] PipeWire camera stream connected: caps=BGRA/BGRx/YUY2/UYVY, size={}x{}..{}x{}, encode={}x{}, fps={}",
+            caps.size.min.0,
+            caps.size.min.1,
+            caps.size.max.0,
+            caps.size.max.1,
+            width,
+            height,
+            fps.clamp(5, 30)
+        );
         let context = CameraFrameContext {
             config: EncoderConfig::new()
                 .bitrate(BitRate::from_bps(bitrate.clamp(80_000, 2_000_000)))
@@ -148,6 +179,7 @@ impl CameraCapture {
             height,
         )?;
         Ok(Self {
+            backend,
             stop,
             force_keyframe,
             frames,
@@ -175,9 +207,22 @@ fn spawn_pipewire_camera_worker(
         .name("zcall-pipewire-camera".into())
         .spawn(move || {
             let mut encoder: Option<Encoder> = None;
+            let mut frame_count = 0u64;
+            crate::zcall_log!("[zcall-camera] PipeWire camera worker started");
             while !worker_stop.load(Ordering::Acquire) {
                 match stream.next_frame(Duration::from_millis(50)) {
                     Ok(Some(frame)) => {
+                        frame_count += 1;
+                        if frame_count == 1 {
+                            crate::zcall_log!(
+                                "[zcall-camera] PipeWire first frame: {}x{}, stride={}, format={:?}, {} bytes",
+                                frame.width,
+                                frame.height,
+                                frame.stride,
+                                frame.format.pixel_format,
+                                frame.data.len()
+                            );
+                        }
                         let frame_width = frame.width as usize;
                         let frame_height = frame.height as usize;
                         let frame_stride = frame.stride as usize;
@@ -226,6 +271,10 @@ fn spawn_pipewire_camera_worker(
                     }
                 }
             }
+            crate::zcall_log!(
+                "[zcall-camera] PipeWire camera worker ended after {frame_count} frame(s), stop_requested={}",
+                worker_stop.load(Ordering::Acquire)
+            );
             worker_finished.store(true, Ordering::Release);
         })
         .map_err(|error| format!("Start PipeWire camera worker: {error}"))

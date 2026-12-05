@@ -12,6 +12,9 @@ struct ApmInner {
     processing: AudioProcessing,
     render_scratch: Vec<i16>,
     capture_scratch: Vec<i16>,
+    render_errors: u64,
+    capture_errors: u64,
+    delay_errors: u64,
 }
 
 pub struct Apm {
@@ -59,6 +62,9 @@ impl Apm {
                 processing,
                 render_scratch: vec![0; samples_per_chunk],
                 capture_scratch: vec![0; samples_per_chunk],
+                render_errors: 0,
+                capture_errors: 0,
+                delay_errors: 0,
             }),
             delay_ms: AtomicI32::new(40),
             samples_per_chunk,
@@ -73,10 +79,22 @@ impl Apm {
         let ApmInner {
             processing,
             render_scratch,
+            render_errors,
             ..
         } = &mut *inner;
         for chunk in pcm.chunks_exact(self.samples_per_chunk) {
-            let _ = processing.process_render_i16(chunk, render_scratch);
+            if processing
+                .process_render_i16(chunk, render_scratch)
+                .is_err()
+            {
+                *render_errors = render_errors.saturating_add(1);
+                if *render_errors == 1 || render_errors.is_power_of_two() {
+                    crate::zcall_debug!(
+                        "[zcall-audio] APM render (AEC reference) failed {} time(s)",
+                        *render_errors
+                    );
+                }
+            }
         }
     }
 
@@ -89,15 +107,32 @@ impl Apm {
         let ApmInner {
             processing,
             capture_scratch,
+            capture_errors,
+            delay_errors,
             ..
         } = &mut *inner;
-        let _ = processing.set_stream_delay_ms(delay_ms);
+        if processing.set_stream_delay_ms(delay_ms).is_err() {
+            *delay_errors = delay_errors.saturating_add(1);
+            if *delay_errors == 1 || delay_errors.is_power_of_two() {
+                crate::zcall_debug!(
+                    "[zcall-audio] APM stream delay update failed {} time(s)",
+                    *delay_errors
+                );
+            }
+        }
         for chunk in pcm.chunks_exact_mut(self.samples_per_chunk) {
             capture_scratch.copy_from_slice(chunk);
             if processing
                 .process_capture_i16(capture_scratch, chunk)
                 .is_err()
             {
+                *capture_errors = capture_errors.saturating_add(1);
+                if *capture_errors == 1 || capture_errors.is_power_of_two() {
+                    crate::zcall_debug!(
+                        "[zcall-audio] APM capture processing failed {} time(s); passing PCM through",
+                        *capture_errors
+                    );
+                }
                 chunk.copy_from_slice(capture_scratch);
             }
         }

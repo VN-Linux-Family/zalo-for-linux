@@ -264,7 +264,7 @@ impl ClipGuard {
                 if let Some(ref prev_resolved) = self.last_resolved_default {
                     if prev_resolved != resolved {
                         crate::zcall_log!(
-                            "[audio-io] info: default microphone changed ({} -> {})",
+                            "[zcall-audio] default microphone changed ({} -> {})",
                             prev_resolved,
                             resolved
                         );
@@ -278,16 +278,16 @@ impl ClipGuard {
         if state.muted != self.state.os_muted {
             self.state.os_muted = state.muted;
             if state.muted {
-                crate::zcall_log!("[audio-io] warn: OS microphone source is muted");
+                crate::zcall_log!("[zcall-audio] OS microphone source is muted");
             } else {
-                crate::zcall_log!("[audio-io] info: OS microphone source unmuted");
+                crate::zcall_log!("[zcall-audio] OS microphone source unmuted");
             }
         }
 
         let actual = state.pct.min(100);
         let prev = self.current_vol.swap(actual, Ordering::Relaxed);
         if prev != actual {
-            crate::zcall_log!("[audio-io] mic volume: {}%", actual);
+            crate::zcall_log!("[zcall-audio] mic volume: {}%", actual);
         }
 
         if self.config.enabled && !self.manual.load(Ordering::Relaxed) && !default_changed {
@@ -317,7 +317,7 @@ impl ClipGuard {
                 .set_source_volume(self.device.as_deref(), new_vol)
             {
                 crate::zcall_log!(
-                    "[audio-io] warn: failed to auto-adjust mic volume to {}%",
+                    "[zcall-audio] failed to auto-adjust mic volume to {}%",
                     new_vol
                 );
                 self.last_step = std::time::Instant::now();
@@ -331,10 +331,10 @@ impl ClipGuard {
                 *ts = std::time::Instant::now();
             }
             self.current_vol.store(actual, Ordering::Relaxed);
-            crate::zcall_log!("[audio-io] mic volume: {}%", actual);
+            crate::zcall_log!("[zcall-audio] mic volume: {}%", actual);
         } else {
             self.current_vol.store(new_vol, Ordering::Relaxed);
-            crate::zcall_log!("[audio-io] mic volume: {}%", new_vol);
+            crate::zcall_log!("[zcall-audio] mic volume: {}%", new_vol);
         }
         self.last_step = std::time::Instant::now();
     }

@@ -11,10 +11,19 @@ const ZERO_IV: [u8; 16] = [0u8; 16];
 
 /// Decode the 128-bit call-v2 transport key loaded by the Zalo helper.
 pub fn decode_transport_key(encoded: &str) -> Result<[u8; 16], String> {
+    crate::zcall_debug!(
+        "[zcall-crypto] decoding call-v2 transport key ({} base64 chars)",
+        encoded.len()
+    );
     let key_bytes = decode_base64(encoded)?;
     if key_bytes.len() != 16 {
+        crate::zcall_log!(
+            "[zcall-crypto] invalid call-v2 transport key length: {} bytes",
+            key_bytes.len()
+        );
         return Err(format!("Unexpected key length: {}", key_bytes.len()));
     }
+    crate::zcall_debug!("[zcall-crypto] call-v2 transport key accepted (16 bytes)");
     let mut key = [0u8; 16];
     key.copy_from_slice(&key_bytes);
     Ok(key)

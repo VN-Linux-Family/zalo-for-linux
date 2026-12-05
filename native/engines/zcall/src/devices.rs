@@ -145,6 +145,20 @@ pub fn list_devices() -> Value {
     let default_mic = inventory.default_source;
     let default_speaker = inventory.default_sink;
     let prefs = load_prefs();
+    crate::zcall_debug!(
+        "[zcall-devices] list_devices: mics={}, speakers={}, cameras={}, default_mic={}, default_speaker={}, prefs_mic={}, prefs_speaker={}, prefs_camera={}",
+        mics.len(),
+        speakers.len(),
+        cameras.len(),
+        default_mic,
+        default_speaker,
+        prefs.mic,
+        prefs.speaker,
+        prefs
+            .camera
+            .as_ref()
+            .map_or_else(|| "none".to_string(), |camera| camera.id.clone())
+    );
 
     json!({
         "mics":mics,
@@ -307,6 +321,7 @@ fn apply_advanced_options(prefs: &mut DevicePrefs, data: &Value) -> Result<(), S
 }
 
 pub fn set_device(kind: &str, id: &str) -> Result<(), String> {
+    crate::zcall_debug!("[zcall-devices] set_device kind={kind} id={id:?}");
     let mut prefs = load_prefs();
     match kind {
         "mic" => prefs.mic = id.to_string(),

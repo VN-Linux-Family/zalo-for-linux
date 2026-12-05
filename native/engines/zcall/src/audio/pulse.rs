@@ -534,7 +534,14 @@ pub fn pulse_normalize_own_stream() {
     };
 
     if stream.muted {
-        let _ = set_source_output_mute_on_connection(&mut connection, stream.index, false);
+        if let Err(error) =
+            set_source_output_mute_on_connection(&mut connection, stream.index, false)
+        {
+            crate::zcall_debug!(
+                "[zcall-audio] could not unmute own source output (stream {}): {error}",
+                stream.index
+            );
+        }
     }
     if stream.has_volume
         && stream.volume_writable
@@ -551,7 +558,7 @@ fn log_bluetooth_identity(kind: &str, identity: &str) {
     if !profile.contains("bluez") {
         return;
     }
-    crate::zcall_log!("[zcall-rust] hw: detected bluetooth {kind}: {identity}");
+    crate::zcall_log!("[zcall-audio] hw: detected bluetooth {kind}: {identity}");
     if [
         "headset-head-unit",
         "headset_head_unit",
@@ -562,16 +569,16 @@ fn log_bluetooth_identity(kind: &str, identity: &str) {
     .iter()
     .any(|term| profile.contains(term))
     {
-        crate::zcall_log!("[zcall-rust] hw: bluetooth HFP/HSP speech profile active");
+        crate::zcall_log!("[zcall-audio] hw: bluetooth HFP/HSP speech profile active");
     } else if profile.contains("a2dp") {
-        crate::zcall_log!("[zcall-rust] hw: bluetooth A2DP profile active");
+        crate::zcall_log!("[zcall-audio] hw: bluetooth A2DP profile active");
     }
 }
 
 /// Read-only startup diagnostics using the `PulseAudio` native protocol.
 pub fn probe_audio_hardware(speaker: Option<&str>, microphone: Option<&str>) {
     let Ok(mut connection) = pulse_connection() else {
-        crate::zcall_log!("[zcall-rust] hw: PulseAudio-compatible server unavailable");
+        crate::zcall_log!("[zcall-audio] hw: PulseAudio-compatible server unavailable");
         return;
     };
     let server = connection.roundtrip::<protocol::ServerInfo>(&protocol::Command::GetServerInfo);
@@ -583,9 +590,9 @@ pub fn probe_audio_hardware(speaker: Option<&str>, microphone: Option<&str>) {
             || "PulseAudio-compatible".into(),
             |name| name.to_string_lossy().into_owned(),
         );
-    crate::zcall_log!("[zcall-rust] hw: audio backend={backend}");
+    crate::zcall_log!("[zcall-audio] hw: audio backend={backend}");
     crate::zcall_log!(
-        "[zcall-rust] hw: target speaker='{}', mic='{}'",
+        "[zcall-audio] hw: target speaker='{}', mic='{}'",
         speaker.filter(|name| !name.is_empty()).unwrap_or("default"),
         microphone
             .filter(|name| !name.is_empty())
@@ -604,7 +611,7 @@ pub fn probe_audio_hardware(speaker: Option<&str>, microphone: Option<&str>) {
             let identity = format!("{name} {description}");
             log_bluetooth_identity("source", &identity);
             crate::zcall_log!(
-                "[zcall-rust] hw: source '{name}' sample rate={} Hz",
+                "[zcall-audio] hw: source '{name}' sample rate={} Hz",
                 source.sample_spec.sample_rate
             );
         }
@@ -621,7 +628,7 @@ pub fn probe_audio_hardware(speaker: Option<&str>, microphone: Option<&str>) {
             let identity = format!("{name} {description}");
             log_bluetooth_identity("sink", &identity);
             crate::zcall_log!(
-                "[zcall-rust] hw: sink '{name}' sample rate={} Hz",
+                "[zcall-audio] hw: sink '{name}' sample rate={} Hz",
                 sink.sample_spec.sample_rate
             );
         }
@@ -637,7 +644,7 @@ pub fn probe_audio_hardware(speaker: Option<&str>, microphone: Option<&str>) {
                     .iter()
                     .any(|term| lower.contains(term))
                 {
-                    crate::zcall_log!("[zcall-rust] hw: bluetooth profile {profile}");
+                    crate::zcall_log!("[zcall-audio] hw: bluetooth profile {profile}");
                 }
             }
         }

@@ -74,6 +74,7 @@ pub struct SendRateController {
     last_up_at: u64,
     backoff_ms: u64,
     last_profile: VideoProfile,
+    last_down_reason: Option<&'static str>,
     pub totals: RateTotals,
 }
 
@@ -225,6 +226,20 @@ impl SendRateController {
         }
 
         let last_profile = ladder[level].profile.clone();
+        crate::zcall_log!(
+            "[zcall-video] send-rate ladder: rungs={}, start_rung={}, start={}x{}@{}fps {}kbps, max={}x{}@{}fps {}kbps, adapt={}",
+            ladder.len(),
+            last_profile.rung,
+            last_profile.width,
+            last_profile.height,
+            last_profile.fps,
+            last_profile.bitrate / 1000,
+            max_width,
+            max_height,
+            max_fps,
+            max_kbps,
+            !std::env::var("ZCALL_VIDEO_ADAPT").is_ok_and(|value| value == "0")
+        );
         Self {
             local_ssrc,
             ceiling: ladder.len().saturating_sub(1),
@@ -244,6 +259,7 @@ impl SendRateController {
             last_up_at: 0,
             backoff_ms: BACKOFF_MIN_MS,
             last_profile,
+            last_down_reason: None,
             totals: RateTotals::default(),
         }
     }
@@ -278,8 +294,23 @@ impl SendRateController {
     }
 
     fn apply_caps(&mut self) {
+        let previous = self.ceiling;
         self.ceiling = self.remb_ceiling.min(self.tmmbr_ceiling);
+        if previous != self.ceiling {
+            crate::zcall_debug!(
+                "[zcall-video] send-rate ceiling {} -> {} (remb_index={}, tmmbr_index={})",
+                previous,
+                self.ceiling,
+                self.remb_ceiling,
+                self.tmmbr_ceiling
+            );
+        }
         if self.level > self.ceiling {
+            crate::zcall_debug!(
+                "[zcall-video] send-rate clamped to ceiling: level {} -> {}",
+                self.level,
+                self.ceiling
+            );
             self.level = self.ceiling;
             self.totals.downs = self.totals.downs.saturating_add(1);
         }
@@ -289,6 +320,10 @@ impl SendRateController {
     /// later TWCC/REMB feedback can raise the cap again, but never above an
     /// active TMMBR request.
     pub fn on_remote_bitrate(&mut self, bitrate_bps: u64) {
+        crate::zcall_debug!(
+            "[zcall-video] REMB remote bitrate={} kbps",
+            bitrate_bps / 1000
+        );
         self.remb_ceiling = self.cap_index(bitrate_bps);
         self.apply_caps();
     }
@@ -296,6 +331,7 @@ impl SendRateController {
     /// Apply an RFC 5104 TMMBR limit from the receiver. TMMBR is independent
     /// of REMB, so a later REMB cannot raise the effective ceiling above it.
     pub fn on_tmmbr(&mut self, bitrate_bps: u64) {
+        crate::zcall_debug!("[zcall-video] TMMBR bitrate={} kbps", bitrate_bps / 1000);
         self.tmmbr_ceiling = self.cap_index(bitrate_bps);
         self.apply_caps();
     }
@@ -431,6 +467,19 @@ impl SendRateController {
                 }
             }
 
+            if down_reason != self.last_down_reason {
+                match down_reason {
+                    Some(reason) => crate::zcall_log!(
+                        "[zcall-video] network pressure: reason={reason}, loss={loss:?}, queue_ms={queue_ms:?}, downlink_loss={downlink_loss:?}, twcc_packets={}, feedback_timeouts={}",
+                        self.totals.twcc_packets,
+                        self.totals.feedback_timeouts
+                    ),
+                    None => crate::zcall_log!(
+                        "[zcall-video] network pressure cleared (loss={loss:?}, queue_ms={queue_ms:?}, downlink_loss={downlink_loss:?})"
+                    ),
+                }
+                self.last_down_reason = down_reason;
+            }
             if down_reason.is_some() {
                 self.good_seconds = 0;
                 if self.level > 0 && now_ms.saturating_sub(self.last_down_at) >= DOWN_GAP_MS {
@@ -450,6 +499,18 @@ impl SendRateController {
         if current == self.last_profile {
             None
         } else {
+            crate::zcall_log!(
+                "[zcall-video] send-rate profile -> rung={} {}x{}@{}fps {}kbps (loss={:?}, queue_ms={queue_ms:?}, downlink_loss={downlink_loss:?}, up={}, down={}, changes={})",
+                current.rung,
+                current.width,
+                current.height,
+                current.fps,
+                current.bitrate / 1000,
+                loss,
+                self.totals.ups,
+                self.totals.downs,
+                self.totals.changes + 1
+            );
             self.last_profile = current.clone();
             self.totals.changes = self.totals.changes.saturating_add(1);
             Some(current)

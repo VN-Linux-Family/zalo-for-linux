@@ -83,8 +83,8 @@ impl JitterBuffer {
         if ssrc != 0 {
             if let Some(cur_ssrc) = self.current_ssrc {
                 if cur_ssrc != ssrc {
-                    eprintln!(
-                        "[audio-io] info: stream ssrc changed ({cur_ssrc} -> {ssrc}), resetting jitter buffer"
+                    crate::zcall_log!(
+                        "[zcall-audio] stream ssrc changed ({cur_ssrc} -> {ssrc}), resetting jitter buffer"
                     );
                     self.queue.clear();
                     self.carry_pcm.clear();
@@ -112,8 +112,8 @@ impl JitterBuffer {
                 let diff = next - idx;
                 if diff > 500 {
                     // Peer RTP sequence reset backward (e.g. after network handover)
-                    eprintln!(
-                        "[audio-io] info: sequence reset detected (prev={next}, new={idx}), flushing jitter buffer"
+                    crate::zcall_log!(
+                        "[zcall-audio] sequence reset detected (prev={next}, new={idx}), flushing jitter buffer"
                     );
                     self.queue.clear();
                     self.carry_pcm.clear();
@@ -129,8 +129,8 @@ impl JitterBuffer {
                 }
             } else if (idx - next) > 500 {
                 // Large forward sequence jump across network switch
-                eprintln!(
-                    "[audio-io] info: forward sequence jump detected (prev={next}, new={idx}), flushing jitter buffer"
+                crate::zcall_log!(
+                    "[zcall-audio] forward sequence jump detected (prev={next}, new={idx}), flushing jitter buffer"
                 );
                 self.queue.clear();
                 self.carry_pcm.clear();
@@ -165,7 +165,7 @@ impl JitterBuffer {
                 self.next_idx = self.queue.keys().next().copied();
             }
             crate::zcall_log!(
-                "[audio-io] info: jitter buffer primed (depth={}), resuming playout",
+                "[zcall-audio] info: jitter buffer primed (depth={}), resuming playout",
                 self.queue.len()
             );
         }
@@ -190,7 +190,7 @@ impl JitterBuffer {
                     self.next_idx = self.queue.keys().next().copied();
                     self.consecutive_plc = 0;
                     crate::zcall_log!(
-                        "[audio-io] info: jitter buffer primed (depth={}), resuming playout",
+                        "[zcall-audio] info: jitter buffer primed (depth={}), resuming playout",
                         self.queue.len()
                     );
                 } else {
@@ -227,8 +227,8 @@ impl JitterBuffer {
                 } else if first > cur {
                     let gap = first - cur;
                     if gap > 10 || (gap > 1 && self.queue.len() >= self.min_target) {
-                        eprintln!(
-                            "[audio-io] warn: sequence gap detected (expected {cur}, got {first}), resyncing"
+                        crate::zcall_log!(
+                            "[zcall-audio] sequence gap detected (expected {cur}, got {first}), resyncing"
                         );
                         self.next_idx = Some(first);
                         self.consecutive_plc = 0;
@@ -255,7 +255,9 @@ impl JitterBuffer {
                     }
                 }
                 _ => {
-                    let _ = self.decoder.decode(&[], out_pcm, false);
+                    if self.decoder.decode(&[], out_pcm, false).is_err() {
+                        crate::zcall_debug!("[zcall-audio] PLC decode failed during playout");
+                    }
                 }
             }
             true
@@ -265,7 +267,9 @@ impl JitterBuffer {
             if let Some(next_payload) = self.queue.get(&next_key) {
                 self.consecutive_plc = 0;
                 self.stats.plc_frames += 1;
-                let _ = self.decoder.decode(next_payload, out_pcm, true);
+                if self.decoder.decode(next_payload, out_pcm, true).is_err() {
+                    crate::zcall_debug!("[zcall-audio] Opus FEC decode failed; using silence");
+                }
                 return true;
             }
 
@@ -273,7 +277,9 @@ impl JitterBuffer {
             if self.consecutive_plc < 5 {
                 self.consecutive_plc += 1;
                 self.stats.plc_frames += 1;
-                let _ = self.decoder.decode(&[], out_pcm, false);
+                if self.decoder.decode(&[], out_pcm, false).is_err() {
+                    crate::zcall_debug!("[zcall-audio] PLC decode failed");
+                }
                 true
             } else {
                 // Buffer starvation: revert to Buffering mode to accumulate min_target frames again
@@ -282,7 +288,7 @@ impl JitterBuffer {
                 self.consecutive_plc = 0;
                 self.next_idx = None;
                 crate::zcall_log!(
-                    "[audio-io] warn: jitter buffer starvation, entering buffering mode (target={} frames)",
+                    "[zcall-audio] warn: jitter buffer starvation, entering buffering mode (target={} frames)",
                     self.min_target
                 );
                 false

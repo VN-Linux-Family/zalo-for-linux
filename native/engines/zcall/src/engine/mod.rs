@@ -6,8 +6,7 @@
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::fs::OpenOptions;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -247,6 +246,7 @@ pub struct EngineCore {
     audio_faults: AudioFaults,
     device_inventory_signature: String,
     next_device_poll: Option<Instant>,
+    last_state_summary: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -553,13 +553,31 @@ impl EngineCore {
                 if !prefs.speaker.is_empty() {
                     value.set_device("speaker", &prefs.speaker);
                 }
+                crate::zcall_log!(
+                    "[zcall-engine] media backend ready: mic={:?}, speaker={:?}, camera={:?}, camera_backend={:?}, audio_backend={:?}",
+                    prefs.mic,
+                    prefs.speaker,
+                    prefs
+                        .camera
+                        .as_ref()
+                        .map_or_else(|| "none".to_string(), |camera| camera.id.clone()),
+                    prefs.camera_backend,
+                    prefs.audio_backend
+                );
                 Some(value)
             }
             Err(err) => {
-                crate::zcall_log!("[zcall-rust] media socket unavailable: {err}");
+                crate::zcall_log!("[zcall-engine] media socket unavailable: {err}");
                 None
             }
         };
+        crate::zcall_log!(
+            "[zcall-engine] engine created: send_udp={}, group_enabled={}, ui_present={}, media_present={}",
+            send_udp,
+            group_enabled,
+            ui.is_some(),
+            media.is_some()
+        );
         Self {
             phase: CallPhase::Idle,
             options: EngineOptions {
@@ -597,6 +615,7 @@ impl EngineCore {
             audio_faults: AudioFaults::default(),
             device_inventory_signature: String::new(),
             next_device_poll: None,
+            last_state_summary: None,
         }
     }
 
@@ -607,7 +626,14 @@ impl EngineCore {
 
     pub fn start(&mut self) {
         self.emit(json!({"type":"update","command":"native-ready","data":{}}));
-        Self::log("engine ready");
+        Self::log(&format!(
+            "engine ready: send_udp={}, group_enabled={}, ui_present={}, media_present={}, preview_camera={}",
+            self.options.send_udp,
+            self.options.group_enabled,
+            self.ui.is_some(),
+            self.media.is_some(),
+            self.preview_camera_out
+        ));
     }
 
     pub fn poll_outgoing_frames(&mut self) -> Vec<Value> {
@@ -623,11 +649,11 @@ impl EngineCore {
         }
         for action in actions {
             Self::log(&format!(
-                "UI action received: action={}, on={:?}, request_id={:?}, source={:?}, call_phase={:?}, call_type={:?}, group_phase={:?}, screen_worker_present={}, screen_worker_stopping={}, screen_worker_finished={}, restart_pending={}",
+                "UI action received: action={}, on={:?}, request_id_present={}, source_present={}, call_phase={:?}, call_type={:?}, group_phase={:?}, screen_worker_present={}, screen_worker_stopping={}, screen_worker_finished={}, restart_pending={}",
                 action.action,
                 action.on,
-                action.request_id,
-                action.source,
+                action.request_id.is_some(),
+                action.source.is_some(),
                 self.call.as_ref().map(|call| call.phase),
                 self.call.as_ref().map(|call| call.kind),
                 self.group.as_ref().map(|group| group.phase),
@@ -656,6 +682,47 @@ impl EngineCore {
         self.tick_deadlines();
         self.tick_group_disconnects();
         self.tick_group_share_timeout();
+        self.tick_state_summary();
+    }
+
+    fn tick_state_summary(&mut self) {
+        if self.call.is_none() && self.group.is_none() {
+            return;
+        }
+        if self
+            .last_state_summary
+            .is_some_and(|last| last.elapsed() < Duration::from_secs(5))
+        {
+            return;
+        }
+        self.last_state_summary = Some(Instant::now());
+        let (mic, speaker) = self
+            .media
+            .as_ref()
+            .map_or((None, None), ZrtcMediaBackend::selected_devices);
+        Self::log(&format!(
+            "state summary: call={:?}, call_phase={:?}, call_type={:?}, peer_cam_off={:?}, peer_muted={:?}, camera_on={:?}, camera_sharing={:?}, camera_backend={:?}, mic={mic:?}, mic_muted={:?}, speaker={speaker:?}, speaker_off={:?}, screen_running={}, screen_stopping={}, group={:?}, group_phase={:?}, group_members={}, group_host={:?}, group_camera={:?}, group_muted={:?}, group_sharing={:?}, media_running={}",
+            self.call.as_ref().map(|call| call.id),
+            self.call.as_ref().map(|call| call.phase),
+            self.call.as_ref().map(|call| call.kind),
+            self.call.as_ref().map(|call| call.peer_media.camera_off),
+            self.call.as_ref().map(|call| call.peer_media.muted),
+            self.call.as_ref().map(|call| call.camera.on),
+            self.call.as_ref().map(|call| call.camera.sharing_screen),
+            self.camera.as_ref().map(CameraCapture::backend_name),
+            self.call.as_ref().map(|call| call.audio.muted),
+            self.call.as_ref().map(|call| call.audio.speaker_off),
+            self.screen.is_some(),
+            self.screen.as_ref().is_some_and(ScreenCapture::is_stopping),
+            self.group.as_ref().map(|group| group.call_id),
+            self.group.as_ref().map(|group| group.phase),
+            self.group.as_ref().map_or(0, |group| group.members.len()),
+            self.group.as_ref().map(|group| group.is_host()),
+            self.group.as_ref().map(|group| group.camera.on),
+            self.group.as_ref().map(|group| group.audio.muted),
+            self.group.as_ref().map(|group| group.flags.sharing_screen),
+            self.media.as_ref().is_some_and(ZrtcMediaBackend::is_running)
+        ));
     }
 
     /// Zalo's native helper tells the host when the OS device inventory
@@ -692,7 +759,10 @@ impl EngineCore {
             return;
         }
         if !self.device_inventory_signature.is_empty() {
-            Self::log("native device inventory changed; notifying Zalo");
+            Self::log(&format!(
+                "native device inventory changed; notifying Zalo ({} bytes of JSON)",
+                signature.len()
+            ));
             self.emit(json!({
                 "type":"update","command":"listDevice","data":devices
             }));
@@ -730,7 +800,11 @@ impl EngineCore {
                 .as_ref()
                 .is_some_and(ZrtcMediaBackend::media_timed_out);
         if media_timed_out {
-            Self::log("peer media timed out after 20 seconds; ending call");
+            let stats = self.media.as_ref().map_or_default(ZrtcMediaBackend::stats);
+            Self::log(&format!(
+                "peer media timed out after 20 seconds; ending call (rx_audio={}, tx_audio={})",
+                stats.0, stats.1
+            ));
             self.hangup("media-timeout");
             return true;
         }
@@ -745,7 +819,11 @@ impl EngineCore {
             .as_ref()
             .is_some_and(ZrtcMediaBackend::media_timed_out);
         if group_media_timed_out {
-            Self::log("group media timed out after 20 seconds; leaving the room");
+            let stats = self.media.as_ref().map_or_default(ZrtcMediaBackend::stats);
+            Self::log(&format!(
+                "group media timed out after 20 seconds; leaving the room (rx_audio={}, tx_audio={})",
+                stats.0, stats.1
+            ));
             self.group_hangup("media-timeout");
             return true;
         }
@@ -847,6 +925,7 @@ impl EngineCore {
     }
 
     fn tick_screen_completion(&mut self) {
+        crate::zcall_trace!("[zcall-engine] screen completion tick");
         // A stopped capture is retained until its worker has actually exited.
         // This prevents a rapid retry from opening a second portal while the
         // previous request is still being cancelled.
@@ -892,7 +971,9 @@ impl EngineCore {
                         group.camera.on = false;
                     }
                     if let Some(media) = self.media.as_ref() {
-                        let _ = media.set_group_camera(false);
+                        if let Err(error) = media.set_group_camera(false) {
+                            Self::log(&format!("group camera off failed: {error}"));
+                        }
                     }
                     self.camera_state(false);
                     if self.group.is_some() {
@@ -1185,8 +1266,12 @@ impl EngineCore {
                     .is_some_and(|group| group.phase == GroupPhase::Connected && group.camera.on)
                 {
                     if let Some(media) = self.media.as_ref() {
-                        let _ = media.refresh_group_camera();
-                        let _ = media.send_group_video_quality_config();
+                        if let Err(error) = media.refresh_group_camera() {
+                            Self::log(&format!("group camera refresh failed: {error}"));
+                        }
+                        if let Err(error) = media.send_group_video_quality_config() {
+                            Self::log(&format!("group video quality config failed: {error}"));
+                        }
                     }
                     // A camera that finishes after the initial 12098 snapshot
                     // must announce videoState again once frames are ready.
@@ -1210,7 +1295,9 @@ impl EngineCore {
                     group.camera.on = false;
                 }
                 if let Some(media) = self.media.as_ref() {
-                    let _ = media.set_group_camera(false);
+                    if let Err(error) = media.set_group_camera(false) {
+                        Self::log(&format!("group camera off failed: {error}"));
+                    }
                 }
                 self.ui_message(&json!({"type":"cameraError","message":error}));
                 self.camera_state(false);
@@ -1252,7 +1339,9 @@ impl EngineCore {
                         group.camera.on = false;
                     }
                     if let Some(media) = self.media.as_ref() {
-                        let _ = media.set_group_camera(false);
+                        if let Err(error) = media.set_group_camera(false) {
+                            Self::log(&format!("group camera off failed: {error}"));
+                        }
                     }
                     self.camera_state(false);
                     self.sync_ui_state();
@@ -1354,6 +1443,13 @@ impl EngineCore {
     fn tick_remote_video_frames(&mut self) {
         if let Some(media) = self.media.as_ref() {
             for frame in media.drain_video_frames() {
+                crate::zcall_trace!(
+                    "[zcall-engine] remote video -> UI: key={}, src={:?}, codec={}, {} bytes",
+                    frame.key,
+                    frame.src,
+                    frame.codec,
+                    frame.data.len()
+                );
                 if let (Some(group), Some(src)) = (self.group.as_mut(), frame.src) {
                     if !group.flags.sharing_screen
                         && group.share_screen_id != 0
@@ -1460,9 +1556,21 @@ impl EngineCore {
             .cloned()
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
+        let act = string_at(&data, "act").unwrap_or_default();
+        let data_keys = data
+            .as_object()
+            .map(|map| map.keys().cloned().collect::<Vec<_>>().join(","))
+            .unwrap_or_default();
         Self::log(&format!(
-            "Zalo event received: type={kind}, command={command}"
+            "Zalo event received: type={kind}, command={command}, act={act:?}, call_phase={:?}, group_phase={:?}, data_keys=[{data_keys}]",
+            self.call.as_ref().map(|call| call.phase),
+            self.group.as_ref().map(|group| group.phase)
         ));
+        if crate::logging::trace_enabled() {
+            crate::zcall_trace!(
+                "[zcall-engine] inbound frame summary: type={kind} command={command} act={act:?} data_keys={data_keys}"
+            );
+        }
         match kind.as_str() {
             "update" => self.on_update(&command, &data),
             "request" => self.on_request(&command, &data),
@@ -1563,9 +1671,15 @@ impl EngineCore {
         match OpenOptions::new().create(true).append(true).open(&path) {
             Ok(file) => {
                 crate::logging::init(Some(file));
-                Self::log(&format!("call log switched to {path}"));
+                Self::log(&format!(
+                    "call log switched to {}",
+                    crate::logging::redact_path(&path)
+                ));
             }
-            Err(error) => Self::log(&format!("could not open call log {path}: {error}")),
+            Err(error) => Self::log(&format!(
+                "could not open call log {}: {error}",
+                crate::logging::redact_path(&path)
+            )),
         }
     }
 
@@ -1589,6 +1703,13 @@ impl EngineCore {
         if previous == current.as_deref() {
             return;
         }
+        Self::log(&format!(
+            "camera preference changed: {} -> {}",
+            previous.map_or_else(|| "none".to_string(), crate::logging::redact),
+            current
+                .as_deref()
+                .map_or_else(|| "none".to_string(), crate::logging::redact)
+        ));
         let camera_active = self.call.as_ref().is_some_and(|call| {
             call.phase != CallPhase::Incoming
                 && call.camera.on
@@ -1673,6 +1794,12 @@ impl EngineCore {
                 .and_then(Value::as_array)
                 .is_some_and(|items| !items.is_empty())
         };
+        Self::log(&format!(
+            "device check reply: microphone={}, speaker={}, camera={}",
+            has("mics"),
+            has("speakers"),
+            has("cameras")
+        ));
         self.emit(json!({
             "type":"response","command":"checkDevice","data":{
                 "error":0,
@@ -1767,10 +1894,16 @@ impl EngineCore {
                 json!({"type":"request","command":"getAliasName","data":{"noisedId":peer_id}}),
             );
         }
-        Self::log(&format!("outgoing call {call_id} to {peer_id}"));
+        Self::log(&format!(
+            "outgoing call {call_id} to {}: type={call_type} (3=video), peer_name_present={}, avatar_present={}",
+            crate::logging::redact(&peer_id),
+            !self.call.as_ref().is_some_and(|call| call.peer_name.is_empty()),
+            !self.call.as_ref().is_some_and(|call| call.avatar.is_empty())
+        ));
     }
 
     fn group_not_supported(&mut self, data: &Value) {
+        Self::log("group call requested but the group engine is disabled");
         let group = data.get("groupInfo").unwrap_or(&Value::Null);
         let name = string_at(group, "name")
             .or_else(|| string_at(group, "groupName"))
@@ -1813,7 +1946,9 @@ impl EngineCore {
             }
         }));
         Self::log(&format!(
-            "outgoing group call {call_id}: {} invitee(s)",
+            "outgoing group call {call_id}: group={}, title_len={}, {} invitee(s), max_users={max_users}",
+            crate::logging::redact(&group_id_str),
+            title.len(),
             invited.len()
         ));
         // Open the call window now; the room request can take a while.
@@ -1915,6 +2050,7 @@ impl EngineCore {
     }
 
     fn group_invitees(&mut self, data: &Value) {
+        Self::log("group invitee list received");
         let mut response = parse_json_value(data.get("data"));
         merge_object(&mut response, &parse_json_value(data.get("params")));
         let to_ids = parse_json_any_value(response.get("toId"));
@@ -2021,6 +2157,11 @@ impl EngineCore {
         let Some(group) = self.group.as_ref() else {
             return;
         };
+        Self::log(&format!(
+            "group moderation request: action={action}, target={}, call={}",
+            crate::logging::redact(raw),
+            group.call_id
+        ));
         if group.phase != GroupPhase::Connected || !group.is_host() {
             return;
         }
@@ -2216,6 +2357,7 @@ impl EngineCore {
     }
 
     fn group_add_user_answered(&mut self, data: &Value) {
+        Self::log("group add-user response received");
         let mut response = parse_json_value(data.get("data"));
         merge_object(&mut response, &parse_json_value(data.get("params")));
         let Some(group) = self.group.as_mut() else {
@@ -2241,6 +2383,11 @@ impl EngineCore {
         reason = "Roster merge and absence reconciliation are one server snapshot."
     )]
     fn group_state_updated(&mut self, data: &Value) {
+        Self::log(&format!(
+            "group state update for call {:?} ({} member(s))",
+            self.group.as_ref().map(|group| group.call_id),
+            self.group.as_ref().map_or(0, |group| group.members.len())
+        ));
         let mut payload = data.clone();
         if let Some(inner) = data.get("data") {
             merge_object(&mut payload, &parse_json_value(Some(inner)));
@@ -2460,7 +2607,9 @@ impl EngineCore {
             // The SFU only forwards group camera RTP after it sees the camera
             // bit, even when that bit was already true in InitZRTP.
             if let Some(media) = self.media.as_ref() {
-                let _ = media.refresh_group_camera();
+                if let Err(error) = media.refresh_group_camera() {
+                    Self::log(&format!("group camera refresh failed: {error}"));
+                }
             }
         }
         if let Some(group) = self.group.as_mut() {
@@ -2886,12 +3035,7 @@ impl EngineCore {
     // inspected without touching the user's existing native-engine log.
     // Account IDs, names and avatars are never written to this file.
     fn group_debug_reset() {
-        if let Some(path) = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join("zcall-group-debug.log")))
-        {
-            let _ = File::create(path);
-        }
+        crate::zcall_debug!("[zcall-engine] group debug session start");
     }
 
     fn group_debug_uid(group: &GroupCall, uid: u32) -> String {
@@ -2986,14 +3130,7 @@ impl EngineCore {
             group.phase, group.role, group.local_uid, group.host_call, group.invited.len(),
             members, aliases, pending_ids, pending_media_uids, observed
         );
-        if let Some(path) = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join("zcall-group-debug.log")))
-        {
-            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-                let _ = writeln!(file, "{line}");
-            }
-        }
+        crate::zcall_debug!("[zcall-engine] group {line}");
     }
 
     fn group_finish(&mut self, status: i32, close_code: &str, send_signals: bool) {
@@ -3034,6 +3171,11 @@ impl EngineCore {
             0
         };
         let (rx_total, tx_total) = self.media.as_ref().map_or_default(ZrtcMediaBackend::stats);
+        let (mic, speaker) = self
+            .media
+            .as_ref()
+            .map_or((None, None), ZrtcMediaBackend::selected_devices);
+        let camera_backend = self.camera.as_ref().map(CameraCapture::backend_name);
         if let Some(media) = self.media.as_ref() {
             media.stop();
         }
@@ -3102,12 +3244,13 @@ impl EngineCore {
             "statusParams":{"duration":duration}
         }));
         Self::log(&format!(
-            "group call {} finished ({duration}s)",
+            "group call {} finished ({duration}s, mic={mic:?}, speaker={speaker:?}, camera={camera_backend:?})",
             group.call_id
         ));
     }
 
     fn group_cancel(&mut self, why: &str) {
+        Self::log(&format!("group call cancel: why={why}"));
         let Some(group) = self.group.as_ref() else {
             return;
         };
@@ -3155,6 +3298,7 @@ impl EngineCore {
     }
 
     fn group_hangup(&mut self, why: &str) {
+        Self::log(&format!("group call hangup: why={why}"));
         let Some(group) = self.group.as_ref() else {
             return;
         };
@@ -3195,6 +3339,7 @@ impl EngineCore {
     }
 
     fn group_send_answer(&mut self, status: u8) {
+        Self::log(&format!("group answer signal: status={status}"));
         let Some(group) = self.group.as_ref() else {
             return;
         };
@@ -3347,7 +3492,9 @@ impl EngineCore {
             }
             self.request_local_camera_keyframe();
             if let Some(media) = self.media.as_ref() {
-                let _ = media.refresh_group_camera();
+                if let Err(error) = media.refresh_group_camera() {
+                    Self::log(&format!("group camera refresh failed: {error}"));
+                }
             }
         }
         self.group_send_join(0);
@@ -3816,11 +3963,15 @@ impl EngineCore {
                 self.group_finish(0, status, false);
             }
             GroupMediaEvent::ShareReady | GroupMediaEvent::ShareKeyframeRequested => {
+                crate::zcall_debug!(
+                    "[zcall-engine] group share transport ready; requesting screen keyframe"
+                );
                 if let Some(screen) = self.screen.as_ref() {
                     screen.request_keyframe();
                 }
             }
             GroupMediaEvent::MemberVideo(uid) => {
+                crate::zcall_debug!("[zcall-engine] group member {uid} has video RTP");
                 self.group_note_sfu_member_media(uid);
                 let key = uid.to_string();
                 let mut member = self.group_member_for_sfu_uid(&key).unwrap_or(GroupMember {
@@ -3847,6 +3998,7 @@ impl EngineCore {
                 }
             }
             GroupMediaEvent::MemberAudio(uid) => {
+                crate::zcall_debug!("[zcall-engine] group member {uid} has audio RTP");
                 self.group_note_sfu_member_media(uid);
                 let key = uid.to_string();
                 let update = self.group_member_for_sfu_uid(&key).map_or(
@@ -3868,10 +4020,12 @@ impl EngineCore {
             GroupMediaEvent::AudioFault(kind) => self.on_audio_device_event(&kind, false),
             GroupMediaEvent::AudioRecovered(kind) => self.on_audio_device_event(&kind, true),
             GroupMediaEvent::NetworkStatus(state) => {
+                Self::log(&format!("group network status: {state}"));
                 self.ui_message(&json!({"type":"networkNotice","state":state}));
             }
             GroupMediaEvent::EarlyAudio(phase) => self.on_early_audio(phase),
             GroupMediaEvent::MemberSpeaking(uid, on) => {
+                crate::zcall_debug!("[zcall-engine] member speaking uid={uid} on={on}");
                 self.ui_message(&json!({"type":"speaking","uid":uid,"on":on}));
             }
             GroupMediaEvent::ShareFailed(reason) => {
@@ -3886,6 +4040,11 @@ impl EngineCore {
         let Some(group) = self.group.as_ref() else {
             return;
         };
+        Self::log(&format!(
+            "group roster received: {} uid(s) for call {}",
+            uids.len(),
+            group.call_id
+        ));
         let local_uid = group.local_uid;
         let share_uid = group.share_screen_id;
         let mut seen = HashSet::new();
@@ -4152,6 +4311,9 @@ impl EngineCore {
         host_call: u32,
         actor: &GroupControlActor,
     ) -> bool {
+        crate::zcall_debug!(
+            "[zcall-engine] group control termination check: act={act}, phase={phase:?}"
+        );
         if act == "group_end_call" || act == "group_cancel" {
             if phase == GroupPhase::Incoming
                 && (actor.who_is_zero || actor.who_uid == host_call || actor.who_is_local)
@@ -4315,6 +4477,14 @@ impl EngineCore {
         };
         let call_id = group.call_id;
         let session = group.sess_id.clone();
+        Self::log(&format!(
+            "incoming group call {call_id}: group={}, local_uid={local_uid}, host_call={host_call}, type={call_type}, members={}, servers={}, session={}, ping_interval={}ms",
+            crate::logging::redact(&group.group_id_str),
+            group.members.len(),
+            group.servers.len(),
+            crate::logging::redact(&group.sess_id),
+            group.ping_interval.as_millis()
+        ));
         let host_name = group
             .members
             .get(&host_call.to_string())
@@ -4488,6 +4658,11 @@ impl EngineCore {
     }
 
     fn on_control(&mut self, act: &str, data: &Value) {
+        crate::zcall_debug!(
+            "[zcall-engine] control act={act} call_phase={:?} group_phase={:?}",
+            self.call.as_ref().map(|call| call.phase),
+            self.group.as_ref().map(|group| group.phase)
+        );
         let payload = data.get("data").cloned().unwrap_or_else(|| json!({}));
         // Zalo adds inCallStatus when its own call state says a call is up.
         // The helper can lose that state across a restart; trust Zalo and
@@ -4554,6 +4729,12 @@ impl EngineCore {
                 call.phase = CallPhase::Ringing;
                 call.deadline = Some(Instant::now() + RING_TIMEOUT);
                 self.phase = CallPhase::Ringing;
+                Self::log(&format!(
+                    "outgoing call {} is ringing (peer audio={:?}, video={:?})",
+                    call.id,
+                    number_at(data, "audioState"),
+                    number_at(data, "videoState")
+                ));
                 self.ui_state("outgoing", "ringing");
             }
         }
@@ -4613,6 +4794,9 @@ impl EngineCore {
     }
 
     fn on_end_control(&mut self, act: &str, call_id: Option<u32>, current_id: Option<u32>) {
+        Self::log(&format!(
+            "peer end control: act={act}, call_id={call_id:?}, active={current_id:?}"
+        ));
         if call_id.is_some() && current_id.is_some() && call_id != current_id {
             return;
         }
@@ -4862,6 +5046,12 @@ impl EngineCore {
             call.servers.clone_from(&servers);
             call.media_config = media_config.clone();
         }
+        Self::log(&format!(
+            "caller 401 answer: call={call_id}, local_uid={local_uid}, peer_uid={peer_uid}, type={call_type}, servers={}, session={}, media_config_keys={}",
+            servers.len(),
+            crate::logging::redact_bytes(sess.as_bytes()),
+            media_config.as_object().map_or(0, serde_json::Map::len)
+        ));
         let addresses = parse_server_addresses(&servers);
         let params = MediaSessionParams {
             call_id,
@@ -4965,6 +5155,12 @@ impl EngineCore {
         call.started_at = Some(Instant::now());
         let call_id = call.id;
         let peer_id = call.peer_id.clone();
+        let call_type = call.kind;
+        Self::log(&format!(
+            "connecting caller media for call {call_id}: peer={}, type={call_type}, p2p_candidates={}",
+            crate::logging::redact(&peer_id),
+            candidates.len()
+        ));
         if let Some(media) = self.media.as_ref() {
             media.start();
             media.mark_media_connected();
@@ -5032,6 +5228,13 @@ impl EngineCore {
             }
         }
         self.phase = CallPhase::Connecting;
+        Self::log(&format!(
+            "answering call {call_id}: peer={}, local_uid={local_uid}, remote_media_uid={remote_media_uid}, type={call_type}, camera_off={camera_off}, servers={}, p2p_candidates={}, session={}",
+            crate::logging::redact(&peer_id),
+            servers.len(),
+            p2p_candidates.len(),
+            crate::logging::redact_bytes(sess.as_bytes())
+        ));
         self.emit(json!({"type":"request","command":"action","data":{"id":5}}));
         let addresses = parse_server_addresses(&servers);
         let params = MediaSessionParams {
@@ -5097,6 +5300,10 @@ impl EngineCore {
         let Some(call) = self.call.as_ref() else {
             return;
         };
+        Self::log(&format!(
+            "rejecting incoming call {}: reason={reason}",
+            call.id
+        ));
         if call.role != CallRole::Callee || call.phase != CallPhase::Incoming {
             return;
         }
@@ -5128,6 +5335,13 @@ impl EngineCore {
     }
 
     pub fn hangup(&mut self, reason: &str) {
+        Self::log(&format!(
+            "hangup requested: reason={reason}, call={:?}, group={:?}",
+            self.call.as_ref().map(|call| (call.id, call.phase)),
+            self.group
+                .as_ref()
+                .map(|group| (group.call_id, group.phase))
+        ));
         if self.call.is_none() {
             if self.group.is_some() {
                 self.group_hangup(reason);
@@ -5187,6 +5401,11 @@ impl EngineCore {
             0
         };
         let (rx_total, tx_total) = self.media.as_ref().map_or_default(ZrtcMediaBackend::stats);
+        let (mic, speaker) = self
+            .media
+            .as_ref()
+            .map_or((None, None), ZrtcMediaBackend::selected_devices);
+        let camera_backend = self.camera.as_ref().map(CameraCapture::backend_name);
         if let Some(media) = self.media.as_ref() {
             media.stop();
         }
@@ -5241,13 +5460,21 @@ impl EngineCore {
             self.ui_message(&json!({"type":"close","statusCode":if connected {"endedWithDuration"} else {"ended"},"statusParams":{"duration":duration}}));
         }
         Self::log(&format!(
-            "call {} finished (status {status}, {duration}s)",
-            call.id
+            "call {} finished (status {status}, close={:?}, role={:?}, type={}, connected={connected}, duration={duration}s, rx_audio={rx_total}, tx_audio={tx_total}, final_phase={:?}, mic={mic:?}, speaker={speaker:?}, camera={camera_backend:?})",
+            call.id,
+            close_code,
+            call.role,
+            call.kind,
+            call.phase
         ));
     }
 
     fn on_alias_name(&mut self, data: &Value) {
         let alias = string_at(data, "aliasName").unwrap_or_default();
+        Self::log(&format!(
+            "alias name received: {}",
+            crate::logging::redact(&alias)
+        ));
         let Some(call) = self.call.as_mut() else {
             return;
         };
@@ -5318,6 +5545,7 @@ impl EngineCore {
         match action.action.as_str() {
             "micAutoGain" => {
                 if let Some(on) = action.on {
+                    Self::log(&format!("microphone auto-gain -> {on}"));
                     if let Some(media) = self.media.as_ref() {
                         media.set_mic_auto_gain(on);
                     }
@@ -5327,14 +5555,22 @@ impl EngineCore {
             "micVolume" => {
                 if let Some(value) = action.value {
                     if value.is_finite() {
+                        let percent = value.round().clamp(0.0, 100.0) as u8;
+                        Self::log(&format!("microphone volume -> {percent}%"));
                         if let Some(media) = self.media.as_ref() {
-                            media.set_mic_volume(value.round().clamp(0.0, 100.0) as u8);
+                            media.set_mic_volume(percent);
                         }
                     }
                 }
             }
             "mute" => {
                 if let Some(on) = action.on {
+                    Self::log(&format!(
+                        "microphone mute -> {} (call={:?}, group={:?})",
+                        if on { "muted" } else { "unmuted" },
+                        self.call.as_ref().map(|call| call.id),
+                        self.group.as_ref().map(|group| group.call_id)
+                    ));
                     if let Some(call) = self.call.as_mut() {
                         call.audio.muted = on;
                     }
@@ -5355,6 +5591,7 @@ impl EngineCore {
             }
             "speaker" => {
                 if let Some(on) = action.on {
+                    Self::log(&format!("speaker -> {}", if on { "off" } else { "on" }));
                     if let Some(call) = self.call.as_mut() {
                         call.audio.speaker_off = on;
                     }
@@ -5390,6 +5627,11 @@ impl EngineCore {
                         self.stop_camera_capture();
                         false
                     };
+                    Self::log(&format!(
+                        "camera -> {} (group, requested={on}, effective={effective_on}, actual_backend={:?})",
+                        if effective_on { "on" } else { "off" },
+                        self.camera.as_ref().map(CameraCapture::backend_name)
+                    ));
                     if let Some(group) = self.group.as_mut() {
                         group.camera.on = effective_on;
                         group.camera.was_on = false;
@@ -5427,6 +5669,11 @@ impl EngineCore {
                     call.camera.on = effective_on;
                     call.camera.was_on = false;
                 }
+                Self::log(&format!(
+                    "camera -> {} (call, requested={on}, effective={effective_on}, sharing_screen={screen_sharing}, actual_backend={:?})",
+                    if effective_on { "on" } else { "off" },
+                    self.camera.as_ref().map(CameraCapture::backend_name)
+                ));
                 self.sync_ui_state();
                 self.camera_state(effective_on);
                 if effective_on {
@@ -5588,6 +5835,7 @@ impl EngineCore {
 
     /// Native device changes go back to Zalo so its settings list follows.
     fn notify_zalo_device_list(&mut self) {
+        Self::log("publishing native device list to Zalo");
         let data = crate::devices::zalo_device_list();
         if let Ok(signature) = serde_json::to_string(&data) {
             // The next inventory poll must not resend what this notification
@@ -5631,7 +5879,9 @@ impl EngineCore {
                                 group.camera.on = false;
                             }
                             if let Some(media) = self.media.as_ref() {
-                                let _ = media.set_group_camera(false);
+                                if let Err(error) = media.set_group_camera(false) {
+                                    Self::log(&format!("group camera off failed: {error}"));
+                                }
                             }
                             self.camera_state(false);
                             self.sync_ui_state();
@@ -5730,11 +5980,11 @@ impl EngineCore {
                                         match (capture, playback) {
                                             (Ok(capture), Ok(playback)) => {
                                                 drop((capture, playback));
-                                                crate::zcall_log!("[zcall-rust] selected audio backend initialized successfully");
+                                                crate::zcall_log!("[zcall-engine] selected audio backend initialized successfully");
                                             }
                                             (capture, playback) => {
                                                 let error = capture.err().or_else(|| playback.err()).unwrap_or_else(|| "audio backend probe failed".into());
-                                                crate::zcall_log!("[zcall-rust] selected audio backend initialization failed: {error}");
+                                                crate::zcall_log!("[zcall-engine] selected audio backend initialization failed: {error}");
                                             }
                                         }
                                     });
@@ -5871,6 +6121,9 @@ impl EngineCore {
             .filter(|value| !value.is_empty());
         let (width, height, fps, bitrate) = profile.unwrap_or((640, 360, 15, 500_000));
         let generation = this.camera_start_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        Self::log(&format!(
+            "camera capture requested: device={device:?}, {width}x{height}@{fps}fps, bitrate={bitrate}bps, generation={generation}"
+        ));
         let current_generation = Arc::clone(&this.camera_start_generation);
         let (tx, rx) = std::sync::mpsc::channel();
         let spawn = thread::Builder::new()
@@ -5884,6 +6137,10 @@ impl EngineCore {
                 let mut tries = 0u8;
                 while result.is_err() && tries < 4 {
                     tries = tries.saturating_add(1);
+                    Self::log(&format!(
+                        "camera open retry {tries}/4 for generation {generation}: {}",
+                        result.as_ref().err().map_or("", String::as_str)
+                    ));
                     thread::sleep(Duration::from_millis(150));
                     if current_generation.load(Ordering::Acquire) != generation {
                         break;
@@ -5930,6 +6187,12 @@ impl EngineCore {
         }) else {
             return;
         };
+        Self::log(&format!(
+            "starting call camera: wanted={wanted}, sharing_screen={}",
+            self.call
+                .as_ref()
+                .is_some_and(|call| call.camera.sharing_screen)
+        ));
         let camera_on = if wanted {
             let on = Self::start_camera_capture(self);
             if on {
@@ -5951,6 +6214,9 @@ impl EngineCore {
 
     fn restore_call_camera_after_screen_share(&mut self) {
         let restore_camera = self.call.as_ref().is_some_and(|call| call.camera.was_on);
+        Self::log(&format!(
+            "restoring camera after screen share: restore={restore_camera}"
+        ));
         let camera_on = if restore_camera {
             Self::start_camera_capture(self)
         } else {
@@ -6192,7 +6458,9 @@ impl EngineCore {
             if let Err(error) = media.request_group_video(uid) {
                 Self::log(&format!("group camera resubscribe {uid} failed: {error}"));
             }
-            let _ = media.request_peer_keyframe(Some(uid));
+            if let Err(error) = media.request_peer_keyframe(Some(uid)) {
+                Self::log(&format!("peer keyframe request failed: {error}"));
+            }
         }
     }
 
@@ -6272,7 +6540,9 @@ impl EngineCore {
                 // the share. The SFU still needs an immediate camera ping and
                 // the peer decoders need a fresh IDR after the screen stream
                 // goes away.
-                let _ = media.refresh_group_camera();
+                if let Err(error) = media.refresh_group_camera() {
+                    Self::log(&format!("group camera refresh failed: {error}"));
+                }
                 self.request_local_camera_keyframe();
                 self.last_group_camera_keyframe = Some(Instant::now());
             }
@@ -6345,7 +6615,9 @@ impl EngineCore {
                 // Starting a share must not make the SFU drop the camera
                 // subscription; reassert the camera bit and send a fresh IDR
                 // while the screen peer is being established.
-                let _ = media.refresh_group_camera();
+                if let Err(error) = media.refresh_group_camera() {
+                    Self::log(&format!("group camera refresh failed: {error}"));
+                }
                 self.request_local_camera_keyframe();
                 self.last_group_camera_keyframe = Some(Instant::now());
             }
@@ -6395,7 +6667,11 @@ impl EngineCore {
                 "group share request sent shareScreenId={share_uid}"
             ));
         }
-        Self::log("group share announced after first screen frame");
+        Self::log(&format!(
+            "screen share -> ON (group, announced after first frame, share_uid={}, request_id={:?})",
+            self.group.as_ref().map_or(0, |group| group.share_screen_id),
+            self.screen_request_id
+        ));
     }
 
     fn activate_call_screen_share(&mut self) {
@@ -6440,7 +6716,12 @@ impl EngineCore {
                 "cameraWasOn":camera_was_on,
                 "requestId":self.screen_request_id
             }));
-            Self::log("native screen capture started");
+            Self::log(&format!(
+                "screen share -> ON (call={:?}, group={:?}, request_id={:?}, camera_was_on={camera_was_on})",
+                self.call.as_ref().map(|call| call.id),
+                self.group.as_ref().map(|group| group.call_id),
+                self.screen_request_id
+            ));
         }
     }
 
@@ -6535,7 +6816,12 @@ impl EngineCore {
         }
         if let Some(screen) = self.screen.as_ref() {
             screen.stop();
-            Self::log("native screen capture stop requested");
+            Self::log(&format!(
+                "screen share -> OFF (call={:?}, group={:?}, restart_pending={})",
+                self.call.as_ref().map(|call| call.id),
+                self.group.as_ref().map(|group| group.call_id),
+                self.screen_lifecycle.restart_pending
+            ));
         }
     }
 
@@ -6549,8 +6835,12 @@ impl EngineCore {
         let requested_camera_on = camera_on;
         let camera_on = camera_on || call.camera.sharing_screen;
         Self::log(&format!(
-            "outgoing camera state: call_id={}, requested={}, sharing_screen={}, effective={}",
-            call.id, requested_camera_on, call.camera.sharing_screen, camera_on
+            "camera state sent to peer: call={}, requested={}, sharing_screen={}, effective={}, backend={:?}",
+            call.id,
+            requested_camera_on,
+            call.camera.sharing_screen,
+            camera_on,
+            self.camera.as_ref().map(CameraCapture::backend_name)
         ));
         self.emit(json!({"type":"sendSignal","command":12006,"data":{
             "callId":call.id,"calleeId":call.peer_id,"data":"",
@@ -6565,6 +6855,12 @@ impl EngineCore {
         if call.phase != CallPhase::InCall {
             return;
         }
+        Self::log(&format!(
+            "mic state sent to peer: call={}, mic={}, muted={}",
+            call.id,
+            if mic_on { "on" } else { "off" },
+            call.audio.muted
+        ));
         self.emit(json!({"type":"sendSignal","command":12006,"data":{
             "callId":call.id,"calleeId":call.peer_id,"data":"",
             "isOnCam":-1,"isOnMic":i32::from(!mic_on)
@@ -6607,6 +6903,9 @@ impl EngineCore {
         if self.call.is_none() && self.group.is_none() {
             return;
         }
+        Self::log(&format!(
+            "audio device event: kind={kind}, recovered={recovered}"
+        ));
         let changed = match (kind, recovered) {
             ("mic", false) => !std::mem::replace(&mut self.audio_faults.mic, true),
             ("speaker", false) => !std::mem::replace(&mut self.audio_faults.speaker, true),
@@ -6648,6 +6947,11 @@ impl EngineCore {
 
     fn ui_state(&self, phase: &str, status: &str) {
         if let Some(call) = self.call.as_ref() {
+            crate::zcall_debug!(
+                "[zcall-engine] ui state: phase={phase}, status={status}, call={}, call_phase={:?}",
+                call.id,
+                call.phase
+            );
             self.ui_message(&self.ui_state_value(phase, status, call));
         }
     }
@@ -6687,16 +6991,30 @@ impl EngineCore {
 
     fn ui_message(&self, message: &Value) {
         if let Some(ui) = self.ui.as_ref() {
+            crate::zcall_debug!(
+                "[zcall-engine] -> UI: type={}",
+                message.get("type").and_then(Value::as_str).unwrap_or("?")
+            );
             ui.send_message(message);
         }
     }
 
     fn emit(&mut self, frame: Value) {
+        if crate::logging::debug_enabled() {
+            let frame_type = frame.get("type").and_then(Value::as_str).unwrap_or("?");
+            let command = frame
+                .get("command")
+                .map_or_else(|| "?".into(), std::string::ToString::to_string);
+            let bytes = serde_json::to_string(&frame).map_or(0, |text| text.len());
+            crate::zcall_debug!(
+                "[zcall-engine] emit frame type={frame_type} command={command} bytes={bytes}"
+            );
+        }
         self.outgoing_frames.push(frame);
     }
 
     fn log(message: &str) {
-        crate::zcall_log!("{message}");
+        crate::zcall_log!("[zcall-engine] {message}");
     }
 }
 

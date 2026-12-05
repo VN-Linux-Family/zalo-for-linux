@@ -172,6 +172,12 @@ impl ScreenCapture {
         let (status_tx, status) = std::sync::mpsc::sync_channel(4);
         let bitrate = bitrate.clamp(250_000, 3_000_000);
         let max_short = max_short.clamp(0, 2160);
+        crate::zcall_log!(
+            "[zcall-screen] starting capture: backend={}, fps={}, bitrate={}bps, max_short={max_short}, source={source:?}",
+            if x11::is_x11_session() { "x11" } else { "wayland-portal" },
+            fps,
+            bitrate
+        );
 
         let worker = thread::Builder::new()
             .name("zcall-screen".into())
@@ -237,6 +243,7 @@ impl ScreenCapture {
 
     /// Force the encoder to restart at the next frame so the SFU can decode it.
     pub fn request_keyframe(&self) {
+        crate::zcall_trace!("[zcall-screen] keyframe requested");
         self.force_keyframe.store(true, Ordering::Release);
     }
 
@@ -423,6 +430,8 @@ fn encode_frames<F: RawFrameSource>(
     let mut ready_notified = false;
 
     let mut first_encoded_logged = false;
+    let mut encoded_since_report = 0u64;
+    let mut last_report = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
         let frame = match frames.recv_timeout(Duration::from_millis(100)) {
             Ok(frame) => frame,
@@ -481,6 +490,20 @@ fn encode_frames<F: RawFrameSource>(
         convert_ema_ms = update_ema(convert_ema_ms, convert_ms);
         h264_ema_ms = update_ema(h264_ema_ms, h264_ms);
         encode_ema_ms = update_ema(encode_ema_ms, encode_ms);
+        encoded_since_report += 1;
+        if last_report.elapsed() >= Duration::from_secs(5) {
+            let seconds = last_report.elapsed().as_secs_f64().max(0.001);
+            crate::zcall_log!(
+                "[zcall-screen] encode stats: {}x{}, +{} frames in {:.1}s ({:.1} fps), target_fps={active_fps}, cpu_fps={cpu_fps}, convert_ema={convert_ema_ms:.2}ms, h264_ema={h264_ema_ms:.2}ms, total_ema={encode_ema_ms:.2}ms",
+                dimensions.0,
+                dimensions.1,
+                encoded_since_report,
+                seconds,
+                encoded_since_report as f64 / seconds
+            );
+            encoded_since_report = 0;
+            last_report = std::time::Instant::now();
+        }
         if last_evaluation.elapsed() >= Duration::from_secs(2) {
             update_cpu_fps(&mut cpu_fps, &mut good_since, encode_ema_ms, active_fps);
             last_evaluation = std::time::Instant::now();

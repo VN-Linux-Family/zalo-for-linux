@@ -48,6 +48,10 @@ impl FrameParser {
             if let Some(nl) = self.buf.find('\n') {
                 let first = self.buf[..nl].trim().to_string();
                 if !first.is_empty() && !first.chars().all(|c| c.is_ascii_hexdigit() || c == '$') {
+                    crate::zcall_debug!(
+                        "[zcall-proto] call-v2 token frame received ({} bytes)",
+                        first.len()
+                    );
                     events.push(FrameEvent::Token(first));
                     self.buf = self.buf[nl + 1..].to_string();
                 }
@@ -139,11 +143,17 @@ impl FrameParser {
         if !self.chunks.contains_key(&id) && self.chunks.len() >= 128 {
             return Err("too many incomplete call-v2 multipart frames".into());
         }
+        let is_new = !self.chunks.contains_key(&id);
         let assembly = self.chunks.entry(id).or_insert_with(|| ChunkAssembly {
             total,
             parts: vec![None; total],
             received_bytes: 0,
         });
+        if is_new {
+            crate::zcall_debug!(
+                "[zcall-proto] call-v2 multipart frame {id} started ({total} chunk(s))"
+            );
+        }
         if assembly.total != total {
             self.chunks.remove(&id);
             return Err("inconsistent call-v2 multipart chunk count".into());
@@ -164,7 +174,12 @@ impl FrameParser {
 
         if assembly.parts.iter().all(Option::is_some) {
             let assembly = self.chunks.remove(&id).expect("completed assembly exists");
-            Ok(Some(assembly.parts.into_iter().flatten().collect()))
+            let assembled: String = assembly.parts.into_iter().flatten().collect();
+            crate::zcall_debug!(
+                "[zcall-proto] call-v2 multipart frame {id} assembled ({} hex chars)",
+                assembled.len()
+            );
+            Ok(Some(assembled))
         } else {
             Ok(None)
         }

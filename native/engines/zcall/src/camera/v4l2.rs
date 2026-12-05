@@ -50,9 +50,17 @@ pub(super) fn open_camera_device(
     for path in candidates {
         match try_open_camera_device(&path, width, height) {
             Ok((device, actual_width, actual_height, stride)) => {
+                crate::zcall_log!(
+                    "[zcall-camera] V4L2 device selected: {path}, {}x{}, stride={stride}",
+                    actual_width,
+                    actual_height
+                );
                 return Ok((device, path, actual_width, actual_height, stride));
             }
-            Err(error) => errors.push(error),
+            Err(error) => {
+                crate::zcall_debug!("[zcall-camera] V4L2 candidate {path} rejected: {error}");
+                errors.push(error);
+            }
         }
     }
     if errors.is_empty() {
@@ -119,6 +127,11 @@ pub(super) fn start_v4l2(
     {
         let (device, path, actual_width, actual_height, stride) =
             open_camera_device(device_path, width, height)?;
+        crate::zcall_log!(
+            "[zcall-camera] V4L2 stream opening: path={path}, {}x{}, stride={stride}, requested_fps={fps}, bitrate={bitrate}bps",
+            actual_width,
+            actual_height
+        );
 
         let frame_context = CameraFrameContext {
             config: EncoderConfig::new()
@@ -137,6 +150,10 @@ pub(super) fn start_v4l2(
         };
         let mut stream = MmapStream::with_buffers(&device, Type::VideoCapture, 4)
             .map_err(|error| format!("Create V4L2 stream {path}: {error}"))?;
+        crate::zcall_log!(
+            "[zcall-camera] V4L2 mmap stream ready: path={path}, buffers=4, encoder=OpenH264 baseline, intra_period={} frames",
+            fps.clamp(5, 30) * 2
+        );
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let force_keyframe = Arc::new(AtomicBool::new(false));
@@ -148,10 +165,17 @@ pub(super) fn start_v4l2(
             .name("zcall-camera".into())
             .spawn(move || {
                 let mut encoder: Option<Encoder> = None;
+                let mut frame_count = 0u64;
+                crate::zcall_log!("[zcall-camera] V4L2 capture worker started");
 
                 while !worker_stop.load(Ordering::Relaxed) {
                     match stream.next() {
                         Ok((data, _metadata)) => {
+                            frame_count += 1;
+                            crate::zcall_trace!(
+                                "[zcall-camera] V4L2 frame {frame_count}: {} bytes",
+                                data.len()
+                            );
                             if !encode_camera_frame(
                                 data,
                                 &mut encoder,
@@ -170,11 +194,16 @@ pub(super) fn start_v4l2(
                         }
                     }
                 }
+                crate::zcall_log!(
+                    "[zcall-camera] V4L2 capture worker ended after {frame_count} frame(s), stop_requested={}",
+                    worker_stop.load(Ordering::Relaxed)
+                );
                 worker_finished.store(true, Ordering::Release);
             })
             .map_err(|error| format!("Start camera worker: {error}"))?;
 
         Ok(CameraCapture {
+            backend: "v4l2",
             stop,
             force_keyframe,
             frames,

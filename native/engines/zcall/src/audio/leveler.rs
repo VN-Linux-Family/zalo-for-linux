@@ -126,7 +126,7 @@ impl MicLeveler {
                 let held_pct = 100 * self.held_frames / LOG_EVERY;
                 let speech_pct = 100 * self.speech_frames / LOG_EVERY;
                 crate::zcall_log!(
-                    "[audio-io] mic level: noise {:.0} dBFS, speech {:.0} dBFS, gain +{:.1} dB, speech in {}% of frames (held {}% far end)",
+                    "[zcall-audio] mic level: noise {:.0} dBFS, speech {:.0} dBFS, gain +{:.1} dB, speech in {}% of frames (held {}% far end)",
                     self.noise_db,
                     median_speech,
                     self.gain_db,

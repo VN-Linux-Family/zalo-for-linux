@@ -77,11 +77,24 @@ impl Playout {
             jb.set_min_target(self.min_target);
             self.streams.insert(key, Stream { jb, idle_ticks: 0 });
         }
+        crate::zcall_debug!(
+            "[zcall-audio] adding member {key} to playout mix (active={})",
+            self.streams.len()
+        );
         Ok(self.streams.get_mut(&key).expect("inserted above"))
     }
 
     fn retire(&mut self, key: u32) {
         if let Some(s) = self.streams.remove(&key) {
+            let stats = s.jb.stats();
+            crate::zcall_debug!(
+                "[zcall-audio] retiring member {key}: rx={}, played={}, plc={}, late_drop={}, underrun={}",
+                stats.rx_packets,
+                stats.played_frames,
+                stats.plc_frames,
+                stats.late_dropped,
+                stats.underrun_count
+            );
             let st = s.jb.stats();
             self.retired.rx_packets += st.rx_packets;
             self.retired.played_frames += st.played_frames;
@@ -104,7 +117,9 @@ impl Playout {
                 s.idle_ticks = 0;
                 s.jb.push(idx, opus_data);
             }
-            Err(e) => eprintln!("[audio-io] fault: speaker: jitter buffer init failed: {e}"),
+            Err(e) => {
+                crate::zcall_log!("[zcall-audio] jitter buffer init failed for member {ssrc}: {e}")
+            }
         }
     }
 

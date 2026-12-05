@@ -36,6 +36,12 @@ impl CameraCapture {
             .lock()
             .map_err(|_| "Camera portal request lock was poisoned".to_owned())?;
         let runtime = portal_runtime()?;
+        crate::zcall_log!(
+            "[zcall-camera] requesting XDG Camera portal access (requested={}x{}@{}fps)",
+            width,
+            height,
+            fps
+        );
         let remote_fd = runtime.block_on(async {
             let camera = ashpd::desktop::camera::Camera::new()
                 .await
@@ -58,9 +64,10 @@ impl CameraCapture {
                 .open_pipe_wire_remote(OpenPipeWireRemoteOptions::default())
                 .await
                 .map_err(|error| format!("Open portal PipeWire camera remote: {error}"))?;
+            crate::zcall_log!("[zcall-camera] XDG Camera portal granted a PipeWire remote");
             Ok::<_, String>(fd)
         })?;
         let remote = PipeWireRemote::from_fd(remote_fd, PIPEWIRE_ID_ANY);
-        Self::start_pipewire_remote(remote, None, width, height, fps, bitrate)
+        Self::start_pipewire_remote(remote, None, width, height, fps, bitrate, "pipewire-portal")
     }
 }

@@ -16,3 +16,21 @@ pub mod video;
 macro_rules! zcall_log {
     ($($arg:tt)*) => { $crate::logging::log(format_args!($($arg)*)) };
 }
+
+#[macro_export]
+macro_rules! zcall_debug {
+    ($($arg:tt)*) => {
+        if $crate::logging::debug_enabled() {
+            $crate::logging::debug(format_args!($($arg)*));
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! zcall_trace {
+    ($($arg:tt)*) => {
+        if $crate::logging::trace_enabled() {
+            $crate::logging::trace(format_args!($($arg)*));
+        }
+    };
+}

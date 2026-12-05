@@ -963,6 +963,10 @@ impl RtcpFeedback {
         let mut offset = 0usize;
         while offset + 4 <= compound.len() {
             if compound[offset] >> 6 != 2 {
+                crate::zcall_debug!(
+                    "[zcall-proto] RTCP parse stopped at offset {offset}: version {} != 2",
+                    compound[offset] >> 6
+                );
                 break;
             }
             let len = (usize::from(u16::from_be_bytes([
@@ -971,6 +975,10 @@ impl RtcpFeedback {
             ])) + 1)
                 * 4;
             if len < 4 || offset + len > compound.len() {
+                crate::zcall_debug!(
+                    "[zcall-proto] RTCP parse stopped at offset {offset}: invalid packet length {len} for {} bytes",
+                    compound.len()
+                );
                 break;
             }
             let packet = &compound[offset..offset + len];

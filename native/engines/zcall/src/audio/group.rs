@@ -93,10 +93,18 @@ impl GroupAudioMixer {
                 self.retire(oldest);
             }
         }
+        let is_new = !self.members.contains_key(&ssrc);
+        if is_new {
+            crate::zcall_debug!(
+                "[zcall-audio] group member {ssrc} joining the mixer (members={})",
+                self.members.len() + 1
+            );
+        }
         let member = if let Some(member) = self.members.get_mut(&ssrc) {
             member
         } else {
             let Ok(mut jitter) = JitterBuffer::new(16_000, 1, GROUP_JITTER_DEPTH) else {
+                crate::zcall_log!("[zcall-audio] group member {ssrc}: jitter buffer init failed");
                 return false;
             };
             jitter.set_min_target(GROUP_MIN_TARGET);
@@ -209,6 +217,15 @@ impl GroupAudioMixer {
     fn retire(&mut self, ssrc: u32) {
         if let Some(member) = self.members.remove(&ssrc) {
             let stats = member.jitter.stats();
+            crate::zcall_debug!(
+                "[zcall-audio] group member {ssrc} left the mixer: rx={}, played={}, plc={}, late_drop={}, underrun={}, remaining={}",
+                stats.rx_packets,
+                stats.played_frames,
+                stats.plc_frames,
+                stats.late_dropped,
+                stats.underrun_count,
+                self.members.len()
+            );
             self.retired.rx_packets += stats.rx_packets;
             self.retired.played_frames += stats.played_frames;
             self.retired.plc_frames += stats.plc_frames;

@@ -14,7 +14,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn zalo_main_js_path() -> PathBuf {
     if let Ok(path) = env::var("ZALO_MAIN_JS") {
@@ -56,9 +56,13 @@ fn main() {
     }
 
     let options = parse_runtime_options(&args);
+    if options.verbose {
+        env::set_var("ZCALL_LOG_LEVEL", "debug");
+    }
     let log_file = setup_log_file();
-    log_startup(log_file.as_ref(), &options);
     zcall::logging::init(log_file.as_ref().and_then(|file| file.try_clone().ok()));
+    log_startup(log_file.as_ref(), &options);
+    log_process_environment(log_file.as_ref(), &args);
     log_runtime_environment(log_file.as_ref());
 
     let main_js = zalo_main_js_path();
@@ -74,6 +78,9 @@ fn handle_early_args(args: &[String]) -> bool {
         println!("zcall - native Zalo call signaling/media engine");
         println!("Usage: zcall [--recv PATH] [--send PATH] [--send-udp] [--group] [--verbose]");
         println!("       zcall --check");
+        println!("Logging: ZCALL_LOG_DIR=<dir> writes zcall-YYYYMMDD.log;");
+        println!("         ZCALL_LOG_LEVEL=off|info|debug|trace (default debug).");
+        println!("         Tokens, keys, session/account IDs and raw payloads are redacted.");
         return true;
     }
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
@@ -155,7 +162,7 @@ fn parse_runtime_options(args: &[String]) -> RuntimeOptions {
 
 fn setup_log_file() -> Option<File> {
     let log_dir = env::var("ZCALL_LOG_DIR").ok()?;
-    let filename = format!("native-engine-{}.log", chrono_timestamp_date());
+    let filename = format!("zcall-{}.log", chrono_timestamp_date());
     OpenOptions::new()
         .create(true)
         .append(true)
@@ -164,32 +171,120 @@ fn setup_log_file() -> Option<File> {
 }
 
 fn log_startup(log_file: Option<&File>, options: &RuntimeOptions) {
+    let log_path = log_file_path();
     log(
         log_file,
         &format!(
-            "Starting native zcall Rust engine: send_udp={}, group={}, sockets: recv={}, send={}",
-            options.send_udp, options.is_group, options.recv_path, options.send_path
+            "Starting native zcall Rust engine v{} (pid={}, exe={}, cwd={})",
+            env!("CARGO_PKG_VERSION"),
+            std::process::id(),
+            env::current_exe()
+                .map(|path| zcall::logging::redact_path(&path.display().to_string()))
+                .unwrap_or_else(|_| "unknown".into()),
+            env::current_dir()
+                .map(|path| zcall::logging::redact_path(&path.display().to_string()))
+                .unwrap_or_else(|_| "unknown".into())
+        ),
+    );
+    log(
+        log_file,
+        &format!(
+            "engine options: send_udp={}, group={}, verbose={}, log_level={}, log_file={}",
+            options.send_udp,
+            options.is_group,
+            options.verbose,
+            zcall::logging::level_name(),
+            if log_path.is_some() {
+                "enabled"
+            } else {
+                "stderr-only"
+            }
+        ),
+    );
+    log(
+        log_file,
+        &format!(
+            "signal sockets: recv={}, send={}",
+            options.recv_path, options.send_path
+        ),
+    );
+}
+
+fn log_process_environment(log_file: Option<&File>, args: &[String]) {
+    let redacted_args = args
+        .iter()
+        .map(|arg| zcall::logging::redact_path(arg))
+        .collect::<Vec<_>>();
+    log(log_file, &format!("argv: {redacted_args:?}"));
+    log(
+        log_file,
+        &format!(
+            "log mode: level={}, env={:?}",
+            zcall::logging::level_name(),
+            env::var("ZCALL_LOG_LEVEL").ok()
         ),
     );
 }
 
 fn log_runtime_environment(log_file: Option<&File>) {
+    let present = |name: &str| env::var_os(name).is_some();
+    let value = |name: &str| env::var(name).ok();
     log(
         log_file,
         &format!(
-            "runtime env: session_type={:?}, wayland_display={}, display={}, ui_port_present={}, ui_token_present={}",
-            env::var("XDG_SESSION_TYPE").ok(),
-            env::var_os("WAYLAND_DISPLAY").is_some(),
-            env::var_os("DISPLAY").is_some(),
-            env::var_os("ZCALL_UI_PORT").is_some(),
-            env::var_os("ZCALL_UI_TOKEN").is_some()
+            "runtime env: session_type={:?}, wayland_display={:?}, display={:?}, tmpdir_present={}, home_present={}",
+            value("XDG_SESSION_TYPE"),
+            value("WAYLAND_DISPLAY"),
+            value("DISPLAY"),
+            present("TMPDIR"),
+            present("HOME")
+        ),
+    );
+    log(
+        log_file,
+        &format!(
+            "runtime env: zalo_main_js_present={}, zalo_linux_dir_present={}, user_data_dir_present={}",
+            present("ZALO_MAIN_JS"),
+            present("ZALO_LINUX_DIR"),
+            present("ZALO_USER_DATA_DIR")
+        ),
+    );
+    log(
+        log_file,
+        &format!(
+            "runtime switches: media={:?}, send_udp={:?}, group={:?}, verbose={:?}, log_dir_present={}",
+            value("ZCALL_MEDIA"),
+            value("ZCALL_SEND_UDP"),
+            value("ZCALL_GROUP"),
+            value("ZCALL_VERBOSE"),
+            present("ZCALL_LOG_DIR")
+        ),
+    );
+    log(
+        log_file,
+        &format!(
+            "ui transport: port_present={}, token_present={}",
+            present("ZCALL_UI_PORT"),
+            present("ZCALL_UI_TOKEN")
         ),
     );
 }
 
+fn log_file_path() -> Option<PathBuf> {
+    env::var("ZCALL_LOG_DIR")
+        .ok()
+        .map(|dir| PathBuf::from(dir).join(format!("zcall-{}.log", chrono_timestamp_date())))
+}
+
 fn load_transport_key(main_js: &Path, log_file: Option<&File>) -> [u8; 16] {
     match load_callv2_key(main_js) {
-        Ok(key) => key,
+        Ok(key) => {
+            log(
+                log_file,
+                &format!("call-v2 transport key loaded ({} bytes)", key.len()),
+            );
+            key
+        }
         Err(error) => {
             log(
                 log_file,
@@ -203,7 +298,13 @@ fn load_transport_key(main_js: &Path, log_file: Option<&File>) -> [u8; 16] {
 
 fn connect_socket(path: &str, socket_name: &str, log_file: Option<&File>) -> UnixStream {
     match UnixStream::connect(path) {
-        Ok(stream) => stream,
+        Ok(stream) => {
+            log(
+                log_file,
+                &format!("connected {socket_name} signaling socket {path}"),
+            );
+            stream
+        }
         Err(error) => {
             log(
                 log_file,
@@ -229,6 +330,47 @@ fn register_shutdown_signals(log_file: Option<&File>) -> Arc<AtomicBool> {
     shutdown
 }
 
+#[derive(Default, Clone, Copy)]
+struct LoopStats {
+    read_bytes: u64,
+    json_frames: u64,
+    raw_frames: u64,
+    token_frames: u64,
+    parse_errors: u64,
+    acks: u64,
+    queued_frames: u64,
+    written_frames: u64,
+    written_bytes: u64,
+}
+
+impl LoopStats {
+    fn delta(self, previous: Self) -> Self {
+        Self {
+            read_bytes: self.read_bytes - previous.read_bytes,
+            json_frames: self.json_frames - previous.json_frames,
+            raw_frames: self.raw_frames - previous.raw_frames,
+            token_frames: self.token_frames - previous.token_frames,
+            parse_errors: self.parse_errors - previous.parse_errors,
+            acks: self.acks - previous.acks,
+            queued_frames: self.queued_frames - previous.queued_frames,
+            written_frames: self.written_frames - previous.written_frames,
+            written_bytes: self.written_bytes - previous.written_bytes,
+        }
+    }
+
+    fn active(self) -> bool {
+        self.read_bytes > 0
+            || self.json_frames > 0
+            || self.raw_frames > 0
+            || self.token_frames > 0
+            || self.parse_errors > 0
+            || self.acks > 0
+            || self.queued_frames > 0
+            || self.written_frames > 0
+            || self.written_bytes > 0
+    }
+}
+
 fn run_engine(
     options: &RuntimeOptions,
     key: [u8; 16],
@@ -236,13 +378,34 @@ fn run_engine(
     send_stream: UnixStream,
     log_file: Option<&File>,
 ) {
-    let _ = recv_stream.set_nonblocking(true);
-    let _ = send_stream.set_nonblocking(true);
+    if let Err(error) = recv_stream.set_nonblocking(true) {
+        log(
+            log_file,
+            &format!("could not set recv socket nonblocking: {error}"),
+        );
+    }
+    if let Err(error) = send_stream.set_nonblocking(true) {
+        log(
+            log_file,
+            &format!("could not set send socket nonblocking: {error}"),
+        );
+    }
 
     let running = Arc::new(AtomicBool::new(true));
     let shutdown = register_shutdown_signals(log_file);
     let ui = TcpUiTransport::connect_from_env()
         .map(|transport| Box::new(transport) as Box<dyn zcall::ui::UiTransport>);
+    if ui.is_some() {
+        log(
+            log_file,
+            "UI transport attached; call window actions are live",
+        );
+    } else {
+        log(
+            log_file,
+            "UI transport unavailable; call actions stay headless",
+        );
+    }
     let mut engine = EngineCore::new(options.send_udp, options.is_group, ui);
     engine.start();
 
@@ -251,6 +414,10 @@ fn run_engine(
     let mut recv_stream = recv_stream;
     let mut read_buf = [0u8; 8192];
     let mut pending_frames = VecDeque::new();
+    let loop_started = Instant::now();
+    let mut stats = LoopStats::default();
+    let mut last_reported = LoopStats::default();
+    let mut last_report = Instant::now();
 
     while running.load(Ordering::Relaxed)
         && !shutdown.load(Ordering::Relaxed)
@@ -263,32 +430,85 @@ fn run_engine(
             &mut engine,
             options.verbose,
             log_file,
+            &mut stats,
         ) {
             break;
         }
 
         engine.poll_ui_actions();
-        enqueue_outgoing_frames(
+        stats.queued_frames += enqueue_outgoing_frames(
             &mut engine,
             &mut pending_frames,
             &key,
             options.verbose,
             log_file,
-        );
-        write_pending_frames(&mut pending_frames, &mut recv_stream, log_file);
+        ) as u64;
+        write_pending_frames(&mut pending_frames, &mut recv_stream, log_file, &mut stats);
+        if last_report.elapsed() >= Duration::from_secs(5) {
+            let delta = stats.delta(last_reported);
+            if delta.active() || !pending_frames.is_empty() {
+                log(
+                    log_file,
+                    &format!(
+                        "loop stats (last {}s): read={} bytes (json={}, raw={}, token={}, errors={}), acks={}, queued={}, written={} frames/{} bytes, pending={}",
+                        last_report.elapsed().as_secs(),
+                        delta.read_bytes,
+                        delta.json_frames,
+                        delta.raw_frames,
+                        delta.token_frames,
+                        delta.parse_errors,
+                        delta.acks,
+                        delta.queued_frames,
+                        delta.written_frames,
+                        delta.written_bytes,
+                        pending_frames.len()
+                    ),
+                );
+                last_reported = stats;
+            }
+            last_report = Instant::now();
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
 
+    let exit_reason = if shutdown.load(Ordering::Relaxed) {
+        "shutdown signal"
+    } else if engine.exit_requested() {
+        "Zalo requested exit"
+    } else if running.load(Ordering::Relaxed) {
+        "send socket closed or failed"
+    } else {
+        "running flag cleared"
+    };
+    log(
+        log_file,
+        &format!("engine loop ending: reason={exit_reason}"),
+    );
     engine.hangup("engine_exit");
-    enqueue_outgoing_frames(
+    stats.queued_frames += enqueue_outgoing_frames(
         &mut engine,
         &mut pending_frames,
         &key,
         options.verbose,
         log_file,
+    ) as u64;
+    write_pending_frames(&mut pending_frames, &mut recv_stream, log_file, &mut stats);
+    log(
+        log_file,
+        &format!(
+            "zcall engine shutdown complete: uptime={}s, read={} bytes, frames_in={}/{}/{}, parse_errors={}, acks={}, frames_out={}/{} bytes, pending={}",
+            loop_started.elapsed().as_secs(),
+            stats.read_bytes,
+            stats.json_frames,
+            stats.raw_frames,
+            stats.token_frames,
+            stats.parse_errors,
+            stats.acks,
+            stats.written_frames,
+            stats.written_bytes,
+            pending_frames.len()
+        ),
     );
-    write_pending_frames(&mut pending_frames, &mut recv_stream, log_file);
-    log(log_file, "zcall engine shutdown complete.");
 }
 
 fn read_zalo_frames(
@@ -298,6 +518,7 @@ fn read_zalo_frames(
     engine: &mut EngineCore,
     verbose: bool,
     log_file: Option<&File>,
+    stats: &mut LoopStats,
 ) -> bool {
     match stream.read(read_buf) {
         Ok(0) => {
@@ -305,11 +526,21 @@ fn read_zalo_frames(
             false
         }
         Ok(bytes_read) => {
+            stats.read_bytes += bytes_read as u64;
+            zcall::zcall_trace!("signaling read {bytes_read} bytes");
             for event in parser.push(&read_buf[..bytes_read]) {
                 match event {
                     FrameEvent::Json(value) => {
+                        stats.json_frames += 1;
                         if verbose {
-                            log(log_file, &format!("<- Zalo JSON: {value}"));
+                            let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("?");
+                            let command = value
+                                .get("command")
+                                .map_or_else(|| "?".into(), std::string::ToString::to_string);
+                            log(
+                                log_file,
+                                &format!("<- Zalo JSON: type={kind}, command={command}"),
+                            );
                         }
                         engine.on_zalo_frame(&value);
                         // Zalo's unix-socket send queue releases one message
@@ -318,21 +549,31 @@ fn read_zalo_frames(
                         if !write_zalo_ack(stream, log_file) {
                             return false;
                         }
+                        stats.acks += 1;
                     }
                     FrameEvent::Raw(raw) => {
+                        stats.raw_frames += 1;
                         if verbose {
                             log(log_file, &format!("<- Zalo RAW: {raw}"));
                         }
                     }
                     FrameEvent::Error(error) => {
+                        stats.parse_errors += 1;
                         log(log_file, &format!("Frame parse error: {error}"));
                     }
-                    FrameEvent::Token(_) => {}
+                    FrameEvent::Token(token) => {
+                        stats.token_frames += 1;
+                        zcall::zcall_debug!(
+                            "<- Zalo token frame: {}",
+                            zcall::logging::redact(&token)
+                        );
+                    }
                 }
             }
             true
         }
         Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock => true,
+        Err(ref error) if error.kind() == std::io::ErrorKind::Interrupted => true,
         Err(error) => {
             log(
                 log_file,
@@ -367,6 +608,7 @@ fn write_zalo_ack(stream: &mut UnixStream, log_file: Option<&File>) -> bool {
             }
         }
     }
+    zcall::zcall_trace!("sent send-channel ack");
     true
 }
 
@@ -390,7 +632,8 @@ fn enqueue_outgoing_frames(
     key: &[u8; 16],
     verbose: bool,
     log_file: Option<&File>,
-) {
+) -> usize {
+    let mut queued = 0usize;
     for frame in engine.poll_outgoing_frames() {
         let frame_type = frame
             .get("type")
@@ -410,12 +653,20 @@ fn enqueue_outgoing_frames(
             );
         }
         if verbose {
-            log(log_file, &format!("-> Zalo JSON: {frame}"));
+            log(
+                log_file,
+                &format!("-> Zalo JSON: type={frame_type}, command={command}"),
+            );
         }
-        pending.push_back(PendingFrame {
-            bytes: format_outgoing_frames(&frame, key),
-            written: 0,
-        });
+        let bytes = format_outgoing_frames(&frame, key);
+        zcall::zcall_debug!(
+            "queued call-v2 frame: type={}, command={}, encoded={} bytes",
+            frame_type,
+            command,
+            bytes.len()
+        );
+        pending.push_back(PendingFrame { bytes, written: 0 });
+        queued += 1;
     }
     // A peer that has not drained for minutes must not grow the queue forever.
     // Keep the partially written head intact; drop only unsent frames.
@@ -427,16 +678,22 @@ fn enqueue_outgoing_frames(
             &format!("dropped {dropped} stale call-v2 frame(s) under write backpressure"),
         );
     }
+    queued
 }
 
 fn write_pending_frames(
     pending: &mut VecDeque<PendingFrame>,
     stream: &mut UnixStream,
     log_file: Option<&File>,
+    stats: &mut LoopStats,
 ) {
     while let Some(frame) = pending.front_mut() {
+        let frame_len = frame.bytes.len();
         match write_pending_frame(stream, frame, log_file) {
             WriteOutcome::Complete => {
+                stats.written_frames += 1;
+                stats.written_bytes += frame_len as u64;
+                zcall::zcall_trace!("wrote call-v2 frame ({frame_len} bytes)");
                 pending.pop_front();
             }
             WriteOutcome::Blocked => return,
@@ -473,16 +730,10 @@ fn write_pending_frame(
     WriteOutcome::Complete
 }
 
-fn log(file_opt: Option<&File>, msg: &str) {
-    let time = chrono_timestamp_time();
-    let line = format!("{time} [zcall-rust] {msg}\n");
-    if let Some(file) = file_opt {
-        let mut f = file;
-        let _ = f.write_all(line.as_bytes());
-        let _ = f.flush();
-    } else {
-        eprint!("{line}");
-    }
+fn log(_file_opt: Option<&File>, msg: &str) {
+    // All subsystems share one writer and one line format. `init` runs before
+    // the first call, so startup diagnostics land in the same native log.
+    zcall::logging::log(format_args!("[zcall-main] {msg}"));
 }
 
 fn chrono_timestamp_date() -> String {
@@ -531,18 +782,6 @@ fn chrono_timestamp_date() -> String {
     }
     let day = d + 1;
     format!("{year:04}{month:02}{day:02}")
-}
-
-fn chrono_timestamp_time() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = now.as_secs() % 86400;
-    let h = secs / 3600;
-    let m = (secs % 3600) / 60;
-    let s = secs % 60;
-    let ms = now.subsec_millis();
-    format!("{h:02}:{m:02}:{s:02}.{ms:03}")
 }
 
 #[cfg(test)]

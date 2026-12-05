@@ -35,6 +35,10 @@ impl PipeWireRecorder {
             .property("object.serial")
             .unwrap_or_default()
             .to_owned();
+        crate::zcall_debug!(
+            "[zcall-audio] PipeWire microphone node: id={node_id}, requested={device:?}, default={default_source:?}, name={:?}, serial={target_serial:?}",
+            selected.property("node.name")
+        );
         drop(discovery);
 
         let caps = AudioFormatCaps {
@@ -69,6 +73,9 @@ impl PipeWireRecorder {
             .map_err(|error| format!("connect PipeWire capture source: {error}"))?;
         let stream = PipeWireStream::connect_audio_with_options(remote, &caps, &options)
             .map_err(|error| format!("open PipeWire microphone stream: {error}"))?;
+        crate::zcall_debug!(
+            "[zcall-audio] PipeWire microphone stream ready: rate=48000, channels=2, format=F32P, target={node_id}"
+        );
         Ok(Self {
             stream,
             pending: Vec::with_capacity(8192),
@@ -377,6 +384,10 @@ impl PipeWirePlayer {
         let selected =
             selected_audio_global(&globals, device, "Audio/Sink", default_sink.as_deref())?;
         let node_id = selected.id;
+        crate::zcall_debug!(
+            "[zcall-audio] PipeWire playback node: id={node_id}, requested={device:?}, default={default_sink:?}, name={:?}",
+            selected.property("node.name")
+        );
         let target_object = selected
             .target_object()
             .map_or_else(|| node_id.to_string(), str::to_owned);
@@ -416,6 +427,9 @@ impl PipeWirePlayer {
             .map_err(|error| format!("connect PipeWire playback: {error}"))?;
         let stream = PipeWireStream::connect_audio_playback(remote, &caps, &options)
             .map_err(|error| format!("open PipeWire playback stream: {error}"))?;
+        crate::zcall_debug!(
+            "[zcall-audio] PipeWire playback stream ready: rate=48000, channels=1, format=F32P, target={node_id}"
+        );
         Ok(Self {
             stream,
             converted: Vec::with_capacity(3_840),

@@ -43,7 +43,7 @@ impl TcpUiTransport {
         {
             Some(port) if port != 0 => port,
             _ => {
-                crate::zcall_log!("[zcall-rust] ZCALL_UI_PORT is missing; the frontend listener was not ready before helper startup");
+                crate::zcall_log!("[zcall-ui] ZCALL_UI_PORT is missing; the frontend listener was not ready before helper startup");
                 return None;
             }
         };
@@ -51,7 +51,7 @@ impl TcpUiTransport {
             Ok(token) if !token.is_empty() => token,
             _ => {
                 crate::zcall_log!(
-                    "[zcall-rust] ZCALL_UI_TOKEN is missing; refusing unauthenticated UI transport"
+                    "[zcall-ui] ZCALL_UI_TOKEN is missing; refusing unauthenticated UI transport"
                 );
                 return None;
             }
@@ -59,7 +59,7 @@ impl TcpUiTransport {
         match Self::connect_retrying(port, &token) {
             Ok(transport) => Some(transport),
             Err(error) => {
-                crate::zcall_log!("[zcall-rust] call UI reconnect worker failed: {error}");
+                crate::zcall_log!("[zcall-ui] call UI reconnect worker failed: {error}");
                 None
             }
         }
@@ -143,7 +143,7 @@ fn connect_ui_stream(
         Err(error) => {
             if !*logged_connect_failure {
                 crate::zcall_log!(
-                    "[zcall-rust] waiting for call UI listener on 127.0.0.1:{port}: {error}"
+                    "[zcall-ui] waiting for call UI listener on 127.0.0.1:{port}: {error}"
                 );
                 *logged_connect_failure = true;
             }
@@ -158,7 +158,7 @@ fn connect_ui_stream(
         .and_then(|()| stream.write_all(token.as_bytes()))
         .and_then(|()| stream.write_all(b"\n"))
     {
-        crate::zcall_log!("[zcall-rust] call UI authentication write failed: {error}");
+        crate::zcall_log!("[zcall-ui] call UI authentication write failed: {error}");
         let _ = stream.shutdown(std::net::Shutdown::Both);
         thread::sleep(Duration::from_millis(200));
         return None;
@@ -167,7 +167,7 @@ fn connect_ui_stream(
     let reader_stream = match stream.try_clone() {
         Ok(stream) => stream,
         Err(error) => {
-            crate::zcall_log!("[zcall-rust] call UI reader clone failed: {error}");
+            crate::zcall_log!("[zcall-ui] call UI reader clone failed: {error}");
             let _ = stream.shutdown(std::net::Shutdown::Both);
             thread::sleep(Duration::from_millis(200));
             return None;
@@ -183,7 +183,7 @@ fn connect_ui_stream(
             reader_disconnected.store(true, Ordering::Release);
         });
     if let Err(error) = reader {
-        crate::zcall_log!("[zcall-rust] call UI reader start failed: {error}");
+        crate::zcall_log!("[zcall-ui] call UI reader start failed: {error}");
         let _ = stream.shutdown(std::net::Shutdown::Both);
         thread::sleep(Duration::from_millis(200));
         return None;
@@ -226,7 +226,7 @@ fn reconnect_loop(
         if let Some(state) = last_state.lock().ok().and_then(|state| state.clone()) {
             enqueue_pending(&mut pending, OutboundMessage::Json(state));
         }
-        crate::zcall_log!("[zcall-rust] call UI connected on 127.0.0.1:{port}");
+        crate::zcall_log!("[zcall-ui] call UI connected on 127.0.0.1:{port}");
         let mut write_failed = false;
         while !disconnected.load(Ordering::Acquire) {
             while let Ok(message) = receiver.try_recv() {
@@ -241,7 +241,7 @@ fn reconnect_loop(
                     }
                 };
                 if let Err(error) = result {
-                    crate::zcall_log!("[zcall-rust] call UI socket write failed: {error}");
+                    crate::zcall_log!("[zcall-ui] call UI socket write failed: {error}");
                     if matches!(message, OutboundMessage::Json(_)) {
                         pending.push_front(message);
                     }
@@ -277,6 +277,8 @@ fn enqueue_pending(pending: &mut VecDeque<OutboundMessage>, message: OutboundMes
         OutboundMessage::Binary(header, data) => {
             if pending.len() < 4 {
                 pending.push_back(OutboundMessage::Binary(header, data));
+            } else {
+                crate::zcall_trace!("[zcall-ui] dropping preview frame: pending queue full");
             }
         }
         OutboundMessage::Json(value) => {
@@ -297,6 +299,8 @@ fn enqueue_pending(pending: &mut VecDeque<OutboundMessage>, message: OutboundMes
             }
             if pending.len() < 64 {
                 pending.push_back(OutboundMessage::Json(value));
+            } else {
+                crate::zcall_debug!("[zcall-ui] dropping UI message: pending queue full");
             }
         }
     }
@@ -305,20 +309,47 @@ fn enqueue_pending(pending: &mut VecDeque<OutboundMessage>, message: OutboundMes
 fn reader_loop(stream: TcpStream, incoming: &SyncSender<UiAction>) {
     let mut reader = BufReader::new(stream);
     let mut line = Vec::new();
+    let mut malformed = 0u64;
+    crate::zcall_debug!("[zcall-ui] reader loop started");
     loop {
         line.clear();
         match reader.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(size) if size > MAX_CONTROL_LINE => {}
-            Ok(_) => {
-                if let Ok(action) = serde_json::from_slice::<UiAction>(&line) {
+            Ok(0) => {
+                crate::zcall_log!("[zcall-ui] call window disconnected (EOF)");
+                break;
+            }
+            Err(error) => {
+                crate::zcall_log!("[zcall-ui] call window read failed: {error}");
+                break;
+            }
+            Ok(size) if size > MAX_CONTROL_LINE => {
+                crate::zcall_log!(
+                    "[zcall-ui] dropped oversized control line ({size} bytes, limit={MAX_CONTROL_LINE})"
+                );
+            }
+            Ok(size) => match serde_json::from_slice::<UiAction>(&line) {
+                Ok(action) => {
+                    crate::zcall_trace!(
+                        "[zcall-ui] action received: {} ({} bytes)",
+                        action.action,
+                        size
+                    );
                     if incoming.send(action).is_err() {
                         break;
                     }
                 }
-            }
+                Err(error) => {
+                    malformed += 1;
+                    if malformed <= 3 || malformed.is_power_of_two() {
+                        crate::zcall_log!(
+                                "[zcall-ui] malformed UI JSON line ({size} bytes, #{malformed}): {error}"
+                            );
+                    }
+                }
+            },
         }
     }
+    crate::zcall_debug!("[zcall-ui] reader loop ended (malformed={malformed})");
 }
 
 #[cfg(test)]
@@ -331,7 +362,7 @@ fn writer_loop(mut stream: TcpStream, receiver: &Receiver<OutboundMessage>) {
             }
         };
         if let Err(error) = result {
-            crate::zcall_log!("[zcall-rust] call UI socket write failed: {error}");
+            crate::zcall_log!("[zcall-ui] call UI socket write failed: {error}");
             break;
         }
     }
@@ -348,6 +379,10 @@ impl UiTransport for TcpUiTransport {
     }
 
     fn send_message(&self, message: &Value) {
+        crate::zcall_trace!(
+            "[zcall-ui] send message: {}",
+            message.get("type").and_then(Value::as_str).unwrap_or("?")
+        );
         if let Ok(mut last_state) = self.last_state.lock() {
             match message.get("type").and_then(Value::as_str) {
                 Some("state") => *last_state = Some(message.clone()),
@@ -355,7 +390,9 @@ impl UiTransport for TcpUiTransport {
                 _ => {}
             }
         }
-        let _ = self.outbound.send(OutboundMessage::Json(message.clone()));
+        if let Err(error) = self.outbound.send(OutboundMessage::Json(message.clone())) {
+            crate::zcall_debug!("[zcall-ui] dropping UI message: {error}");
+        }
     }
 
     fn send_video_frame(&self, key: bool, codec: &str, data: &[u8], src: Option<u32>) {
@@ -389,7 +426,16 @@ impl TcpUiTransport {
             .outbound
             .try_send(OutboundMessage::Binary(header, data.to_vec()))
         {
-            Ok(()) | Err(TrySendError::Disconnected(_) | TrySendError::Full(_)) => {}
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                crate::zcall_trace!(
+                    "[zcall-ui] preview frame dropped: outbound queue full ({} bytes)",
+                    data.len()
+                );
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                crate::zcall_debug!("[zcall-ui] preview frame dropped: transport closed");
+            }
         }
     }
 }
