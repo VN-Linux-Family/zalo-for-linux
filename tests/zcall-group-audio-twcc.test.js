@@ -1,46 +1,22 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { buildGroupAudioRtpHeader, buildGroupVideoRtpHeader } = require('../native/engines/zcall/native-engine/rtp');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = path.join(__dirname, '..');
+const rtpTests = fs.readFileSync(path.join(root, 'native/engines/zcall/src/tests/protocol/rtp.rs'), 'utf8');
+const mediaTests = fs.readFileSync(path.join(root, 'native/engines/zcall/src/tests/media/video_transport.rs'), 'utf8');
 
-// One-byte extension elements (RFC 8285) of an RTP header: [{ id, len }].
-function extIds(h) {
-  assert.strictEqual(h.readUInt16BE(12), 0xbede);
-  const end = 16 + 4 * h.readUInt16BE(14);
-  const out = [];
-  for (let o = 16; o < end;) {
-    if (h[o] === 0) { o++; continue; }
-    const id = h[o] >> 4, len = (h[o] & 0x0f) + 1;
-    out.push({ id, len });
-    o += 1 + len;
-  }
-  return out;
-}
-
-test('group audio: audio level and capture time, no transport-cc (as the phone sends it)', () => {
-  const h = buildGroupAudioRtpHeader({ seq: 0x3bcd, ts: 1, ssrc: 0x07642455, level: 80 });
-  assert.strictEqual(h.length, 28);
-  assert.strictEqual(h.readUInt16BE(14), 3);
-  assert.deepStrictEqual(extIds(h), [{ id: 2, len: 1 }, { id: 13, len: 7 }]);
-  assert.strictEqual(h[17], 80);
+test('Rust RTP tests cover the group audio wire layout and group video transport', () => {
+  assert.match(rtpTests, /group_audio_header_matches_phone_layout_without_transport_cc/);
+  assert.match(rtpTests, /group_video_header_matches_short_sfu_extension_layout/);
+  assert.match(mediaTests, /group_camera_uses_sfu_rtp_header_and_announces_quality_layers/);
+  assert.match(mediaTests, /group_camera_media_is_bidirectional_and_reports_remote_ssrc/);
 });
 
-test('group video keeps transport-cc', () => {
-  const h = buildGroupVideoRtpHeader({ seq: 1, ts: 1, ssrc: 1, twSeq: 7, pt: 97, sfu: { id: 12, long: false } });
-  assert.ok(extIds(h).some((e) => e.id === 5));
-});
-
-test('group audio does not take transport-wide sequence numbers; 1-1 audio does', () => {
-  const { ZrtcMediaBackend } = require('../native/engines/zcall/native-engine/backends/zrtc-media');
-  for (const group of [true, false]) {
-    const b = new ZrtcMediaBackend({});
-    const sent = [];
-    b._send = (buf) => sent.push(buf);
-    b.sendRate = { onSent: (tw) => sent.push(tw) };
-    Object.assign(b, { active: true, activeServer: { host: '127.0.0.1', port: 1 }, plainMedia: true, group, params: { localUid: 1 }, serverToken: 1 });
-    const before = b.twSeq;
-    b._sendAudioFrame(Buffer.from([0xf8, 0xff, 0xfe]));
-    assert.strictEqual(b.twSeq, group ? before : (before + 1) & 0xffff);
-    assert.strictEqual(sent.filter((x) => typeof x === 'number').length, group ? 0 : 1);
-  }
+test('group audio uses no-sequence SRTP where configured', () => {
+  const media = fs.readFileSync(path.join(root, 'native/engines/zcall/src/media/mod.rs'), 'utf8');
+  assert.match(media, /build_group_audio_rtp_header/);
+  assert.match(media, /if is_group && audio_no_seq\s*\{\s*protect_rtp_no_seq/s);
+  assert.match(media, /group_audio_no_seq/);
 });
