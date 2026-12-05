@@ -29,11 +29,8 @@ fn configured_level() -> u8 {
             _ => {}
         }
     }
-    if std::env::var("ZCALL_VERBOSE").is_ok_and(|value| !value.is_empty() && value != "0") {
-        LEVEL_DEBUG
-    } else {
-        LEVEL_DEBUG
-    }
+    // Debug is the default; a set ZCALL_VERBOSE only documents intent.
+    LEVEL_DEBUG
 }
 
 /// Human-readable current level, for startup logging.
@@ -66,7 +63,7 @@ pub fn fingerprint(value: &str) -> String {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    format!("{:016x}", hash)
+    format!("{hash:016x}")
 }
 
 /// Redacted identifier: length plus fingerprint, enough to correlate events

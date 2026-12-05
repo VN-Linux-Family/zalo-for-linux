@@ -118,7 +118,7 @@ impl Playout {
                 s.jb.push(idx, opus_data);
             }
             Err(e) => {
-                crate::zcall_log!("[zcall-audio] jitter buffer init failed for member {ssrc}: {e}")
+                crate::zcall_log!("[zcall-audio] jitter buffer init failed for member {ssrc}: {e}");
             }
         }
     }

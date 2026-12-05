@@ -178,12 +178,14 @@ fn log_startup(log_file: Option<&File>, options: &RuntimeOptions) {
             "Starting native zcall Rust engine v{} (pid={}, exe={}, cwd={})",
             env!("CARGO_PKG_VERSION"),
             std::process::id(),
-            env::current_exe()
-                .map(|path| zcall::logging::redact_path(&path.display().to_string()))
-                .unwrap_or_else(|_| "unknown".into()),
-            env::current_dir()
-                .map(|path| zcall::logging::redact_path(&path.display().to_string()))
-                .unwrap_or_else(|_| "unknown".into())
+            env::current_exe().map_or_else(
+                |_| "unknown".into(),
+                |path| zcall::logging::redact_path(&path.display().to_string()),
+            ),
+            env::current_dir().map_or_else(
+                |_| "unknown".into(),
+                |path| zcall::logging::redact_path(&path.display().to_string()),
+            )
         ),
     );
     log(
@@ -371,6 +373,79 @@ impl LoopStats {
     }
 }
 
+fn set_nonblocking(stream: &UnixStream, log_file: Option<&File>, label: &str) {
+    if let Err(error) = stream.set_nonblocking(true) {
+        log(
+            log_file,
+            &format!("could not set {label} socket nonblocking: {error}"),
+        );
+    }
+}
+
+fn report_loop_stats(
+    log_file: Option<&File>,
+    stats: &LoopStats,
+    last_reported: &mut LoopStats,
+    last_report: &mut Instant,
+    pending: usize,
+) {
+    if last_report.elapsed() < Duration::from_secs(5) {
+        return;
+    }
+    let delta = stats.delta(*last_reported);
+    if delta.active() || pending != 0 {
+        log(
+            log_file,
+            &format!(
+                "loop stats (last {}s): read={} bytes (json={}, raw={}, token={}, errors={}), acks={}, queued={}, written={} frames/{} bytes, pending={}",
+                last_report.elapsed().as_secs(),
+                delta.read_bytes,
+                delta.json_frames,
+                delta.raw_frames,
+                delta.token_frames,
+                delta.parse_errors,
+                delta.acks,
+                delta.queued_frames,
+                delta.written_frames,
+                delta.written_bytes,
+                pending
+            ),
+        );
+        *last_reported = *stats;
+    }
+    *last_report = Instant::now();
+}
+
+fn drain_outgoing(
+    engine: &mut EngineCore,
+    pending_frames: &mut VecDeque<PendingFrame>,
+    key: &[u8; 16],
+    verbose: bool,
+    log_file: Option<&File>,
+    recv_stream: &mut UnixStream,
+    stats: &mut LoopStats,
+) {
+    stats.queued_frames +=
+        enqueue_outgoing_frames(engine, pending_frames, key, verbose, log_file) as u64;
+    write_pending_frames(pending_frames, recv_stream, log_file, stats);
+}
+
+fn engine_exit_reason(
+    running: &AtomicBool,
+    shutdown: &AtomicBool,
+    engine: &EngineCore,
+) -> &'static str {
+    if shutdown.load(Ordering::Relaxed) {
+        "shutdown signal"
+    } else if engine.exit_requested() {
+        "Zalo requested exit"
+    } else if running.load(Ordering::Relaxed) {
+        "send socket closed or failed"
+    } else {
+        "running flag cleared"
+    }
+}
+
 fn run_engine(
     options: &RuntimeOptions,
     key: [u8; 16],
@@ -378,18 +453,8 @@ fn run_engine(
     send_stream: UnixStream,
     log_file: Option<&File>,
 ) {
-    if let Err(error) = recv_stream.set_nonblocking(true) {
-        log(
-            log_file,
-            &format!("could not set recv socket nonblocking: {error}"),
-        );
-    }
-    if let Err(error) = send_stream.set_nonblocking(true) {
-        log(
-            log_file,
-            &format!("could not set send socket nonblocking: {error}"),
-        );
-    }
+    set_nonblocking(&recv_stream, log_file, "recv");
+    set_nonblocking(&send_stream, log_file, "send");
 
     let running = Arc::new(AtomicBool::new(true));
     let shutdown = register_shutdown_signals(log_file);
@@ -436,63 +501,40 @@ fn run_engine(
         }
 
         engine.poll_ui_actions();
-        stats.queued_frames += enqueue_outgoing_frames(
+        drain_outgoing(
             &mut engine,
             &mut pending_frames,
             &key,
             options.verbose,
             log_file,
-        ) as u64;
-        write_pending_frames(&mut pending_frames, &mut recv_stream, log_file, &mut stats);
-        if last_report.elapsed() >= Duration::from_secs(5) {
-            let delta = stats.delta(last_reported);
-            if delta.active() || !pending_frames.is_empty() {
-                log(
-                    log_file,
-                    &format!(
-                        "loop stats (last {}s): read={} bytes (json={}, raw={}, token={}, errors={}), acks={}, queued={}, written={} frames/{} bytes, pending={}",
-                        last_report.elapsed().as_secs(),
-                        delta.read_bytes,
-                        delta.json_frames,
-                        delta.raw_frames,
-                        delta.token_frames,
-                        delta.parse_errors,
-                        delta.acks,
-                        delta.queued_frames,
-                        delta.written_frames,
-                        delta.written_bytes,
-                        pending_frames.len()
-                    ),
-                );
-                last_reported = stats;
-            }
-            last_report = Instant::now();
-        }
+            &mut recv_stream,
+            &mut stats,
+        );
+        report_loop_stats(
+            log_file,
+            &stats,
+            &mut last_reported,
+            &mut last_report,
+            pending_frames.len(),
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    let exit_reason = if shutdown.load(Ordering::Relaxed) {
-        "shutdown signal"
-    } else if engine.exit_requested() {
-        "Zalo requested exit"
-    } else if running.load(Ordering::Relaxed) {
-        "send socket closed or failed"
-    } else {
-        "running flag cleared"
-    };
+    let exit_reason = engine_exit_reason(&running, &shutdown, &engine);
     log(
         log_file,
         &format!("engine loop ending: reason={exit_reason}"),
     );
     engine.hangup("engine_exit");
-    stats.queued_frames += enqueue_outgoing_frames(
+    drain_outgoing(
         &mut engine,
         &mut pending_frames,
         &key,
         options.verbose,
         log_file,
-    ) as u64;
-    write_pending_frames(&mut pending_frames, &mut recv_stream, log_file, &mut stats);
+        &mut recv_stream,
+        &mut stats,
+    );
     log(
         log_file,
         &format!(

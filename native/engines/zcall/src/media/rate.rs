@@ -404,27 +404,7 @@ impl SendRateController {
             window.rr_loss.iter().copied().reduce(f64::max)
         };
 
-        let queue_ms =
-            if window.delays_ms.is_empty() {
-                None
-            } else {
-                let mut sorted = window.delays_ms;
-                sorted.sort_unstable();
-                let minimum = sorted[0];
-                self.min_delays.push_back((now_ms, minimum));
-                while self.min_delays.front().is_some_and(|(timestamp, _)| {
-                    now_ms.saturating_sub(*timestamp) > BASE_WINDOW_MS
-                }) {
-                    self.min_delays.pop_front();
-                }
-                let baseline = self
-                    .min_delays
-                    .iter()
-                    .map(|(_, delay)| *delay)
-                    .min()
-                    .unwrap_or(minimum);
-                Some((sorted[sorted.len() / 2] - baseline).max(0))
-            };
+        let queue_ms = self.queue_delay_ms(now_ms, window.delays_ms);
 
         if self.level > self.ceiling {
             self.level = self.ceiling;
@@ -435,37 +415,8 @@ impl SendRateController {
             self.no_feedback.saturating_add(1)
         };
         if !self.fixed && sending_video {
-            let mut down_reason = None;
-            let hold;
-            if self.no_feedback >= FEEDBACK_TIMEOUT_S && self.totals.twcc_packets > 0 {
-                down_reason = Some("transport-cc feedback timeout");
-                self.totals.feedback_timeouts = self.totals.feedback_timeouts.saturating_add(1);
-            } else if loss.is_some_and(|value| value > self.high_loss) {
-                down_reason = Some("high packet loss");
-            } else if queue_ms.is_some_and(|value| value > QUEUE_DOWN_MS) {
-                down_reason = Some("high queueing delay");
-            } else if downlink_loss.is_some_and(|value| value > DOWNLINK_DOWN) {
-                down_reason = Some("high reverse-path loss");
-            } else {
-                hold = !twcc_valid
-                    || loss.is_none_or(|value| value >= self.low_loss)
-                    || queue_ms.is_none_or(|value| value > QUEUE_HOLD_MS)
-                    || downlink_loss.is_some_and(|value| value > DOWNLINK_HOLD);
-                if hold {
-                    self.good_seconds = 0;
-                } else {
-                    self.good_seconds = self.good_seconds.saturating_add(1);
-                    if self.good_seconds >= UP_HOLD_S
-                        && self.level < self.ceiling
-                        && now_ms.saturating_sub(self.last_down_at) >= self.backoff_ms
-                    {
-                        self.good_seconds = 0;
-                        self.last_up_at = now_ms;
-                        self.level += 1;
-                        self.totals.ups = self.totals.ups.saturating_add(1);
-                    }
-                }
-            }
+            let down_reason =
+                self.choose_down_reason(now_ms, twcc_valid, loss, queue_ms, downlink_loss);
 
             if down_reason != self.last_down_reason {
                 match down_reason {
@@ -515,6 +466,71 @@ impl SendRateController {
             self.totals.changes = self.totals.changes.saturating_add(1);
             Some(current)
         }
+    }
+
+    fn queue_delay_ms(&mut self, now_ms: u64, mut delays_ms: Vec<i64>) -> Option<i64> {
+        if delays_ms.is_empty() {
+            return None;
+        }
+        delays_ms.sort_unstable();
+        let minimum = delays_ms[0];
+        self.min_delays.push_back((now_ms, minimum));
+        while self
+            .min_delays
+            .front()
+            .is_some_and(|(timestamp, _)| now_ms.saturating_sub(*timestamp) > BASE_WINDOW_MS)
+        {
+            self.min_delays.pop_front();
+        }
+        let baseline = self
+            .min_delays
+            .iter()
+            .map(|(_, delay)| *delay)
+            .min()
+            .unwrap_or(minimum);
+        Some((delays_ms[delays_ms.len() / 2] - baseline).max(0))
+    }
+
+    fn choose_down_reason(
+        &mut self,
+        now_ms: u64,
+        twcc_valid: bool,
+        loss: Option<f64>,
+        queue_ms: Option<i64>,
+        downlink_loss: Option<f64>,
+    ) -> Option<&'static str> {
+        if self.no_feedback >= FEEDBACK_TIMEOUT_S && self.totals.twcc_packets > 0 {
+            self.totals.feedback_timeouts = self.totals.feedback_timeouts.saturating_add(1);
+            return Some("transport-cc feedback timeout");
+        }
+        if loss.is_some_and(|value| value > self.high_loss) {
+            return Some("high packet loss");
+        }
+        if queue_ms.is_some_and(|value| value > QUEUE_DOWN_MS) {
+            return Some("high queueing delay");
+        }
+        if downlink_loss.is_some_and(|value| value > DOWNLINK_DOWN) {
+            return Some("high reverse-path loss");
+        }
+        let hold = !twcc_valid
+            || loss.is_none_or(|value| value >= self.low_loss)
+            || queue_ms.is_none_or(|value| value > QUEUE_HOLD_MS)
+            || downlink_loss.is_some_and(|value| value > DOWNLINK_HOLD);
+        if hold {
+            self.good_seconds = 0;
+        } else {
+            self.good_seconds = self.good_seconds.saturating_add(1);
+            if self.good_seconds >= UP_HOLD_S
+                && self.level < self.ceiling
+                && now_ms.saturating_sub(self.last_down_at) >= self.backoff_ms
+            {
+                self.good_seconds = 0;
+                self.last_up_at = now_ms;
+                self.level += 1;
+                self.totals.ups = self.totals.ups.saturating_add(1);
+            }
+        }
+        None
     }
 
     #[must_use]

@@ -717,7 +717,7 @@ impl EngineCore {
             self.group.as_ref().map(|group| group.call_id),
             self.group.as_ref().map(|group| group.phase),
             self.group.as_ref().map_or(0, |group| group.members.len()),
-            self.group.as_ref().map(|group| group.is_host()),
+            self.group.as_ref().map(GroupCall::is_host),
             self.group.as_ref().map(|group| group.camera.on),
             self.group.as_ref().map(|group| group.audio.muted),
             self.group.as_ref().map(|group| group.flags.sharing_screen),
@@ -1559,8 +1559,7 @@ impl EngineCore {
         let act = string_at(&data, "act").unwrap_or_default();
         let data_keys = data
             .as_object()
-            .map(|map| map.keys().cloned().collect::<Vec<_>>().join(","))
-            .unwrap_or_default();
+            .map_or_default(|map| map.keys().cloned().collect::<Vec<_>>().join(","));
         Self::log(&format!(
             "Zalo event received: type={kind}, command={command}, act={act:?}, call_phase={:?}, group_phase={:?}, data_keys=[{data_keys}]",
             self.call.as_ref().map(|call| call.phase),
@@ -3163,7 +3162,6 @@ impl EngineCore {
         // never gets another participant has not had a call yet. No-answer
         // teardown must report 0, not the time spent waiting for invitees.
         let answered = group.flags.answered;
-        let host = group.is_host();
         group.phase = GroupPhase::Ended;
         let duration = if connected && answered {
             elapsed_seconds_rounded(group.started_at)
@@ -3183,59 +3181,7 @@ impl EngineCore {
         self.audio_faults = AudioFaults::default();
         self.camera_error_reported = false;
         if send_signals && connected {
-            // Ending the room is the host's right; a member only leaves.
-            if host {
-                self.emit(json!({
-                    "type":"sendSignal","command":12438,"data":{
-                        "calleeId":group.host_call,
-                        "callId":group.call_id,
-                        "callType":group.call_type,
-                        "data":json_cpp(&json!({
-                            "callType":group.call_type,"duration":duration,"extraData":"",
-                            "groupId":group.id_text(),"status":0
-                        })),
-                        "hostCall":group.host_call,
-                        "partners":json_cpp(&json!(Self::group_partner_list(&group)))
-                    }
-                }));
-            } else {
-                self.emit(json!({
-                    "type":"sendSignal","command":12043,"data":{
-                        "audioState":i32::from(group.audio.muted),
-                        "callId":group.call_id,
-                        "data":json_cpp(&json!({"groupId":group.group_id,"groupName":group.title})),
-                        "hostCall":group.host_call,
-                        "srcJoinCall":group.call_id,
-                        "status":1,
-                        "userId":group.local_uid,
-                        "videoState":i32::from(!group.camera.on)
-                    }
-                }));
-            }
-            self.emit(json!({
-                "type":"sendSignal","command":12446,"data":{
-                    "callId":group.call_id,"callType":group.call_type,
-                    "data":json_cpp(&json!({
-                        "Codec":["opus/16000/1","20"],"RxTotalPkt":rx_total,"TxTotalPkt":tx_total,
-                        "sysInfo":"native-engine"
-                    })),
-                    "duration":duration,"hostCall":group.host_call,
-                    // Legacy group finish reports the call's Unix-ms start time.
-                    "joinTime":group.started_at.map_or(0, instant_to_unix_ms),
-                    "partners":json_cpp(&json!(Self::group_partner_list(&group))),
-                    "status":status
-                }
-            }));
-            if duration > 0 {
-                self.emit(json!({"type":"request","command":"uploadLogGroup","data":{
-                    "callId":group.call_id,
-                    "ownerId":group.local_uid,
-                    "hostCall":group.host_call,
-                    "joinTime":group.started_at.map_or(0, instant_to_unix_ms),
-                    "duration":duration,
-                    "logType":0
-                }}));
-            }
+            self.emit_group_finish_signals(&group, status, duration, rx_total, tx_total);
         }
         self.emit(json!({"type":"update","command":"callState","data":{"state":"free"}}));
         self.phase = CallPhase::Idle;
@@ -3247,6 +3193,69 @@ impl EngineCore {
             "group call {} finished ({duration}s, mic={mic:?}, speaker={speaker:?}, camera={camera_backend:?})",
             group.call_id
         ));
+    }
+
+    fn emit_group_finish_signals(
+        &mut self,
+        group: &GroupCall,
+        status: i32,
+        duration: u64,
+        rx_total: u64,
+        tx_total: u64,
+    ) {
+        // Ending the room is the host's right; a member only leaves.
+        if group.is_host() {
+            self.emit(json!({
+                "type":"sendSignal","command":12438,"data":{
+                    "calleeId":group.host_call,
+                    "callId":group.call_id,
+                    "callType":group.call_type,
+                    "data":json_cpp(&json!({
+                        "callType":group.call_type,"duration":duration,"extraData":"",
+                        "groupId":group.id_text(),"status":0
+                    })),
+                    "hostCall":group.host_call,
+                    "partners":json_cpp(&json!(Self::group_partner_list(group)))
+                }
+            }));
+        } else {
+            self.emit(json!({
+                "type":"sendSignal","command":12043,"data":{
+                    "audioState":i32::from(group.audio.muted),
+                    "callId":group.call_id,
+                    "data":json_cpp(&json!({"groupId":group.group_id,"groupName":group.title})),
+                    "hostCall":group.host_call,
+                    "srcJoinCall":group.call_id,
+                    "status":1,
+                    "userId":group.local_uid,
+                    "videoState":i32::from(!group.camera.on)
+                }
+            }));
+        }
+        self.emit(json!({
+            "type":"sendSignal","command":12446,"data":{
+                "callId":group.call_id,"callType":group.call_type,
+                "data":json_cpp(&json!({
+                    "Codec":["opus/16000/1","20"],"RxTotalPkt":rx_total,"TxTotalPkt":tx_total,
+                    "sysInfo":"native-engine"
+                })),
+                "duration":duration,"hostCall":group.host_call,
+                // Legacy group finish reports the call's Unix-ms start time.
+                "joinTime":group.started_at.map_or(0, instant_to_unix_ms),
+                "partners":json_cpp(&json!(Self::group_partner_list(group))),
+                "status":status
+            }
+        }));
+        if duration > 0 {
+            self.emit(json!({"type":"request","command":"uploadLogGroup","data":{
+                "callId":group.call_id,
+                "ownerId":group.local_uid,
+                "hostCall":group.host_call,
+                "joinTime":group.started_at.map_or(0, instant_to_unix_ms),
+                "duration":duration,
+                "logType":0
+            }}));
+        }
     }
 
     fn group_cancel(&mut self, why: &str) {
@@ -3930,29 +3939,7 @@ impl EngineCore {
     fn on_group_media_event(&mut self, event: GroupMediaEvent) {
         match event {
             GroupMediaEvent::Roster(uids) => self.group_roster(uids),
-            GroupMediaEvent::MemberLeft(uid, reason) => {
-                Self::log(&format!("group SFU member {uid} left (reason {reason})"));
-                let update = self
-                    .group
-                    .as_ref()
-                    .and_then(|group| group.members.get(&uid.to_string()).cloned())
-                    .map_or(
-                        GroupMember {
-                            name: String::new(),
-                            avatar: String::new(),
-                            state: "left".into(),
-                            muted: false,
-                            cam_off: true,
-                        },
-                        |mut member| {
-                            member.state = "left".into();
-                            member
-                        },
-                    );
-                self.group_member_update_from_media(&uid.to_string(), update);
-                self.group_update_status();
-                self.group_check_empty();
-            }
+            GroupMediaEvent::MemberLeft(uid, reason) => self.on_group_member_left(uid, reason),
             GroupMediaEvent::PeerEnd(reason) => {
                 let status = if reason == 2 {
                     "groupKicked"
@@ -3970,53 +3957,8 @@ impl EngineCore {
                     screen.request_keyframe();
                 }
             }
-            GroupMediaEvent::MemberVideo(uid) => {
-                crate::zcall_debug!("[zcall-engine] group member {uid} has video RTP");
-                self.group_note_sfu_member_media(uid);
-                let key = uid.to_string();
-                let mut member = self.group_member_for_sfu_uid(&key).unwrap_or(GroupMember {
-                    name: String::new(),
-                    avatar: String::new(),
-                    state: "incall".into(),
-                    muted: false,
-                    cam_off: false,
-                });
-                // An RTP video source proves that this participant's camera is
-                // transmitting, even before its 12098 camera-state broadcast.
-                member.state = "incall".into();
-                member.cam_off = false;
-                self.group_member_update_from_media(&key, member);
-                self.group_debug("video-member-applied");
-                // Like the legacy _noteVideoMember(), request a layer only
-                // after this source has delivered a valid video RTP packet.
-                if let Some(media) = self.media.as_ref() {
-                    if let Err(error) = media.request_group_video(uid) {
-                        Self::log(&format!(
-                            "group VidQualReq for video SSRC {uid} failed: {error}"
-                        ));
-                    }
-                }
-            }
-            GroupMediaEvent::MemberAudio(uid) => {
-                crate::zcall_debug!("[zcall-engine] group member {uid} has audio RTP");
-                self.group_note_sfu_member_media(uid);
-                let key = uid.to_string();
-                let update = self.group_member_for_sfu_uid(&key).map_or(
-                    GroupMember {
-                        name: String::new(),
-                        avatar: String::new(),
-                        state: "incall".into(),
-                        muted: false,
-                        cam_off: true,
-                    },
-                    |mut member| {
-                        member.state = "incall".into();
-                        member
-                    },
-                );
-                self.group_member_update_from_media(&key, update);
-                self.group_debug("audio-member-applied");
-            }
+            GroupMediaEvent::MemberVideo(uid) => self.on_group_member_video(uid),
+            GroupMediaEvent::MemberAudio(uid) => self.on_group_member_audio(uid),
             GroupMediaEvent::AudioFault(kind) => self.on_audio_device_event(&kind, false),
             GroupMediaEvent::AudioRecovered(kind) => self.on_audio_device_event(&kind, true),
             GroupMediaEvent::NetworkStatus(state) => {
@@ -4034,6 +3976,79 @@ impl EngineCore {
                 self.ui_message(&json!({"type":"screenError","message":reason}));
             }
         }
+    }
+
+    fn on_group_member_left(&mut self, uid: u32, reason: u8) {
+        Self::log(&format!("group SFU member {uid} left (reason {reason})"));
+        let update = self
+            .group
+            .as_ref()
+            .and_then(|group| group.members.get(&uid.to_string()).cloned())
+            .map_or(
+                GroupMember {
+                    name: String::new(),
+                    avatar: String::new(),
+                    state: "left".into(),
+                    muted: false,
+                    cam_off: true,
+                },
+                |mut member| {
+                    member.state = "left".into();
+                    member
+                },
+            );
+        self.group_member_update_from_media(&uid.to_string(), update);
+        self.group_update_status();
+        self.group_check_empty();
+    }
+
+    fn on_group_member_video(&mut self, uid: u32) {
+        crate::zcall_debug!("[zcall-engine] group member {uid} has video RTP");
+        self.group_note_sfu_member_media(uid);
+        let key = uid.to_string();
+        let mut member = self.group_member_for_sfu_uid(&key).unwrap_or(GroupMember {
+            name: String::new(),
+            avatar: String::new(),
+            state: "incall".into(),
+            muted: false,
+            cam_off: false,
+        });
+        // An RTP video source proves that this participant's camera is
+        // transmitting, even before its 12098 camera-state broadcast.
+        member.state = "incall".into();
+        member.cam_off = false;
+        self.group_member_update_from_media(&key, member);
+        self.group_debug("video-member-applied");
+        // Like the legacy _noteVideoMember(), request a layer only
+        // after this source has delivered a valid video RTP packet.
+        if let Some(media) = self.media.as_ref() {
+            if let Err(error) = media.request_group_video(uid) {
+                Self::log(&format!(
+                    "group VidQualReq for video SSRC {uid} failed: {error}"
+                ));
+            }
+        }
+    }
+
+    fn on_group_member_audio(&mut self, uid: u32) {
+        crate::zcall_debug!("[zcall-engine] group member {uid} has audio RTP");
+        self.group_note_sfu_member_media(uid);
+        let key = uid.to_string();
+        let update = self.group_member_for_sfu_uid(&key).map_or(
+            GroupMember {
+                name: String::new(),
+                avatar: String::new(),
+                state: "incall".into(),
+                muted: false,
+                cam_off: true,
+            },
+            |mut member| {
+                member.state = "incall".into();
+                member
+            },
+        );
+        self.group_member_update_from_media(&key, update);
+        self.group_debug("audio-member-applied");
     }
 
     fn group_roster(&mut self, uids: Vec<u32>) {

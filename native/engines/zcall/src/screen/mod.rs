@@ -408,6 +408,66 @@ fn encode_screen_frame(
     )))
 }
 
+struct ScreenEncoderState {
+    encoder: Option<Encoder>,
+    yuv_buffer: Option<YUVBuffer>,
+    dimensions: (u32, u32),
+    encoder_fps: u32,
+}
+
+impl ScreenEncoderState {
+    fn new() -> Self {
+        Self {
+            encoder: None,
+            yuv_buffer: None,
+            dimensions: (0, 0),
+            encoder_fps: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.encoder = None;
+        self.dimensions = (0, 0);
+    }
+
+    fn encode(
+        &mut self,
+        frame: RawScreenFrame,
+        settings: &ScreenEncodeConfig,
+        active_fps: u32,
+        started: std::time::Instant,
+    ) -> Result<Option<(EncodedScreenFrame, f64, f64, f64)>, String> {
+        // OpenH264's BGRA-to-YUV420 conversion requires even dimensions.
+        // Window portals commonly return odd widths (for example 953x646);
+        // normalize every frame before constructing the YUV buffer.
+        let (pixels, width, height) =
+            resize_bgra(frame.bgra, frame.width, frame.height, settings.max_short)?;
+        if self.dimensions != (width, height) {
+            // Reuse the YUV allocation across frames. Creating a full-size
+            // 4:2:0 buffer for every desktop frame adds allocator churn at 30 FPS.
+            self.yuv_buffer = Some(YUVBuffer::new(width as usize, height as usize));
+        }
+        if self.dimensions != (width, height) || self.encoder_fps != active_fps {
+            self.encoder = Some(
+                Encoder::with_api_config(
+                    openh264::OpenH264API::from_source(),
+                    encoder_config(settings, active_fps),
+                )
+                .map_err(|error| format!("Create OpenH264 screen encoder: {error}"))?,
+            );
+            self.dimensions = (width, height);
+            self.encoder_fps = active_fps;
+        }
+        let Some(encoder) = self.encoder.as_mut() else {
+            return Ok(None);
+        };
+        let Some(yuv) = self.yuv_buffer.as_mut() else {
+            return Ok(None);
+        };
+        encode_screen_frame(encoder, yuv, &pixels, width, height, started)
+    }
+}
+
 fn encode_frames<F: RawFrameSource>(
     frames: &F,
     tx: &SyncSender<EncodedScreenFrame>,
@@ -416,10 +476,7 @@ fn encode_frames<F: RawFrameSource>(
     status: &SyncSender<Result<(), String>>,
     encoded_frame_seen: &Arc<AtomicBool>,
 ) -> Result<(), String> {
-    let mut encoder: Option<Encoder> = None;
-    let mut yuv_buffer: Option<YUVBuffer> = None;
-    let mut dimensions = (0u32, 0u32);
-    let mut encoder_fps = 0;
+    let mut encoder_state = ScreenEncoderState::new();
     let mut cpu_fps = 30u32;
     let mut encode_ema_ms = 0.0f64;
     let mut convert_ema_ms = 0.0f64;
@@ -442,8 +499,7 @@ fn encode_frames<F: RawFrameSource>(
             continue;
         }
         if settings.force_keyframe.swap(false, Ordering::AcqRel) {
-            encoder = None;
-            dimensions = (0, 0);
+            encoder_state.reset();
         }
         let requested_fps = fps_tier(settings.target_fps.load(Ordering::Acquire));
         let active_fps = requested_fps.min(cpu_fps);
@@ -455,38 +511,12 @@ fn encode_frames<F: RawFrameSource>(
         next_frame_at = now + Duration::from_secs_f64(1.0 / f64::from(active_fps));
 
         let encode_started = std::time::Instant::now();
-        // OpenH264's BGRA-to-YUV420 conversion requires even dimensions.
-        // Window portals commonly return odd widths (for example 953x646);
-        // normalize every frame before constructing the YUV buffer.
-        let (pixels, width, height) =
-            resize_bgra(frame.bgra, frame.width, frame.height, settings.max_short)?;
-        if dimensions != (width, height) {
-            // Reuse the YUV allocation across frames. Creating a full-size
-            // 4:2:0 buffer for every desktop frame adds allocator churn at 30 FPS.
-            yuv_buffer = Some(YUVBuffer::new(width as usize, height as usize));
-        }
-        if dimensions != (width, height) || encoder_fps != active_fps {
-            encoder = Some(
-                Encoder::with_api_config(
-                    openh264::OpenH264API::from_source(),
-                    encoder_config(settings, active_fps),
-                )
-                .map_err(|error| format!("Create OpenH264 screen encoder: {error}"))?,
-            );
-            dimensions = (width, height);
-            encoder_fps = active_fps;
-        }
-        let Some(encoder) = encoder.as_mut() else {
-            continue;
-        };
-        let Some(yuv) = yuv_buffer.as_mut() else {
-            continue;
-        };
         let Some((encoded_frame, convert_ms, h264_ms, encode_ms)) =
-            encode_screen_frame(encoder, yuv, &pixels, width, height, encode_started)?
+            encoder_state.encode(frame, settings, active_fps, encode_started)?
         else {
             continue;
         };
+        let (width, height) = encoder_state.dimensions;
         convert_ema_ms = update_ema(convert_ema_ms, convert_ms);
         h264_ema_ms = update_ema(h264_ema_ms, h264_ms);
         encode_ema_ms = update_ema(encode_ema_ms, encode_ms);
@@ -495,11 +525,11 @@ fn encode_frames<F: RawFrameSource>(
             let seconds = last_report.elapsed().as_secs_f64().max(0.001);
             crate::zcall_log!(
                 "[zcall-screen] encode stats: {}x{}, +{} frames in {:.1}s ({:.1} fps), target_fps={active_fps}, cpu_fps={cpu_fps}, convert_ema={convert_ema_ms:.2}ms, h264_ema={h264_ema_ms:.2}ms, total_ema={encode_ema_ms:.2}ms",
-                dimensions.0,
-                dimensions.1,
+                width,
+                height,
                 encoded_since_report,
                 seconds,
-                encoded_since_report as f64 / seconds
+                f64::from(u32::try_from(encoded_since_report).unwrap_or(u32::MAX)) / seconds
             );
             encoded_since_report = 0;
             last_report = std::time::Instant::now();

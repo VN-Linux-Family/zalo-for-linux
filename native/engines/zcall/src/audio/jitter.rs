@@ -171,18 +171,21 @@ impl JitterBuffer {
         }
     }
 
-    /// Decode next frame into `out_pcm` (320 samples = 20 ms).
-    /// Returns true if valid frame, carry frame, FEC frame, or PLC generated.
-    pub fn pop_frame(&mut self, out_pcm: &mut [i16]) -> bool {
-        // 1. Drain leftover samples from multi-frame (40ms/60ms) Opus packets first
-        if self.carry_pcm.len() >= out_pcm.len() {
-            for s in out_pcm.iter_mut() {
-                *s = self.carry_pcm.pop_front().unwrap();
-            }
-            self.stats.played_frames += 1;
-            return true;
+    /// Drain one 20 ms frame from the carry buffer. False when it holds too little.
+    fn pop_carry(&mut self, out_pcm: &mut [i16]) -> bool {
+        if self.carry_pcm.len() < out_pcm.len() {
+            return false;
         }
+        for sample in out_pcm.iter_mut() {
+            *sample = self.carry_pcm.pop_front().unwrap();
+        }
+        self.stats.played_frames += 1;
+        true
+    }
 
+    /// Move the read cursor to the next playable packet. Returns false while
+    /// the buffer is still priming or has starved.
+    fn prepare_playout(&mut self) -> bool {
         match self.state {
             JitterState::Buffering => {
                 if self.queue.len() >= self.min_target {
@@ -235,6 +238,18 @@ impl JitterBuffer {
                     }
                 }
             }
+        }
+        true
+    }
+
+    /// Decode next frame into `out_pcm` (320 samples = 20 ms).
+    /// Returns true if valid frame, carry frame, FEC frame, or PLC generated.
+    pub fn pop_frame(&mut self, out_pcm: &mut [i16]) -> bool {
+        if self.pop_carry(out_pcm) {
+            return true;
+        }
+        if !self.prepare_playout() {
+            return false;
         }
 
         let cur_idx = self.next_idx.unwrap();

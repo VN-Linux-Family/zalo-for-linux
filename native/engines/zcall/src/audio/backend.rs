@@ -140,10 +140,10 @@ fn select_audio_backend<T>(
     };
     match &result {
         Ok(_) => {
-            crate::zcall_debug!("[zcall-audio] {purpose} backend ready (preference={backend:?})")
+            crate::zcall_debug!("[zcall-audio] {purpose} backend ready (preference={backend:?})");
         }
         Err(_) => {
-            crate::zcall_debug!("[zcall-audio] {purpose} backend failed (preference={backend:?})")
+            crate::zcall_debug!("[zcall-audio] {purpose} backend failed (preference={backend:?})");
         }
     }
     result
@@ -164,11 +164,10 @@ fn auto_fallback<T>(
         })
         .or_else(|pulse_error| {
             pipewire()
-                .map(|value| {
+                .inspect(|_| {
                     crate::zcall_debug!(
                         "[zcall-audio] {purpose}: PipeWire fallback succeeded"
                     );
-                    value
                 })
                 .map_err(|pipewire_error| {
                     crate::zcall_log!(
