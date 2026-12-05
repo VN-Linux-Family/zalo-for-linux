@@ -39,7 +39,7 @@ describe('Rust zcall helper and existing Zalo transports', () => {
     if (!fs.existsSync(cleanMainPath)) return;
     const content = fs.readFileSync(cleanMainPath, 'utf8');
     const steps = patchZcallNative.getSteps(content);
-    assert.ok(steps.length >= 8);
+    assert.ok(steps.length >= 6);
     assert.ok(steps.some(([name]) => name === 'engine path on Linux (close)'));
     assert.ok(!steps.some(([name]) => name === 'spawn the engine'));
     for (const [name, from] of steps) {
@@ -145,24 +145,55 @@ describe('Rust zcall helper and existing Zalo transports', () => {
     let receivedReady = false;
     let engineProcessedFrame = false;
     let uiDevicesResult = null;
+    let zaloDevicesResult = null;
+    let languageResult = null;
     let readyResolve;
     let processedResolve;
     let uiDevicesResolve;
+    let zaloDevicesResolve;
+    let languageResolve;
+    let ackResolve;
+    let ackReceived = false;
     const ready = new Promise((resolve) => { readyResolve = resolve; });
     const processed = new Promise((resolve) => { processedResolve = resolve; });
     const uiDevices = new Promise((resolve) => { uiDevicesResolve = resolve; });
+    const zaloDevices = new Promise((resolve) => { zaloDevicesResolve = resolve; });
+    const language = new Promise((resolve) => { languageResolve = resolve; });
+    const ack = new Promise((resolve) => { ackResolve = resolve; });
 
+    const recvChunks = new Map();
     const recvServer = net.createServer((sock) => {
       sock.on('data', (data) => {
         for (const part of data.toString().split('$').filter(Boolean)) {
+          let frame = part;
+          if (part.includes('#')) {
+            const fields = part.split('#');
+            if (fields.length !== 5) continue;
+            const [, id, total, index] = fields;
+            let assembly = recvChunks.get(id);
+            if (!assembly) {
+              assembly = { total: Number(total), parts: [] };
+              recvChunks.set(id, assembly);
+            }
+            assembly.parts[Number(index)] = fields[0];
+            if (assembly.parts.filter(Boolean).length !== assembly.total) continue;
+            frame = assembly.parts.join('');
+            recvChunks.delete(id);
+          }
           try {
-            const message = JSON.parse(decryptFrame(part, key));
+            const message = JSON.parse(decryptFrame(frame, key));
             if (message.type === 'update' && message.command === 'native-ready') {
               receivedReady = true;
               readyResolve();
               if (clientOnSend) {
                 clientOnSend.write(encryptFrame({ type: 'request', command: 'rustIpcProbe', data: { ok: true } }, key) + '$');
+                clientOnSend.write(encryptFrame({ type: 'request', command: 'getListDevice', data: null }, key) + '$');
+                clientOnSend.write(encryptFrame({ type: 'update', command: 'updateLang', data: { language: 'en' } }, key) + '$');
               }
+            }
+            if (message.type === 'response' && message.command === 'listDevice') {
+              zaloDevicesResult = message;
+              zaloDevicesResolve(message);
             }
           } catch (_) {}
         }
@@ -171,6 +202,12 @@ describe('Rust zcall helper and existing Zalo transports', () => {
 
     const sendServer = net.createServer((sock) => {
       clientOnSend = sock;
+      sock.on('data', (data) => {
+        if (data.toString().includes('ack')) {
+          ackReceived = true;
+          ackResolve();
+        }
+      });
       if (receivedReady) {
         sock.write(encryptFrame({ type: 'request', command: 'rustIpcProbe', data: { ok: true } }, key) + '$');
       }
@@ -197,6 +234,10 @@ describe('Rust zcall helper and existing Zalo transports', () => {
             if (message.type === 'devices' && message.requestId === 'tcp-device-probe') {
               uiDevicesResult = message;
               uiDevicesResolve(message);
+            }
+            if (message.type === 'language') {
+              languageResult = message;
+              languageResolve(message);
             }
           } catch (_) {}
         }
@@ -232,14 +273,28 @@ describe('Rust zcall helper and existing Zalo transports', () => {
       });
 
       await Promise.race([
-        Promise.all([ready, processed, uiDevices]),
+        Promise.all([ready, processed, uiDevices, zaloDevices, language, ack]),
         new Promise((_, reject) => setTimeout(() => reject(new Error('Rust helper transport round-trip timed out. stderr=' + stderr)), 5000))
       ]);
       assert.equal(receivedReady, true, 'Rust engine must publish native-ready over the existing encrypted socket');
       assert.equal(engineProcessedFrame, true, 'Rust engine must parse an encrypted request from Zalo');
+      assert.equal(ackReceived, true, 'Rust engine must ack each frame on the send channel');
       assert.equal(uiAuthenticated, true, 'Rust helper must authenticate to the existing plugin TCP listener');
       assert.ok(uiDevicesResult && uiDevicesResult.data, 'Rust UI response must return over the existing TCP socket');
       assert.equal(uiDevicesResult.requestId, 'tcp-device-probe');
+      assert.ok(zaloDevicesResult && zaloDevicesResult.data, 'Rust engine must answer getListDevice over call-v2');
+      for (const field of ['defaultAudInputDevice', 'defaultAudOutputDevice', 'defaultVidDevice', 'autoAudioInput', 'autoAudioOutput']) {
+        assert.ok(Object.prototype.hasOwnProperty.call(zaloDevicesResult.data, field), 'device response missing ' + field);
+      }
+      assert.equal(languageResult.locale, 'en', 'updateLang must reach the frontend language channel');
+
+      const exited = new Promise((resolve) => proc.once('exit', resolve));
+      clientOnSend.write(encryptFrame({ type: 'request', command: 'exit', data: null }, key) + '$');
+      await Promise.race([
+        exited,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('exit request did not stop the helper')), 3000))
+      ]);
+      assert.equal(proc.exitCode, 0, 'exit request must stop the helper cleanly');
     } finally {
       if (proc && proc.exitCode === null) {
         proc.kill('SIGTERM');

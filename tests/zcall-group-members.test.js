@@ -18,3 +18,29 @@ test('Rust group-call tests cover invitee identity mapping and member lifecycle'
   ]) assert.ok(engineTests.includes(`fn ${name}`), `missing Rust regression test: ${name}`);
   assert.match(engine, /fn group_invitee_pairs\(/);
 });
+
+test('host invite, moderation, roster refresh and member states are wired end to end', () => {
+  for (const name of [
+    'host_invites_through_zalo_picker_and_sends_group_add_user',
+    'group_member_states_follow_server_control_events',
+    'host_mutes_and_removes_members_with_broadcast_state',
+    'group_state_answer_refreshes_the_room_roster',
+    'remote_group_share_start_and_stop_update_the_share_uid',
+    'host_ending_the_room_finishes_every_connected_member',
+  ]) assert.ok(engineTests.includes(`fn ${name}`), `missing Rust regression test: ${name}`);
+  assert.match(engine, /fn group_invite_members\(/);
+  assert.match(engine, /fn group_add_users\(/);
+  assert.match(engine, /fn group_moderate\(/);
+  assert.match(engine, /fn group_state_updated\(/);
+  assert.match(engine, /fn group_send_join\(/);
+  const callJs = fs.readFileSync(path.join(root, 'plugins/zcall/ui/call.js'), 'utf8');
+  const callHtml = fs.readFileSync(path.join(root, 'plugins/zcall/ui/call.html'), 'utf8');
+  const locale = fs.readFileSync(path.join(root, 'plugins/zcall/ui/locale.json'), 'utf8');
+  assert.match(callJs, /inviteMembers/);
+  assert.match(callJs, /muteMember/);
+  assert.match(callJs, /removeMember/);
+  assert.match(callHtml, /id="invite"/);
+  for (const key of ['addMember', 'muteMember', 'unmuteMember', 'removeMember', 'notPickup']) {
+    assert.ok(locale.includes(`"zcall.${key}"`), `missing locale key: ${key}`);
+  }
+});

@@ -94,7 +94,9 @@ impl VideoAssembler {
         marker: bool,
         pt: u8,
     ) -> Vec<VideoFrame> {
-        if payload.is_empty() || (!self.group && pt != VIDEO_PT_KEY && pt != VIDEO_PT_INTER) {
+        // One-to-one video uses dynamic payload types (Zalo's own client
+        // advertises 97/98 but peers may negotiate other 96..=127 values).
+        if payload.is_empty() || (!self.group && !(96..=127).contains(&pt)) {
             return Vec::new();
         }
         let idx = (u64::from(roc) << 16) | u64::from(seq);
@@ -155,6 +157,15 @@ impl VideoAssembler {
         }
 
         let mut key = frame.key;
+        if !self.group {
+            key = key
+                || nal_units(&data)
+                    .iter()
+                    .any(|unit| matches!(unit[0] & 0x1f, 5 | 7))
+                || data
+                    .first()
+                    .is_some_and(|byte| matches!(byte & 0x1f, 5 | 7));
+        }
         if self.group {
             let units = nal_units(&data);
             key = units.iter().any(|unit| matches!(unit[0] & 0x1f, 5 | 7));

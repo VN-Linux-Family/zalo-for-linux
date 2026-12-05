@@ -13,6 +13,8 @@ const { ipcRenderer } = require('electron');
 const { setIcon, playSound, stopSound } = window.zcallAssets;
 const $ = (id) => document.getElementById(id);
 const tr = (key, params) => window.zcallI18n.t(key, params);
+const MEMBER_STATUS_CODES = ['calling', 'ringing', 'busy', 'declined', 'notPickup', 'notRingring', 'memberDisconnected'];
+const memberStatusKey = (code) => code === 'disconnected' ? 'memberDisconnected' : code;
 ipcRenderer.on('zcall-ui-language', (_event, locale) => {
   if (!window.zcallI18n.apply(locale)) return;
   document.querySelectorAll('[data-i18n-key]').forEach((el) => {
@@ -64,6 +66,7 @@ $('layout').onclick = () => {
   }
   document.body.classList.toggle('split');
 };
+$('invite').onclick = () => act('inviteMembers');
 $('compactBtn').onclick = () => { autoCompact = false; ipcRenderer.send('zcall-ui-window', compactMode ? 'expand' : 'compact'); };
 // Full screen (video and group): the bar's button, F11, a double click on the picture; Esc leaves it.
 const toggleFull = () => { if (state.video && !compactMode) ipcRenderer.send('zcall-ui-window', 'fullscreen'); };
@@ -116,9 +119,9 @@ function refreshLocalizedStatuses() {
   $('audioNotice').textContent = s.noticeCode ? tr(s.noticeCode, s.noticeParams) : '';
   $('audioNotice').classList.toggle('hide', !s.noticeCode || ended);
   for (const tile of tiles.values()) {
-    const code = tile.memberState;
-    tile.status.textContent = ['calling', 'ringing', 'busy', 'declined'].includes(code) ? tr(code) : '';
-  }
+    const code = memberStatusKey(tile.memberState);
+    tile.status.textContent = MEMBER_STATUS_CODES.includes(code) ? tr(code) : '';
+}
 }
 
 function render() {
@@ -175,6 +178,7 @@ function render() {
   const tilesOn = document.body.classList.contains('has-tiles');
   setIcon($('layout').firstElementChild, tilesOn && groupLayout === 'grid' ? 'conference' : 'grid');
   $('layout').title = tilesOn ? (groupLayout === 'grid' ? tr('speakerLayout') : tr('gridLayout')) : tr('layout');
+  $('invite').classList.toggle('hide', !(s.group && s.host && s.phase === 'connected'));
   $('compactBtn').classList.toggle('hide', !(compactMode || sharing || !!pendingScreen));
   $('compactBtn').textContent = compactMode ? tr('expand') : tr('compact');
   clearInterval(tick);
@@ -369,6 +373,13 @@ function ensureTile(key) {
   t = { box, canvas: c, g: c.getContext('2d'), dec: null, codec: null, ts: 0, errLogged: false, sentW: 0, ro: null, rt: 0,
     name, mic, av, avbg, status, avatar: '', camOff: false, hasFrame: false };
   tiles.set(key, t);
+  // Host moderation: right-click a member for mute / remove (ZaloCall's
+  // partner menu). Members keep their own local mute control.
+  box.addEventListener('contextmenu', (event) => {
+    if (!state.host || key === 'self') return;
+    event.preventDefault();
+    openMemberMenu(key, event);
+  });
   // The engine asks the server for the layer that fits this tile (macOS does the same
   // from the tile's render width): tell it the width in pixels, and again when it changes.
   const reportWidth = () => {
@@ -410,7 +421,8 @@ function syncMembers(list) {
     t.fromList = true;
     t.name.textContent = m.name || tr('member');
     t.memberState = m.state;
-    t.status.textContent = ['calling', 'ringing', 'busy', 'declined'].includes(m.state) ? tr(m.state) : '';
+    t.status.textContent = MEMBER_STATUS_CODES.includes(memberStatusKey(m.state)) ? tr(memberStatusKey(m.state)) : '';
+    t.muted = !!m.muted;
     t.mic.classList.toggle('hide', !m.muted);
     t.camOff = !!m.camOff;
     if ((m.avatar || '') !== t.avatar) {
@@ -552,10 +564,19 @@ ipcRenderer.on('zcall-ui-camera-error', (_e, error) => {
   act('log', { text: 'camera capture failed: ' + ((error && error.message) || 'unknown error') });
   render();
 });
+let screenNoticeTimer = null;
+function showScreenNotice(message) {
+  const el = $('screenNotice');
+  el.textContent = String(message || '');
+  el.classList.toggle('hide', !message);
+  clearTimeout(screenNoticeTimer);
+  if (message) screenNoticeTimer = setTimeout(() => el.classList.add('hide'), 6000);
+}
 ipcRenderer.on('zcall-ui-screen-started', (_e, message) => {
   sharing = true;
   pendingScreen = false;
   stopLocal();
+  showScreenNotice('');
   if (message && typeof message.cameraWasOn === 'boolean') camOn = message.cameraWasOn;
   render();
 });
@@ -563,6 +584,7 @@ ipcRenderer.on('zcall-ui-screen-stopped', () => {
   sharing = false;
   pendingScreen = false;
   stopLocal();
+  showScreenNotice('');
   if (autoCompact) {
     autoCompact = false;
     ipcRenderer.send('zcall-ui-window', 'expand');
@@ -574,6 +596,7 @@ ipcRenderer.on('zcall-ui-screen-error', (_e, error) => {
   sharing = false;
   pendingScreen = false;
   stopLocal();
+  showScreenNotice((error && error.message) || error || tr('screenFailed'));
   act('log', { text: 'screen share failed: ' + ((error && error.message) || error) });
   if (autoCompact) {
     autoCompact = false;
@@ -750,7 +773,32 @@ async function cameras() {
 }
 function closeMenu() {
   menu.classList.remove('show'); menu.textContent = ''; menu.dataset.kind = ''; menu.style.left = '';
+  menu.style.top = ''; menu.style.bottom = '';
   document.querySelectorAll('.caret.open').forEach((b) => b.classList.remove('open'));
+}
+function openMemberMenu(key, event) {
+  const t = tiles.get(key);
+  if (!t || !state.host) return;
+  closeMenu();
+  const header = document.createElement('div');
+  header.className = 'h';
+  header.textContent = t.name.textContent || tr('member');
+  menu.appendChild(header);
+  const row = (label, onClick) => {
+    const item = document.createElement('div');
+    item.className = 'it';
+    item.textContent = label;
+    item.onclick = (click) => { click.stopPropagation(); closeMenu(); onClick(); };
+    menu.appendChild(item);
+  };
+  row(tr(t.muted ? 'unmuteMember' : 'muteMember'), () => act('muteMember', { userId: key, on: !t.muted }));
+  row(tr('removeMember'), () => act('removeMember', { userId: key }));
+  menu.dataset.kind = 'member';
+  menu.style.width = '220px';
+  menu.style.left = Math.max(8, Math.min(window.innerWidth - 228, event.clientX)) + 'px';
+  menu.style.top = Math.max(8, Math.min(window.innerHeight - 140, event.clientY)) + 'px';
+  menu.style.bottom = 'auto';
+  menu.classList.add('show');
 }
 // Sections: mic -> micro + loa (as Zalo's micro menu), camera -> camera, all (gear) -> the three.
 async function sections(kind) {
@@ -897,6 +945,11 @@ function micAutoModeShown(on) {
     micModeBadge.textContent = tr(isAuto ? 'micModeAuto' : 'micModeManual');
   }
 }
+ipcRenderer.on('zcall-ui-mic-volume', (_e, volume) => {
+  if (!Number.isFinite(volume)) return;
+  state.micVolume = volume;
+  micVolumeShown(volume);
+});
 ipcRenderer.on('zcall-ui-mic-level', (_e, level) => {
   if (!micMeter || !document.body.contains(micMeter)) return;
   const dbov = Math.max(0, Math.min(60, Number(level)));

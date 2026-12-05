@@ -39,6 +39,8 @@ pub struct UiAction {
     pub width: Option<u32>,
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default, rename = "userId")]
+    pub user_id: Option<String>,
 }
 
 /// Transport contract consumed by the call engine. The TCP implementation

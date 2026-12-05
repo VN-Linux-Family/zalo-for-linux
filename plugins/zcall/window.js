@@ -351,12 +351,25 @@ async function onEngineMessage(m) {
       w.show();
       w.focus();
     }
+  } else if (m.type === 'language') {
+    if (m.locale === 'vi' || m.locale === 'en') setLocale(m.locale);
+  } else if (m.type === 'hide') {
+    if (win && !win.isDestroyed()) win.hide();
+  } else if (m.type === 'focus') {
+    // The Zalo member picker takes focus; return it to the call window once
+    // the invite has been accepted.
+    if (win && !win.isDestroyed()) {
+      if (!win.isVisible()) win.show();
+      win.focus();
+    }
   } else if (m.type === 'audioFault') {
     if (win && !win.isDestroyed() && winReady) win.webContents.send('zcall-ui-audio-fault', m.kind);
   } else if (m.type === 'speaking') {
     if (win && !win.isDestroyed() && winReady) win.webContents.send('zcall-ui-speaking', m);
   } else if (m.type === 'micLevel') {
     if (win && !win.isDestroyed() && winReady) win.webContents.send('zcall-ui-mic-level', m.level);
+  } else if (m.type === 'micVolume') {
+    if (win && !win.isDestroyed() && winReady) win.webContents.send('zcall-ui-mic-volume', m.volume);
   } else if (m.type === 'cameraError') {
     if (win && !win.isDestroyed() && winReady) win.webContents.send('zcall-ui-camera-error', { message: m.message });
   } else if (m.type === 'screenSources') {

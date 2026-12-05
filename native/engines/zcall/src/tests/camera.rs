@@ -47,27 +47,34 @@ fn real_v4l2_camera_captures_and_encodes_h264() {
         .unwrap_or_else(|error| panic!("open real camera {device}: {error}"));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
 
+    let mut frames = 0u32;
     while std::time::Instant::now() < deadline {
         if let Some(frame) = capture.try_recv() {
-            capture.stop();
+            frames += 1;
             assert_eq!((frame.width, frame.height), (640, 360));
             assert!(!frame.data.is_empty(), "real camera encoded an empty frame");
             assert!(
                 frame.data.starts_with(&[0, 0, 0, 1]) || frame.data.starts_with(&[0, 0, 1]),
                 "real camera output must be H.264 Annex-B"
             );
-            assert!(
-                crate::video::avc_codec_string(&frame.data)
-                    .is_some_and(|codec| codec.starts_with("avc1.")),
-                "real camera SPS must identify an H.264 codec"
-            );
-            return;
+            if frame.key {
+                assert!(
+                    crate::video::avc_codec_string(&frame.data)
+                        .is_some_and(|codec| codec.starts_with("avc1.")),
+                    "real camera SPS must identify an H.264 codec"
+                );
+            }
+            if frames >= 3 {
+                capture.stop();
+                return;
+            }
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 
     capture.stop();
-    panic!("real camera {device} did not produce an encoded frame within 10 seconds");
+    capture.stop();
+    panic!("real camera {device} produced only {frames} encoded frame(s) within 10 seconds");
 }
 
 #[test]

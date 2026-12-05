@@ -200,6 +200,8 @@ body.has-tiles #stage { display: block; }
 /* Full screen: left of the grid button, in its place when that one is hidden. */
 #full { right: 95px; }
 #full img { width: 36px; height: 36px; } /* the arrows: 16 of 36, as the other tools' 16-20 */
+/* Host-only group invite, left of full screen. */
+#invite { right: 140px; font-size: 26px; line-height: 40px; font-weight: 400; }
 #screen, #layout, #full { display: none; }
 body.is-video.phase-connected #screen { display: flex; }
 body.is-video.phase-connected.has-video:not(.has-tiles) #layout { display: flex; }
@@ -223,7 +225,8 @@ body:not(.phase-connected) #full, body.is-video:not(.has-video):not(.has-tiles) 
 #menu .it { cursor: pointer; }
 #menu .it:hover { background: var(--menu-hover); }
 #menu .it img { position: absolute; left: 18px; top: 8px; width: 14px; height: 14px; }
-#menu[data-kind="share"] .it, #menu[data-kind="share-windows"] .it, #menu[data-kind="share-windows"] .h { padding: 0 16px; }
+#menu[data-kind="share"] .it, #menu[data-kind="share-windows"] .it, #menu[data-kind="share-windows"] .h,
+#menu[data-kind="member"] .it, #menu[data-kind="member"] .h { padding: 0 16px; }
 #menu .sep { height: 1px; margin: 4px 0; background: var(--menu-line); }
 /* Microphone level under "Chọn micro": slider, meter of what we send, hint. */
 #menu .vol { padding: 6px 16px 8px 45px; cursor: default; }

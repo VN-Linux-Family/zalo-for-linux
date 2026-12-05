@@ -250,7 +250,10 @@ fn run_engine(
     let mut recv_stream = recv_stream;
     let mut read_buf = [0u8; 8192];
 
-    while running.load(Ordering::Relaxed) && !shutdown.load(Ordering::Relaxed) {
+    while running.load(Ordering::Relaxed)
+        && !shutdown.load(Ordering::Relaxed)
+        && !engine.exit_requested()
+    {
         if !read_zalo_frames(
             &mut send_stream,
             &mut read_buf,
@@ -291,6 +294,7 @@ fn read_zalo_frames(
             false
         }
         Ok(bytes_read) => {
+            let mut processed = false;
             for event in parser.push(&read_buf[..bytes_read]) {
                 match event {
                     FrameEvent::Json(value) => {
@@ -298,6 +302,7 @@ fn read_zalo_frames(
                             log(log_file, &format!("<- Zalo JSON: {value}"));
                         }
                         engine.on_zalo_frame(&value);
+                        processed = true;
                     }
                     FrameEvent::Raw(raw) => {
                         if verbose {
@@ -310,7 +315,9 @@ fn read_zalo_frames(
                     FrameEvent::Token(_) => {}
                 }
             }
-            true
+            // Zalo's unix-socket send queue only releases its next message
+            // after the helper writes back on this channel.
+            !processed || write_zalo_ack(stream, log_file)
         }
         Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock => true,
         Err(error) => {
@@ -321,6 +328,33 @@ fn read_zalo_frames(
             false
         }
     }
+}
+
+fn write_zalo_ack(stream: &mut UnixStream, log_file: Option<&File>) -> bool {
+    let mut remaining = b"ack\n".as_slice();
+    let mut attempts = 0u8;
+    while !remaining.is_empty() {
+        match stream.write(remaining) {
+            Ok(0) => return false,
+            Ok(written) => remaining = &remaining[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                attempts = attempts.saturating_add(1);
+                if attempts > 100 {
+                    log(log_file, "send-channel ack timed out");
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => {
+                log(
+                    log_file,
+                    &format!("Error writing send-channel ack: {error}"),
+                );
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn write_outgoing_frames(

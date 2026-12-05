@@ -34,6 +34,10 @@
       "vi": "Dừng chia sẻ màn hình",
       "en": "Stop screen sharing"
     },
+    "zcall.screenFailed": {
+      "vi": "Không thể chia sẻ màn hình",
+      "en": "Screen sharing failed"
+    },
     "zcall.end": {
       "vi": "Kết thúc",
       "en": "End call"
@@ -113,6 +117,34 @@
     "zcall.declined": {
       "vi": "Từ chối",
       "en": "Declined"
+    },
+    "zcall.notPickup": {
+      "vi": "Không nhấc máy",
+      "en": "No answer"
+    },
+    "zcall.notRingring": {
+      "vi": "Không đổ chuông được",
+      "en": "Could not ring"
+    },
+    "zcall.disconnected": {
+      "vi": "Mất kết nối với bộ gọi điện",
+      "en": "Disconnected from the calling service"
+    },
+    "zcall.addMember": {
+      "vi": "Thêm thành viên",
+      "en": "Add participant"
+    },
+    "zcall.muteMember": {
+      "vi": "Tắt tiếng thành viên",
+      "en": "Mute participant"
+    },
+    "zcall.unmuteMember": {
+      "vi": "Bật tiếng thành viên",
+      "en": "Unmute participant"
+    },
+    "zcall.removeMember": {
+      "vi": "Mời ra khỏi cuộc gọi",
+      "en": "Remove from call"
     },
     "zcall.chooseMic": {
       "vi": "Chọn micro",
@@ -201,10 +233,6 @@
     "zcall.chooseDevices": {
       "vi": "Chọn micro và loa",
       "en": "Choose microphone and speaker"
-    },
-    "zcall.disconnected": {
-      "vi": "Mất kết nối với bộ gọi điện",
-      "en": "Disconnected from the calling service"
     },
     "zcall.missingPackages": {
       "vi": "Gọi điện cần thêm gói hệ thống. Cài bằng:",
@@ -329,6 +357,14 @@
     "zcall.reconnecting": {
       "vi": "Đang kết nối lại…",
       "en": "Reconnecting…"
+    },
+    "zcall.recipientBusy": {
+      "vi": "Người nhận đang bận",
+      "en": "Recipient is busy"
+    },
+    "zcall.memberDisconnected": {
+      "vi": "Mất kết nối",
+      "en": "Disconnected"
     }
   }
 }

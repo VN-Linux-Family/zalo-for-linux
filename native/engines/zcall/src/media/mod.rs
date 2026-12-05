@@ -25,7 +25,7 @@ use crate::audio::{
 };
 use crate::crypto::srtp::{
     hmac_sha1, master_from_sess_id, parse_rtp_header_len, protect_rtp, protect_rtp_no_seq,
-    session_keys, sha1, unprotect_rtp, unprotect_rtp_no_seq, unprotect_rtp_with_profile, SrtpKeys,
+    session_keys, sha1, unprotect_rtp_no_seq, unprotect_rtp_with_profile, SrtpKeys,
 };
 use crate::media::rate::{RateTotals, SendRateController, VideoProfile};
 use crate::protocol::group::{
@@ -788,6 +788,46 @@ fn probe_srtp_auth_layout(rtp: &[u8], keys: &SrtpKeys) -> String {
     format!("no-known-auth-layout:parsed_header={header_len}")
 }
 
+fn srtp_config_session_keys(config: &Value) -> Option<SrtpKeys> {
+    let key = config
+        .get("srtpKey")
+        .and_then(Value::as_str)
+        .filter(|key| key.len() >= 30)?;
+    let master = master_from_sess_id(key.as_bytes()).ok()?;
+    session_keys(&master).ok()
+}
+
+fn hex_session_keys(sess_id: &[u8]) -> Option<SrtpKeys> {
+    let text = std::str::from_utf8(sess_id).ok()?;
+    if text.len() < 60
+        || !text.len().is_multiple_of(2)
+        || !text.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let bytes = hex::decode(text).ok()?;
+    let master = master_from_sess_id(&bytes).ok()?;
+    session_keys(&master).ok()
+}
+
+/// Newer `ZaloCall` builds can hand the media key to the helper in
+/// `zrtcConfig.srtpKey`; when present it is the key the peer encrypts with, so
+/// use it for transmit too and keep the session-derived key as a receive
+/// fallback. Otherwise the session id stays primary and a hex-encoded master
+/// is the fallback.
+fn one_to_one_keys(
+    session: SrtpKeys,
+    sess_id: &[u8],
+    config: &Value,
+) -> (SrtpKeys, Option<SrtpKeys>) {
+    if let Some(configured) = srtp_config_session_keys(config) {
+        (configured, Some(session))
+    } else {
+        (session, hex_session_keys(sess_id))
+    }
+}
+
+#[cfg(test)]
 fn unprotect_with_roc_recovery(
     rtp: &[u8],
     keys: &SrtpKeys,
@@ -798,7 +838,7 @@ fn unprotect_with_roc_recovery(
     }
     let seq = u16::from_be_bytes([rtp[2], rtp[3]]);
     for roc in tracker.candidates(seq) {
-        if let Some(clear) = unprotect_rtp(rtp, keys, roc) {
+        if let Some(clear) = crate::crypto::srtp::unprotect_rtp(rtp, keys, roc) {
             tracker.update(seq, roc);
             return Some((clear, roc));
         }
@@ -2081,7 +2121,7 @@ impl ReceiveWorker {
         let pt = rtp_body[1] & 0x7f;
         let is_group_video = params_snapshot.is_some_and(|params| params.kind == MediaKind::Group);
         let no_seq = params_snapshot.is_some_and(MediaSessionParams::group_video_no_seq);
-        if is_group_video || pt == VIDEO_PT_KEY || pt == VIDEO_PT_INTER {
+        if is_group_video || (96..=127).contains(&pt) {
             let decoded = self.decode_video_rtp(rtp_body, ssrc, is_group_video, no_seq);
             self.record_video_auth_result(rtp_body, ssrc, pt, marker, is_group_video, &decoded);
             if let Some(packet) = decoded.packet {
@@ -2860,6 +2900,101 @@ impl ReceiveWorker {
         false
     }
 
+    /// A packet authenticated with the fallback key proves that key is the
+    /// live media key. Swap it into the transmit slot so the peer can read
+    /// our audio/video too.
+    /// A packet authenticated with the fallback key proves that key is the
+    /// live media key. Swap it into the transmit slot so the peer can read
+    /// our audio/video, group screen share included.
+    fn promote_receive_fallback(&self, why: &str) {
+        let mut promoted = None;
+        if let (Ok(mut primary), Ok(mut fallback)) =
+            (self.rx_keys.lock(), self.rx_fallback_keys.lock())
+        {
+            if let (Some(primary), Some(fallback)) = (primary.as_mut(), fallback.as_mut()) {
+                if primary.enc != fallback.enc {
+                    std::mem::swap(primary, fallback);
+                    promoted = Some(primary.clone());
+                }
+            }
+        }
+        let Some(keys) = promoted else {
+            return;
+        };
+        if let Ok(mut share) = self.rx_share_peer.lock() {
+            if let Some(peer) = share.as_mut() {
+                peer.keys = Some(keys);
+            }
+        }
+        media_debug(&format!("media key promoted from receive fallback ({why})"));
+    }
+
+    fn decode_peer_audio_rtp(&mut self, rtp_body: &[u8]) -> Option<(u16, u32, u32, Vec<u8>)> {
+        let (decoded, used_fallback) = {
+            let Ok(keys) = self.rx_keys.lock() else {
+                return None;
+            };
+            let Ok(fallback) = self.rx_fallback_keys.lock() else {
+                return None;
+            };
+            if keys.is_none() && fallback.is_none() {
+                if let Some((clear_seq, clear_ssrc, opus)) = read_plain_rtp_payload(rtp_body) {
+                    let roc = self.audio_roc.guess(clear_seq);
+                    self.audio_roc.update(clear_seq, roc);
+                    return Some((clear_seq, clear_ssrc, roc, opus));
+                }
+                return None;
+            }
+            if rtp_body.len() < 4 {
+                return None;
+            }
+            let seq = u16::from_be_bytes([rtp_body[2], rtp_body[3]]);
+            let rocs = self.audio_roc.candidates(seq);
+            if let Some((clear, roc, fallback_used, _, _)) = unprotect_group_with_candidates(
+                rtp_body,
+                keys.as_ref(),
+                fallback.as_ref(),
+                &rocs,
+                None,
+                false,
+            ) {
+                self.audio_roc.update(seq, roc);
+                if !self.audio_auth.reported {
+                    self.audio_auth.reported = true;
+                    media_debug(&format!(
+                        "one-to-one audio-auth=ok key_source={}",
+                        if fallback_used { "fallback" } else { "primary" }
+                    ));
+                }
+                (
+                    Some((clear.seq, clear.ssrc, roc, clear.opus)),
+                    fallback_used,
+                )
+            } else {
+                if !self.audio_auth.failed_reported {
+                    self.audio_auth.failed_reported = true;
+                    let primary_probe = keys.as_ref().map_or_else(
+                        || "none".into(),
+                        |keys| probe_srtp_auth_layout(rtp_body, keys),
+                    );
+                    let fallback_probe = fallback.as_ref().map_or_else(
+                        || "none".into(),
+                        |keys| probe_srtp_auth_layout(rtp_body, keys),
+                    );
+                    media_debug(&format!(
+                        "one-to-one audio-auth=failed seq={seq} probe={primary_probe} fallback={fallback_probe} rtp_bytes={}",
+                        rtp_body.len()
+                    ));
+                }
+                (None, false)
+            }
+        };
+        if used_fallback {
+            self.promote_receive_fallback("audio");
+        }
+        decoded
+    }
+
     fn handle_peer_audio_rtp(
         &mut self,
         rtp_body: &[u8],
@@ -2867,17 +3002,7 @@ impl ReceiveWorker {
         direct: bool,
         params_snapshot: Option<&MediaSessionParams>,
     ) -> bool {
-        let mut decoded = None;
-        if let Ok(keys) = self.rx_keys.lock() {
-            if let Some(keys) = keys.as_ref() {
-                decoded = unprotect_with_roc_recovery(rtp_body, keys, &mut self.audio_roc)
-                    .map(|(clear, roc)| (clear.seq, clear.ssrc, roc, clear.opus));
-            } else if let Some((clear_seq, clear_ssrc, opus)) = read_plain_rtp_payload(rtp_body) {
-                let roc = self.audio_roc.guess(clear_seq);
-                self.audio_roc.update(clear_seq, roc);
-                decoded = Some((clear_seq, clear_ssrc, roc, opus));
-            }
-        }
+        let decoded = self.decode_peer_audio_rtp(rtp_body);
         if let Some((clear_seq, clear_ssrc, roc, opus)) = decoded {
             if self
                 .rx_share_peer
@@ -3016,6 +3141,36 @@ impl ReceiveWorker {
         }
     }
 
+    fn log_one_to_one_video_auth_failure(&mut self, rtp_body: &[u8], ssrc: u32) {
+        if self.video_auth.failed_reported {
+            return;
+        }
+        self.video_auth.failed_reported = true;
+        let primary_probe = self
+            .rx_keys
+            .lock()
+            .ok()
+            .and_then(|keys| {
+                keys.as_ref()
+                    .map(|keys| probe_srtp_auth_layout(rtp_body, keys))
+            })
+            .unwrap_or_else(|| "none".into());
+        let fallback_probe = self
+            .rx_fallback_keys
+            .lock()
+            .ok()
+            .and_then(|keys| {
+                keys.as_ref()
+                    .map(|keys| probe_srtp_auth_layout(rtp_body, keys))
+            })
+            .unwrap_or_else(|| "none".into());
+        media_debug(&format!(
+            "one-to-one video-auth=failed ssrc={ssrc} seq={} probe={primary_probe} fallback={fallback_probe} rtp_bytes={}",
+            u16::from_be_bytes([rtp_body[2], rtp_body[3]]),
+            rtp_body.len()
+        ));
+    }
+
     fn record_video_auth_result(
         &mut self,
         rtp_body: &[u8],
@@ -3026,7 +3181,22 @@ impl ReceiveWorker {
         decode: &VideoRtpDecode,
     ) {
         if let Some(packet) = decode.packet.as_ref() {
+            if decode.fallback_key_used && !is_group_video {
+                self.promote_receive_fallback("video");
+            }
             self.rx_video_decoded = self.rx_video_decoded.saturating_add(1);
+            if !is_group_video && !self.video_auth.reported {
+                self.video_auth.reported = true;
+                media_debug(&format!(
+                    "one-to-one video-auth=ok key_source={} pt={pt} bytes={}",
+                    if decode.fallback_key_used {
+                        "fallback"
+                    } else {
+                        "primary"
+                    },
+                    packet.payload.len()
+                ));
+            }
             if is_group_video {
                 self.group_rx_video_decoded = self.group_rx_video_decoded.saturating_add(1);
                 if !self.video_auth.reported {
@@ -3050,6 +3220,7 @@ impl ReceiveWorker {
         }
         self.rx_video_bad = self.rx_video_bad.saturating_add(1);
         if !is_group_video {
+            self.log_one_to_one_video_auth_failure(rtp_body, ssrc);
             return;
         }
         self.group_rx_video_bad = self.group_rx_video_bad.saturating_add(1);
@@ -3127,7 +3298,7 @@ impl ReceiveWorker {
             }
         }
         self.send_video_nack_feedback(packet.ssrc, packet.sequence, now_ms);
-        if is_group || payload_type == VIDEO_PT_KEY || payload_type == VIDEO_PT_INTER {
+        if is_group || (96..=127).contains(&payload_type) {
             let frames = self.assemble_video_frames(
                 packet,
                 rtp_body,
@@ -3637,8 +3808,17 @@ impl ZrtcMediaBackend {
             .map_err(|err| format!("invalid call-v2 session id: {err}"))?;
         let session = session_keys(&master)
             .map_err(|err| format!("failed to derive SRTP session keys: {err}"))?;
-        *self.keys.lock().map_err(|e| e.to_string())? = Some(session);
-        *self.rx_fallback_keys.lock().map_err(|e| e.to_string())? = None;
+        let (primary, fallback) = one_to_one_keys(session, &params.sess_id, &params.video_config);
+        media_debug(&format!(
+            "one-to-one media key: primary={} fallback={}",
+            hex::encode(&sha1(&[&primary.enc])[..6]),
+            fallback.as_ref().map_or_else(
+                || "none".into(),
+                |keys| { hex::encode(&sha1(&[&keys.enc])[..6]) }
+            )
+        ));
+        *self.keys.lock().map_err(|e| e.to_string())? = Some(primary);
+        *self.rx_fallback_keys.lock().map_err(|e| e.to_string())? = fallback;
 
         let init_pkt = build_init_zrtp_packet(
             params.role == MediaRole::Caller,
@@ -4500,6 +4680,11 @@ impl ZrtcMediaBackend {
         Ok(sent)
     }
 
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
+    }
+
     pub fn send_video_frame(&self, key: bool, annex_b: &[u8]) -> Result<usize, String> {
         if !self.running.load(Ordering::Relaxed) || annex_b.is_empty() {
             if key && !annex_b.is_empty() {
@@ -4589,13 +4774,56 @@ impl ZrtcMediaBackend {
 
     /// Update the local group-camera bit carried in InitZRTP/ZaviPing.
     pub fn set_group_camera(&self, on: bool) -> Result<(), String> {
-        let mut params = self.params.lock().map_err(|e| e.to_string())?;
-        let Some(params) = params.as_mut() else {
+        let changed = {
+            let mut params = self.params.lock().map_err(|e| e.to_string())?;
+            let Some(params) = params.as_mut() else {
+                return Ok(());
+            };
+            if params.kind != MediaKind::Group || params.video_enabled == on {
+                false
+            } else {
+                params.video_enabled = on;
+                true
+            }
+        };
+        if changed {
+            // The periodic ZaviPing is up to six seconds away. Tell the SFU
+            // immediately when the group camera bit changes, especially when
+            // returning from screen share or joining with the camera live.
+            self.refresh_group_camera()?;
+        }
+        Ok(())
+    }
+
+    /// Send a `ZaviPing` with the current group camera bit without waiting for
+    /// the periodic keepalive tick.
+    pub fn refresh_group_camera(&self) -> Result<(), String> {
+        if !self.running.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let params = self
+            .params
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone()
+            .ok_or("no active media session")?;
+        if params.kind != MediaKind::Group {
+            return Ok(());
+        }
+        let Some((server, token)) = *self.selected_server.lock().map_err(|e| e.to_string())? else {
             return Ok(());
         };
-        if params.kind == MediaKind::Group {
-            params.video_enabled = on;
-        }
+        let group_camera_enabled =
+            !std::env::var("ZCALL_GROUP_CAMERA").is_ok_and(|value| value == "0");
+        let ping_video_on = group_camera_advertised(params.video_enabled, group_camera_enabled);
+        let seq = next_group_control_sequence(&self.group_control_seq);
+        let packet = build_zavi_ping_packet(params.uid, token, seq, &params.sess_id, ping_video_on);
+        self.socket
+            .send_to(&packet, server)
+            .map_err(|error| format!("group ZaviPing send failed: {error}"))?;
+        media_debug(&format!(
+            "group camera ping seq={seq} video_on={ping_video_on}"
+        ));
         Ok(())
     }
 

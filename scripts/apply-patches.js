@@ -46,6 +46,7 @@ const PATCHES = [
   'patch-zwalker',
   'patch-linux-guards',
   'patch-zlang',
+  'patch-platform-id',
 ];
 
 // Each group owns its target bundle; patches may be registered in several groups
@@ -154,6 +155,8 @@ const CROSS_CUTTING_PATCHES = [
   // Only the ungrouped SQLite support bundles remain here; main.js, PC workers
   // and the lazy main-startup bundle receive this transform in their groups.
   'patch-network-and-sync-fix',
+  // Only main.js (the call-engine bundle) gets the macOS platform ID.
+  'patch-platform-id',
 ];
 
 function runPatch(name, args = [], task = false) {

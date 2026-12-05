@@ -1603,3 +1603,89 @@ fn outgoing_h264_frame_is_fragmented_srtp_protected_and_sent_to_relay() {
 
     backend.stop();
 }
+
+#[test]
+fn one_to_one_media_keys_prefer_srtp_config_and_keep_fallbacks() {
+    let master = b"0123456789abcdefghijklmnopqrst";
+    assert_eq!(master.len(), 30);
+    let session = session_keys(master).unwrap();
+
+    let hex_master = hex::encode(master);
+    let hex_keys = hex_session_keys(hex_master.as_bytes()).expect("hex-encoded session material");
+    assert_eq!(hex_keys.enc, session.enc);
+    assert_eq!(hex_keys.auth, session.auth);
+    assert_eq!(hex_keys.salt, session.salt);
+
+    let config = serde_json::json!({
+        "srtpKey": String::from_utf8(master.to_vec()).unwrap()
+    });
+    let configured = srtp_config_session_keys(&config).expect("group-style srtpKey");
+    assert_eq!(configured.enc, session.enc);
+
+    let (primary, fallback) = one_to_one_keys(session.clone(), b"short-id", &config);
+    assert_eq!(primary.enc, configured.enc);
+    assert_eq!(fallback.as_ref().map(|keys| keys.enc), Some(session.enc));
+
+    let (primary, fallback) = one_to_one_keys(
+        session.clone(),
+        hex_master.as_bytes(),
+        &serde_json::json!({}),
+    );
+    assert_eq!(primary.enc, session.enc);
+    assert_eq!(fallback.as_ref().map(|keys| keys.enc), Some(session.enc));
+}
+
+#[test]
+fn one_to_one_video_send_emits_every_key_and_delta_frame() {
+    let relay = UdpSocket::bind("127.0.0.1:0").expect("bind relay");
+    relay
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let relay_addr = relay.local_addr().unwrap();
+    let backend = ZrtcMediaBackend::new().expect("create media backend");
+    let session = b"012345678901234567890123456789";
+    *backend.params.lock().unwrap() = Some(MediaSessionParams {
+        call_id: 42,
+        host_call: 0,
+        uid: 111,
+        peer_uid: 222,
+        sess_id: session.to_vec(),
+        role: MediaRole::Caller,
+        kind: MediaKind::OneToOne,
+        send_udp: true,
+        video_enabled: true,
+        video_config: serde_json::json!({}),
+        p2p_candidates: Vec::new(),
+    });
+    *backend.keys.lock().unwrap() = Some(session_keys(session).unwrap());
+    *backend.selected_server.lock().unwrap() = Some((relay_addr, 7));
+    backend
+        .running
+        .store(true, std::sync::atomic::Ordering::Release);
+
+    let key = [0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0xa0];
+    let delta = [0, 0, 0, 1, 0x41, 9, 8, 7];
+    assert_eq!(backend.send_video_frame(true, &key).unwrap(), 1);
+    assert_eq!(backend.send_video_frame(false, &delta).unwrap(), 1);
+    assert_eq!(backend.send_video_frame(false, &delta).unwrap(), 1);
+    assert_eq!(
+        backend
+            .tx_video_packets
+            .load(std::sync::atomic::Ordering::Relaxed),
+        3
+    );
+    let mut received = 0;
+    for _ in 0..8 {
+        let mut buf = [0u8; 1500];
+        if relay.recv_from(&mut buf).is_ok() {
+            received += 1;
+        } else {
+            break;
+        }
+    }
+    assert!(
+        received >= 3,
+        "relay should receive all frames, got {received}"
+    );
+    backend.stop();
+}

@@ -194,3 +194,16 @@ fn group_gap_drops_deltas_until_the_next_keyframe() {
     assert_eq!(frames.len(), 1);
     assert!(frames[0].key);
 }
+
+#[test]
+fn one_to_one_accepts_other_dynamic_payload_types_and_detects_idr() {
+    let mut assembler = VideoAssembler::new();
+    let key = annex_b_key();
+    let frames = assembler.push_packet(1, 0, 90, &key, true, 99);
+    assert_eq!(frames.len(), 1);
+    assert!(frames[0].key);
+    assert_eq!(frames[0].data, key);
+
+    let mut assembler = VideoAssembler::new();
+    assert!(assembler.push_packet(1, 0, 90, &key, true, 95).is_empty());
+}
