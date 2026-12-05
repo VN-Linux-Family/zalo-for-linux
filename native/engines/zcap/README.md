@@ -218,7 +218,7 @@ The buttons are built from the host flags for each capture:
 ### Window integration
 
 - Wayland: a normal fullscreen `xdg_toplevel`. The compositor keeps it as a managed window for focus and input methods, and fullscreen covers panels/bars (niri renders a stationary fullscreen window above its top/bar layer; GNOME, KDE, sway and Hyprland cover their panels in fullscreen).
-- X11: a managed fullscreen window marked `_NET_WM_STATE_FULLSCREEN`, `_NET_WM_STATE_ABOVE`, `_NET_WM_STATE_SKIP_TASKBAR` and `_NET_WM_STATE_SKIP_PAGER`. The window manager owns focus, so XIM can enable fcitx5/ibus; the helper still raises and focuses it itself as a fallback.
+- X11: a managed fullscreen window marked `_NET_WM_STATE_FULLSCREEN`, `_NET_WM_STATE_ABOVE`, `_NET_WM_STATE_SKIP_TASKBAR` and `_NET_WM_STATE_SKIP_PAGER`. The window manager owns focus, so XIM can enable fcitx5/ibus; the helper still raises and focuses it itself as a fallback. `WM_NORMAL_HINTS` pins the window to the desktop size, and a guard re-applies fullscreen whenever the WM or another client drops it, so the overlay cannot be shrunk back to a tiled window.
 - The chrome uses the single bundled dark theme; the desktop light/dark setting is not consulted.
 
 ## Annotations and export

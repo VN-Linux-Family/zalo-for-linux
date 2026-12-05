@@ -218,7 +218,7 @@ Các nút được tạo theo cờ của từng lần chụp:
 ### Tích hợp cửa sổ
 
 - Wayland: cửa sổ `xdg_toplevel` toàn màn hình bình thường. Compositor quản lý nó như cửa sổ thường nên focus và input method hoạt động; chế độ toàn màn hình phủ lên panel/bar (niri vẽ cửa sổ toàn màn hình đứng yên phía trên top/bar layer; GNOME, KDE, sway và Hyprland phủ panel của chúng khi toàn màn hình).
-- X11: cửa sổ toàn màn hình do WM quản lý, đánh dấu `_NET_WM_STATE_FULLSCREEN`, `_NET_WM_STATE_ABOVE`, `_NET_WM_STATE_SKIP_TASKBAR` và `_NET_WM_STATE_SKIP_PAGER`. Window manager giữ focus nên XIM bật được fcitx5/ibus; helper vẫn tự nâng và lấy focus để dự phòng.
+- X11: cửa sổ toàn màn hình do WM quản lý, đánh dấu `_NET_WM_STATE_FULLSCREEN`, `_NET_WM_STATE_ABOVE`, `_NET_WM_STATE_SKIP_TASKBAR` và `_NET_WM_STATE_SKIP_PAGER`. Window manager giữ focus nên XIM bật được fcitx5/ibus; helper vẫn tự nâng và lấy focus để dự phòng. `WM_NORMAL_HINTS` ghim cửa sổ theo kích thước desktop, và một luồng canh gác đặt lại toàn màn hình mỗi khi WM hoặc ứng dụng khác gỡ nó, nên lớp phủ không thể bị thu về cửa sổ dạng tile.
 - Phần chrome dùng theme tối duy nhất đi kèm; thiết lập sáng/tối của desktop không được xem xét.
 
 ## Chú thích và xuất ảnh

@@ -110,7 +110,9 @@ impl Overlay {
     }
 
     /// On X11, make the overlay a managed fullscreen window: the WM then owns
-    /// focus (needed for XIM/fcitx5) and fullscreen state covers panels.
+    /// focus (needed for XIM/fcitx5) and fullscreen state covers panels. The
+    /// WM is allowed to drop fullscreen at any time, so a guard puts it back
+    /// and the size hints stop the window from shrinking in the meantime.
     fn configure_x11(&mut self, window: &Window) {
         use x11rb::protocol::xproto;
 
@@ -130,69 +132,46 @@ impl Overlay {
             return;
         };
         let root = connection.setup().roots[screen].root;
-        let atom = |name: &[u8]| {
-            connection
-                .intern_atom(false, name)
-                .ok()
-                .and_then(|cookie| cookie.reply().ok())
-                .map(|reply| reply.atom)
-        };
-        let Some(state) = atom(b"_NET_WM_STATE") else {
+        let Some(atoms) = X11Ewmh::query(&connection) else {
             return;
         };
-        let Some(fullscreen) = atom(b"_NET_WM_STATE_FULLSCREEN") else {
+        let Some(root_geometry) = connection
+            .get_geometry(root)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+        else {
             return;
         };
-        let Some(above) = atom(b"_NET_WM_STATE_ABOVE") else {
-            return;
-        };
-        let Some(skip_taskbar) = atom(b"_NET_WM_STATE_SKIP_TASKBAR") else {
-            return;
-        };
-        let Some(skip_pager) = atom(b"_NET_WM_STATE_SKIP_PAGER") else {
-            return;
-        };
+        let root_width = u32::from(root_geometry.width);
+        let root_height = u32::from(root_geometry.height);
+        if let Some((property, property_type)) = atoms.size_hints {
+            set_x11_size_hints(
+                &connection,
+                xid,
+                property,
+                property_type,
+                root_width,
+                root_height,
+            );
+        }
         // The overlay spans the whole X11 desktop, so tell the WM which
         // Xinerama monitors define its four edges before going fullscreen.
         request_fullscreen_monitors(&connection, root, xid);
         let _ = connection.change_property32(
             xproto::PropMode::REPLACE,
             xid,
-            state,
+            atoms.state,
             xproto::AtomEnum::ATOM,
-            &[fullscreen, above, skip_taskbar, skip_pager],
+            &[atoms.above, atoms.skip_taskbar, atoms.skip_pager],
         );
         // The property above only covers the initial map; EWMH state changes
-        // after that go through ClientMessage. `add` is idempotent.
-        for (first, second) in [(fullscreen, above), (skip_taskbar, skip_pager)] {
-            let message = xproto::ClientMessageEvent::new(32, xid, state, [1, first, second, 1, 0]);
-            let _ = connection.send_event(
-                false,
-                root,
-                xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
-                message,
-            );
-        }
+        // after that go through ClientMessage. The guard adds fullscreen once
+        // the window is viewable, so the WM cannot keep its tiled geometry.
+        send_x11_state(&connection, root, xid, atoms.state, 1, atoms.above);
+        send_x11_state(&connection, root, xid, atoms.state, 1, atoms.skip_taskbar);
+        send_x11_state(&connection, root, xid, atoms.state, 1, atoms.skip_pager);
         let _ = connection.flush();
-
-        // The WM may not focus a window opened without an activation token.
-        // Raise and focus it ourselves after mapping; retry briefly because
-        // the first requests can arrive before the map.
-        std::thread::spawn(move || {
-            for _ in 0..10 {
-                let _ = connection.configure_window(
-                    xid,
-                    &xproto::ConfigureWindowAux::new().stack_mode(xproto::StackMode::ABOVE),
-                );
-                let _ = connection.set_input_focus(
-                    xproto::InputFocus::PARENT,
-                    xid,
-                    x11rb::CURRENT_TIME,
-                );
-                let _ = connection.flush();
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-        });
+        spawn_x11_fullscreen_guard(connection, root, xid, atoms, root_width, root_height);
     }
 
     fn update_scale(&mut self, window: &Window) {
@@ -1502,6 +1481,251 @@ fn paint_annotation(window: &mut Window, annotation: &Annotation) {
         }
         Tool::Text => {}
     }
+}
+
+#[derive(Clone, Copy)]
+struct X11Ewmh {
+    state: u32,
+    fullscreen: u32,
+    above: u32,
+    skip_taskbar: u32,
+    skip_pager: u32,
+    size_hints: Option<(u32, u32)>,
+}
+
+impl X11Ewmh {
+    fn query(connection: &x11rb::rust_connection::RustConnection) -> Option<Self> {
+        let atom = |name: &[u8]| {
+            connection
+                .intern_atom(false, name)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .map(|reply| reply.atom)
+        };
+        Some(Self {
+            state: atom(b"_NET_WM_STATE")?,
+            fullscreen: atom(b"_NET_WM_STATE_FULLSCREEN")?,
+            above: atom(b"_NET_WM_STATE_ABOVE")?,
+            skip_taskbar: atom(b"_NET_WM_STATE_SKIP_TASKBAR")?,
+            skip_pager: atom(b"_NET_WM_STATE_SKIP_PAGER")?,
+            size_hints: atom(b"WM_NORMAL_HINTS").zip(atom(b"WM_SIZE_HINTS")),
+        })
+    }
+}
+
+/// Keep the overlay fullscreen and desktop-sized. Returns false once the
+/// window is gone.
+fn repair_x11_fullscreen(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: u32,
+    xid: u32,
+    atoms: X11Ewmh,
+    root_width: u32,
+    root_height: u32,
+    repair_phase: &mut u8,
+) -> bool {
+    use x11rb::protocol::xproto;
+
+    let Some(geometry) = connection
+        .get_geometry(xid)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+    else {
+        return false;
+    };
+    let right = i64::from(geometry.x) + i64::from(geometry.width);
+    let bottom = i64::from(geometry.y) + i64::from(geometry.height);
+    let covers_root = geometry.x <= 0
+        && geometry.y <= 0
+        && right >= i64::from(root_width)
+        && bottom >= i64::from(root_height);
+    if !covers_root {
+        let _ = connection.configure_window(
+            xid,
+            &xproto::ConfigureWindowAux::new()
+                .x(0)
+                .y(0)
+                .width(root_width)
+                .height(root_height)
+                .stack_mode(xproto::StackMode::ABOVE),
+        );
+    }
+    let viewable = connection
+        .get_window_attributes(xid)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .is_some_and(|attributes| attributes.map_state == xproto::MapState::VIEWABLE);
+    if !viewable {
+        return true;
+    }
+    let fullscreen = x11_state_contains(connection, xid, atoms.state, atoms.fullscreen);
+    if !fullscreen {
+        send_x11_state(connection, root, xid, atoms.state, 1, atoms.fullscreen);
+        *repair_phase = 0;
+    } else if !covers_root {
+        // A WM that applied fullscreen before it finished managing the window
+        // can keep the tiled geometry. Toggling the state once forces it to
+        // apply the fullscreen geometry.
+        match *repair_phase {
+            0 => {
+                send_x11_state(connection, root, xid, atoms.state, 0, atoms.fullscreen);
+                *repair_phase = 1;
+            }
+            1 => {
+                send_x11_state(connection, root, xid, atoms.state, 1, atoms.fullscreen);
+                *repair_phase = 2;
+            }
+            _ => {}
+        }
+    } else {
+        *repair_phase = 0;
+    }
+    true
+}
+
+/// The WM may not focus a window opened without an activation token, and it
+/// may drop fullscreen on its own. Raise and focus it after mapping, then keep
+/// fullscreen and the desktop-sized bounds pinned; polling also catches
+/// clients that send EWMH messages themselves.
+fn spawn_x11_fullscreen_guard(
+    connection: x11rb::rust_connection::RustConnection,
+    root: u32,
+    xid: u32,
+    atoms: X11Ewmh,
+    root_width: u32,
+    root_height: u32,
+) {
+    use x11rb::protocol::xproto;
+
+    std::thread::spawn(move || {
+        let mut root_width = root_width;
+        let mut root_height = root_height;
+        let mut repair_phase = 0u8;
+        let mut ticks = 0u32;
+        loop {
+            if let Some(geometry) = connection
+                .get_geometry(root)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+            {
+                let width = u32::from(geometry.width);
+                let height = u32::from(geometry.height);
+                if (width, height) != (root_width, root_height) {
+                    root_width = width;
+                    root_height = height;
+                    if let Some((property, property_type)) = atoms.size_hints {
+                        set_x11_size_hints(
+                            &connection,
+                            xid,
+                            property,
+                            property_type,
+                            root_width,
+                            root_height,
+                        );
+                    }
+                }
+            }
+            if !repair_x11_fullscreen(
+                &connection,
+                root,
+                xid,
+                atoms,
+                root_width,
+                root_height,
+                &mut repair_phase,
+            ) {
+                break;
+            }
+            if ticks < 20 {
+                let _ = connection.configure_window(
+                    xid,
+                    &xproto::ConfigureWindowAux::new().stack_mode(xproto::StackMode::ABOVE),
+                );
+                let _ = connection.set_input_focus(
+                    xproto::InputFocus::PARENT,
+                    xid,
+                    x11rb::CURRENT_TIME,
+                );
+            }
+            let _ = connection.flush();
+            ticks = ticks.saturating_add(1);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    });
+}
+
+/// Pin the window to the root geometry so a WM that drops fullscreen cannot
+/// shrink it to a tiled window. `PMinSize | PMaxSize` are the X11 size-hint
+/// flags for the two sizes that follow.
+fn set_x11_size_hints(
+    connection: &x11rb::rust_connection::RustConnection,
+    xid: u32,
+    property: u32,
+    property_type: u32,
+    width: u32,
+    height: u32,
+) {
+    use x11rb::protocol::xproto;
+
+    const P_MIN_SIZE: u32 = 0x10;
+    const P_MAX_SIZE: u32 = 0x20;
+    let _ = connection.change_property32(
+        xproto::PropMode::REPLACE,
+        xid,
+        property,
+        property_type,
+        &[
+            P_MIN_SIZE | P_MAX_SIZE,
+            0,
+            0,
+            0,
+            0,
+            width,
+            height,
+            width,
+            height,
+        ],
+    );
+}
+
+/// Ask the WM to add or remove an EWMH state pair on the overlay window.
+fn send_x11_state(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: u32,
+    xid: u32,
+    state: u32,
+    action: u32,
+    atom: u32,
+) {
+    use x11rb::protocol::xproto;
+
+    let message = xproto::ClientMessageEvent::new(32, xid, state, [action, atom, 0, 1, 0]);
+    let _ = connection.send_event(
+        false,
+        root,
+        xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
+        message,
+    );
+}
+
+fn x11_state_contains(
+    connection: &x11rb::rust_connection::RustConnection,
+    xid: u32,
+    state: u32,
+    wanted: u32,
+) -> bool {
+    use x11rb::protocol::xproto;
+
+    let Some(reply) = connection
+        .get_property(false, xid, state, xproto::AtomEnum::ATOM, 0, 32)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+    else {
+        return false;
+    };
+    reply
+        .value32()
+        .is_some_and(|mut values| values.any(|atom| atom == wanted))
 }
 
 /// Tell the WM that the overlay spans every Xinerama monitor, so EWMH
