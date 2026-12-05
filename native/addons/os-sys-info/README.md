@@ -46,35 +46,35 @@ Returns an asynchronous result containing process samples and lookup errors.
 
 #### Input
 
-| Property | Rule |
-|---|---|
-| PID list | Required and must be an array of numbers. A value of the wrong type raises an error with the message `expected pids: number[]`. |
-| Each PID | Must be a positive integer smaller than 2³¹. Invalid values are ignored. |
-| Duplicate PIDs | Each PID is processed once; the first occurrence determines its position. |
-| Empty list or no valid PIDs | Completes immediately with empty `samples` and `errors` arrays. |
+| Property                    | Rule                                                                                                                            |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| PID list                    | Required and must be an array of numbers. A value of the wrong type raises an error with the message `expected pids: number[]`. |
+| Each PID                    | Must be a positive integer smaller than 2³¹. Invalid values are ignored.                                                        |
+| Duplicate PIDs              | Each PID is processed once; the first occurrence determines its position.                                                       |
+| Empty list or no valid PIDs | Completes immediately with empty `samples` and `errors` arrays.                                                                 |
 
 #### Output
 
 The completed result contains two arrays:
 
-| Field | Contents |
-|---|---|
-| `samples` | Successfully read records, with one record for each PID that was retrieved successfully. |
-| `errors` | Lookup failure records. Each record contains `pid`, `op` (the failed system operation name), and `code` (the operating-system error code). |
+| Field     | Contents                                                                                                                                   |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `samples` | Successfully read records, with one record for each PID that was retrieved successfully.                                                   |
+| `errors`  | Lookup failure records. Each record contains `pid`, `op` (the failed system operation name), and `code` (the operating-system error code). |
 
 Each item in `samples` has these fields:
 
-| Field | Result type | Meaning / unit |
-|---|---|---|
-| `pid` | number | Requested process ID. |
-| `ppid` | number | Parent process ID. |
-| `creation100ns` | high-precision integer | Creation time in the operating system's 100-nanosecond units. |
-| `kernelTime100ns` | high-precision integer | Accumulated kernel-mode CPU time in 100-nanosecond units. |
-| `userTime100ns` | high-precision integer | Accumulated user-mode CPU time in 100-nanosecond units. |
-| `workingSet` | number | Current resident memory in bytes. |
-| `privateBytes` | number | Private memory in bytes. |
-| `wallUnixMs` | number | Unix wall-clock timestamp in milliseconds. |
-| `monotonicMs` | number | Monotonic timestamp in milliseconds, suitable for measuring elapsed time within the same measurement session. |
+| Field             | Result type            | Meaning / unit                                                                                                |
+| ----------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `pid`             | number                 | Requested process ID.                                                                                         |
+| `ppid`            | number                 | Parent process ID.                                                                                            |
+| `creation100ns`   | high-precision integer | Creation time in the operating system's 100-nanosecond units.                                                 |
+| `kernelTime100ns` | high-precision integer | Accumulated kernel-mode CPU time in 100-nanosecond units.                                                     |
+| `userTime100ns`   | high-precision integer | Accumulated user-mode CPU time in 100-nanosecond units.                                                       |
+| `workingSet`      | number                 | Current resident memory in bytes.                                                                             |
+| `privateBytes`    | number                 | Private memory in bytes.                                                                                      |
+| `wallUnixMs`      | number                 | Unix wall-clock timestamp in milliseconds.                                                                    |
+| `monotonicMs`     | number                 | Monotonic timestamp in milliseconds, suitable for measuring elapsed time within the same measurement session. |
 
 The CPU time fields are cumulative process counters. CPU usage between two samples can be estimated with:
 

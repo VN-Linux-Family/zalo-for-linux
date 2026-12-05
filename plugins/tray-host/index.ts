@@ -15,9 +15,17 @@
 const { execFile, execFileSync } = require('child_process');
 
 const WATCHER = 'org.kde.StatusNotifierWatcher';
-const DBUS_ARGS = ['call', '--session', '--dest', 'org.freedesktop.DBus',
-  '--object-path', '/org/freedesktop/DBus',
-  '--method', 'org.freedesktop.DBus.NameHasOwner', WATCHER];
+const DBUS_ARGS = [
+    'call',
+    '--session',
+    '--dest',
+    'org.freedesktop.DBus',
+    '--object-path',
+    '/org/freedesktop/DBus',
+    '--method',
+    'org.freedesktop.DBus.NameHasOwner',
+    WATCHER,
+];
 const TIMEOUT_MS = 3000;
 // The host can come and go (extension toggled, panel restarted).
 const RECHECK_MS = 60000;
@@ -26,33 +34,33 @@ let available = false;
 let timer = null;
 
 function parse(out) {
-  return /\btrue\b/.test(String(out));
+    return /\btrue\b/.test(String(out));
 }
 
 // Synchronous first check so the startup decisions (start-hidden) are right.
 function init() {
-  if (process.platform !== 'linux') {
-    available = true;
+    if (process.platform !== 'linux') {
+        available = true;
+        return available;
+    }
+    try {
+        available = parse(execFileSync('gdbus', DBUS_ARGS, { timeout: TIMEOUT_MS }));
+    } catch (_) {
+        available = false;
+    }
+    if (!timer) {
+        timer = setInterval(() => {
+            execFile('gdbus', DBUS_ARGS, { timeout: TIMEOUT_MS }, (err, out) => {
+                available = !err && parse(out);
+            });
+        }, RECHECK_MS);
+        timer.unref();
+    }
     return available;
-  }
-  try {
-    available = parse(execFileSync('gdbus', DBUS_ARGS, { timeout: TIMEOUT_MS }));
-  } catch (_) {
-    available = false;
-  }
-  if (!timer) {
-    timer = setInterval(() => {
-      execFile('gdbus', DBUS_ARGS, { timeout: TIMEOUT_MS }, (err, out) => {
-        available = !err && parse(out);
-      });
-    }, RECHECK_MS);
-    timer.unref();
-  }
-  return available;
 }
 
 function isAvailable() {
-  return available;
+    return available;
 }
 
 module.exports = { init, isAvailable };

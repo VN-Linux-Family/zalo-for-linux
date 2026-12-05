@@ -27,8 +27,8 @@ const { spawn } = require('child_process');
 const DETACHED_MARKER = Symbol.for('zalo-for-linux.detached-open-path');
 
 function errorMessage(error) {
-  if (error && error.message) return error.message;
-  return String(error);
+    if (error && error.message) return error.message;
+    return String(error);
 }
 
 /**
@@ -43,36 +43,36 @@ function errorMessage(error) {
  * @returns {(targetPath: string) => Promise<string>}
  */
 function createOpenPath(spawnFn = spawn) {
-  return function openPathDetached(targetPath) {
-    return new Promise((resolve) => {
-      let settled = false;
-      const settle = (message) => {
-        if (settled) return;
-        settled = true;
-        resolve(message);
-      };
+    return function openPathDetached(targetPath) {
+        return new Promise((resolve) => {
+            let settled = false;
+            const settle = (message) => {
+                if (settled) return;
+                settled = true;
+                resolve(message);
+            };
 
-      let child;
-      try {
-        child = spawnFn('xdg-open', [String(targetPath)], {
-          detached: true,
-          stdio: 'ignore',
+            let child;
+            try {
+                child = spawnFn('xdg-open', [String(targetPath)], {
+                    detached: true,
+                    stdio: 'ignore',
+                });
+            } catch (error) {
+                settle(errorMessage(error));
+                return;
+            }
+
+            if (!child || typeof child.once !== 'function') {
+                settle('');
+                return;
+            }
+
+            child.once('error', (error) => settle(errorMessage(error)));
+            child.once('spawn', () => settle(''));
+            if (typeof child.unref === 'function') child.unref();
         });
-      } catch (error) {
-        settle(errorMessage(error));
-        return;
-      }
-
-      if (!child || typeof child.once !== 'function') {
-        settle('');
-        return;
-      }
-
-      child.once('error', (error) => settle(errorMessage(error)));
-      child.once('spawn', () => settle(''));
-      if (typeof child.unref === 'function') child.unref();
-    });
-  };
+    };
 }
 
 /**
@@ -84,13 +84,13 @@ function createOpenPath(spawnFn = spawn) {
  * @returns {boolean} true when this call installed the replacement
  */
 function install(shell, options = {}) {
-  if (!shell || typeof shell.openPath !== 'function') return false;
-  if (shell.openPath[DETACHED_MARKER]) return false;
+    if (!shell || typeof shell.openPath !== 'function') return false;
+    if (shell.openPath[DETACHED_MARKER]) return false;
 
-  const openPath = createOpenPath(options.spawn);
-  openPath[DETACHED_MARKER] = true;
-  shell.openPath = openPath;
-  return true;
+    const openPath = createOpenPath(options.spawn);
+    openPath[DETACHED_MARKER] = true;
+    shell.openPath = openPath;
+    return true;
 }
 
 module.exports = { createOpenPath, install, DETACHED_MARKER };

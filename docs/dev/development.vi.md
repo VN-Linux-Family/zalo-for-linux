@@ -15,27 +15,27 @@ Tài liệu này hướng dẫn cách build Zalo for Linux từ mã nguồn, bao
 
 - **Debian / Ubuntu**:
 
-  ```bash
-  sudo apt-get update && sudo apt-get install -y p7zip-full build-essential libssl-dev liblzma-dev clang libclang-dev llvm cargo
-  ```
+    ```bash
+    sudo apt-get update && sudo apt-get install -y p7zip-full build-essential libssl-dev liblzma-dev clang libclang-dev llvm cargo
+    ```
 
 - **Arch Linux**:
 
-  ```bash
-  sudo pacman -S p7zip base-devel openssl xz clang llvm rust
-  ```
+    ```bash
+    sudo pacman -S p7zip base-devel openssl xz clang llvm rust
+    ```
 
 - **Fedora / RHEL**:
 
-  ```bash
-  sudo dnf install p7zip p7zip-plugins @development-tools openssl-devel xz-devel clang llvm cargo rust
-  ```
+    ```bash
+    sudo dnf install p7zip p7zip-plugins @development-tools openssl-devel xz-devel clang llvm cargo rust
+    ```
 
 - **openSUSE**:
 
-  ```bash
-  sudo zypper install p7zip patterns-devel-base-devel_basis libopenssl-devel xz-devel clang llvm rust cargo
-  ```
+    ```bash
+    sudo zypper install p7zip patterns-devel-base-devel_basis libopenssl-devel xz-devel clang llvm rust cargo
+    ```
 
 > _Hoặc cài đặt Rust qua [rustup](https://rustup.rs/): `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`_
 
@@ -82,19 +82,19 @@ Các bản vá nằm riêng từng file trong `scripts/patches/patch-<tên>.js`.
 1. Tạo file patch mới:
 
 ```javascript
-const fs = require("fs-extra");
-const path = require("path");
-const APP_DIR = path.join(__dirname, "..", "..", "app");
+const fs = require('fs-extra');
+const path = require('path');
+const APP_DIR = path.join(__dirname, '..', '..', 'app');
 
 async function main() {
-  const targetPath = path.join(APP_DIR, "main-dist", "main.js");
-  if (!fs.existsSync(targetPath)) return;
+    const targetPath = path.join(APP_DIR, 'main-dist', 'main.js');
+    if (!fs.existsSync(targetPath)) return;
 
-  let content = fs.readFileSync(targetPath, "utf8");
-  if (content.includes("OLD_PATTERN")) {
-    content = content.replace(/OLD_PATTERN/g, "NEW_PATTERN");
-    fs.writeFileSync(targetPath, content, "utf8");
-  }
+    let content = fs.readFileSync(targetPath, 'utf8');
+    if (content.includes('OLD_PATTERN')) {
+        content = content.replace(/OLD_PATTERN/g, 'NEW_PATTERN');
+        fs.writeFileSync(targetPath, content, 'utf8');
+    }
 }
 
 module.exports = { main };
@@ -103,7 +103,7 @@ module.exports = { main };
 1. Đăng ký patch vào `scripts/prepare-app.js`:
 
 ```javascript
-const { main: patchMyFeature } = require("./patches/patch-my-feature");
+const { main: patchMyFeature } = require('./patches/patch-my-feature');
 await patchMyFeature();
 ```
 

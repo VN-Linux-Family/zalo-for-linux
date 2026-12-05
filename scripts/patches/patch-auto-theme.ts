@@ -4,15 +4,15 @@ const { parseAst, applyEdits } = require('../utils/ast-transform');
 
 let logger;
 try {
-  logger = require('../utils/logger');
+    logger = require('../utils/logger');
 } catch (_) {
-  logger = {
-    info: (...args) => console.log('[INFO]', ...args),
-    warn: (...args) => console.warn('[WARN]', ...args),
-    error: (...args) => console.error('[ERROR]', ...args),
-    success: (...args) => console.log('[SUCCESS]', ...args),
-    dim: (...args) => console.log(' ', ...args)
-  };
+    logger = {
+        info: (...args) => console.log('[INFO]', ...args),
+        warn: (...args) => console.warn('[WARN]', ...args),
+        error: (...args) => console.error('[ERROR]', ...args),
+        success: (...args) => console.log('[SUCCESS]', ...args),
+        dim: (...args) => console.log(' ', ...args),
+    };
 }
 
 const { APP_MAIN_DIST } = require('../utils/paths');
@@ -161,7 +161,8 @@ const THEME_MAIN_INJECTION = `
 `;
 
 // Every version of the main.js injection above (closing `})();` at column 0).
-const THEME_MAIN_BLOCK_RE = /\/\/ --- Zalo Linux Auto Dark\/Light Theme Sync ---\n\(function\(\)\{[\s\S]*?\n\}\)\(\);\n?/;
+const THEME_MAIN_BLOCK_RE =
+    /\/\/ --- Zalo Linux Auto Dark\/Light Theme Sync ---\n\(function\(\)\{[\s\S]*?\n\}\)\(\);\n?/;
 
 const THEME_PRELOAD_INJECTION = `
 // --- Zalo Linux Auto Dark/Light Theme Sync ---
@@ -209,92 +210,101 @@ const THEME_PRELOAD_INJECTION = `
 `;
 
 async function main() {
-  const mainDistDir = APP_MAIN_DIST;
+    const mainDistDir = APP_MAIN_DIST;
 
-  // 1. Patch main-dist/main.js
-  const mainJsPath = path.join(mainDistDir, 'main.js');
-  if (fs.existsSync(mainJsPath)) {
-    let content = fs.readFileSync(mainJsPath, 'utf8');
-    const block = THEME_MAIN_INJECTION.replace(/^\n/, '');
-    if (THEME_MAIN_BLOCK_RE.test(content)) {
-      const updated = content.replace(THEME_MAIN_BLOCK_RE, () => block);
-      if (updated !== content) {
-        fs.writeFileSync(mainJsPath, updated, 'utf8');
-        logger.dim('Updated auto theme watcher in main.js');
-      }
-    } else if (!content.includes('zalo-linux-theme-change')) {
-      let injected = false;
-      try {
-        const root = parseAst(content);
-        // Look for setMainWindow($WIN) or createWithMultiWindow($$$ARGS)
-        const targetCall = root.find('$OBJ.setMainWindow($WIN)') || root.find('$OBJ.createWithMultiWindow($$$ARGS)');
-        if (targetCall) {
-          const edit = targetCall.replace(`${targetCall.text()};\n${THEME_MAIN_INJECTION}\n`);
-          content = applyEdits(root, [edit]);
-          injected = true;
-          logger.dim('Injected auto theme watcher into main.js via AST');
+    // 1. Patch main-dist/main.js
+    const mainJsPath = path.join(mainDistDir, 'main.js');
+    if (fs.existsSync(mainJsPath)) {
+        let content = fs.readFileSync(mainJsPath, 'utf8');
+        const block = THEME_MAIN_INJECTION.replace(/^\n/, '');
+        if (THEME_MAIN_BLOCK_RE.test(content)) {
+            const updated = content.replace(THEME_MAIN_BLOCK_RE, () => block);
+            if (updated !== content) {
+                fs.writeFileSync(mainJsPath, updated, 'utf8');
+                logger.dim('Updated auto theme watcher in main.js');
+            }
+        } else if (!content.includes('zalo-linux-theme-change')) {
+            let injected = false;
+            try {
+                const root = parseAst(content);
+                // Look for setMainWindow($WIN) or createWithMultiWindow($$$ARGS)
+                const targetCall =
+                    root.find('$OBJ.setMainWindow($WIN)') ||
+                    root.find('$OBJ.createWithMultiWindow($$$ARGS)');
+                if (targetCall) {
+                    const edit = targetCall.replace(
+                        `${targetCall.text()};\n${THEME_MAIN_INJECTION}\n`,
+                    );
+                    content = applyEdits(root, [edit]);
+                    injected = true;
+                    logger.dim('Injected auto theme watcher into main.js via AST');
+                }
+            } catch (err) {
+                logger.warn('AST parse error in auto-theme patch, falling back:', err.message);
+            }
+
+            if (!injected) {
+                const anchor =
+                    'Ae=m.createWithMultiWindow(i,o,gn,oe(),t),g(Ae),v(Ae.webContents),et.setMainWindow(Ae)';
+                if (content.includes(anchor)) {
+                    content = content.replace(anchor, `${anchor};\n${THEME_MAIN_INJECTION}\n`);
+                } else {
+                    content += '\n' + THEME_MAIN_INJECTION + '\n';
+                }
+                logger.dim('Injected auto theme watcher into main.js via fallback');
+            }
+            fs.writeFileSync(mainJsPath, content, 'utf8');
         }
-      } catch (err) {
-        logger.warn('AST parse error in auto-theme patch, falling back:', err.message);
-      }
+    }
 
-      if (!injected) {
-        const anchor = 'Ae=m.createWithMultiWindow(i,o,gn,oe(),t),g(Ae),v(Ae.webContents),et.setMainWindow(Ae)';
-        if (content.includes(anchor)) {
-          content = content.replace(anchor, `${anchor};\n${THEME_MAIN_INJECTION}\n`);
-        } else {
-          content += '\n' + THEME_MAIN_INJECTION + '\n';
+    // 2. Patch main-dist/preload-render.js
+    const preloadJsPath = path.join(mainDistDir, 'preload-render.js');
+    if (fs.existsSync(preloadJsPath)) {
+        let content = fs.readFileSync(preloadJsPath, 'utf8');
+        if (!content.includes('zalo-linux-theme-change')) {
+            content = content.trimEnd() + '\n' + THEME_PRELOAD_INJECTION + '\n';
+            fs.writeFileSync(preloadJsPath, content, 'utf8');
+            logger.dim('Injected auto theme sync into preload-render.js');
         }
-        logger.dim('Injected auto theme watcher into main.js via fallback');
-      }
-      fs.writeFileSync(mainJsPath, content, 'utf8');
     }
-  }
 
-  // 2. Patch main-dist/preload-render.js
-  const preloadJsPath = path.join(mainDistDir, 'preload-render.js');
-  if (fs.existsSync(preloadJsPath)) {
-    let content = fs.readFileSync(preloadJsPath, 'utf8');
-    if (!content.includes('zalo-linux-theme-change')) {
-      content = content.trimEnd() + '\n' + THEME_PRELOAD_INJECTION + '\n';
-      fs.writeFileSync(preloadJsPath, content, 'utf8');
-      logger.dim('Injected auto theme sync into preload-render.js');
-    }
-  }
-
-  logger.success('Auto Dark/Light theme patch applied');
+    logger.success('Auto Dark/Light theme patch applied');
 }
 
 function collectMainEdits(content, root) {
-  if (THEME_MAIN_BLOCK_RE.test(content) || content.includes('zalo-linux-theme-change')) {
+    if (THEME_MAIN_BLOCK_RE.test(content) || content.includes('zalo-linux-theme-change')) {
+        return { edits: [] };
+    }
+    const targetCall =
+        root.find('$OBJ.setMainWindow($WIN)') || root.find('$OBJ.createWithMultiWindow($$$ARGS)');
+    if (targetCall) {
+        return { edits: [targetCall.replace(`${targetCall.text()};\n${THEME_MAIN_INJECTION}\n`)] };
+    }
     return { edits: [] };
-  }
-  const targetCall = root.find('$OBJ.setMainWindow($WIN)') || root.find('$OBJ.createWithMultiWindow($$$ARGS)');
-  if (targetCall) {
-    return { edits: [targetCall.replace(`${targetCall.text()};\n${THEME_MAIN_INJECTION}\n`)] };
-  }
-  return { edits: [] };
 }
 
 function patchPreloadContent(content) {
-  if (content.includes('zalo-linux-theme-change')) return { content, status: 'already' };
-  return { content: content.trimEnd() + '\n' + THEME_PRELOAD_INJECTION + '\n', status: 'patched' };
+    if (content.includes('zalo-linux-theme-change')) return { content, status: 'already' };
+    return {
+        content: content.trimEnd() + '\n' + THEME_PRELOAD_INJECTION + '\n',
+        status: 'patched',
+    };
 }
 
 function patchPreload(mainDistDir = APP_MAIN_DIST) {
-  const preloadJsPath = path.join(mainDistDir, 'preload-render.js');
-  if (fs.existsSync(preloadJsPath)) {
-    const original = fs.readFileSync(preloadJsPath, 'utf8');
-    const result = patchPreloadContent(original);
-    if (result.content !== original) {
-      fs.writeFileSync(preloadJsPath, result.content, 'utf8');
-      logger.dim('Injected auto theme sync into preload-render.js');
+    const preloadJsPath = path.join(mainDistDir, 'preload-render.js');
+    if (fs.existsSync(preloadJsPath)) {
+        const original = fs.readFileSync(preloadJsPath, 'utf8');
+        const result = patchPreloadContent(original);
+        if (result.content !== original) {
+            fs.writeFileSync(preloadJsPath, result.content, 'utf8');
+            logger.dim('Injected auto theme sync into preload-render.js');
+        }
     }
-  }
 }
 
 if (require.main === module) {
-  main();
+    main();
 }
 
 module.exports = { main, collectMainEdits, patchPreload, patchPreloadContent };

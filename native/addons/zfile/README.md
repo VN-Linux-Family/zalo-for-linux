@@ -50,6 +50,7 @@ cargo build --release -p zfile-native
 
 Reimplemented in pure Rust via NAPI-RS (`napi` + `libc`), part of the root
 Cargo workspace.
+
 ## Use (in the app)
 
 Application code calls Zalo's `zfile` API unchanged; on Linux the calls land in

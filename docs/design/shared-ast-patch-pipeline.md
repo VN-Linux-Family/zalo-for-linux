@@ -1,10 +1,10 @@
 ---
-title: "Shared-File AST Patch Pipeline & Bounded Parallelism"
-docType: "infrastructure-workflow"
-status: "approved"
-date: "2026-11-24"
-author: "ngxccc"
-version: "1.0.0"
+title: 'Shared-File AST Patch Pipeline & Bounded Parallelism'
+docType: 'infrastructure-workflow'
+status: 'approved'
+date: '2026-11-24'
+author: 'ngxccc'
+version: '1.0.0'
 ---
 
 # Shared-File AST Patch Pipeline & Bounded Parallelism
@@ -14,6 +14,7 @@ version: "1.0.0"
 ### Executive Summary
 
 This design resolves [Issue #222](https://github.com/VN-Linux-Family/zalo-for-linux/issues/222) by replacing the sequential per-patch file read/parse/write loop in `scripts/apply-patches.js` with a **two-stage optimization**:
+
 1. **AST Query Optimization & Single-Parse Shared-File Pipeline**: Eliminate redundant `@ast-grep/napi` full-bundle parses on shared targets (e.g., `app/main-dist/main.js` and `app/pc-dist/compact-app-pc.*.js`) and remove full-tree literal scans such as `root.findAll('!1')` in `scripts/patches/patch-zcall-callgate.js`.
 2. **Bounded Disjoint-File Parallelism & Flatpak Progress UX**: Execute disjoint target-file groups concurrently via a memory-bounded `worker_threads` pool (if post-optimization runtime remains above 15s) while reporting clean milestone progress in non-verbose Flatpak installs.
 
@@ -63,11 +64,11 @@ flowchart TD
 ### Key Architectural Decisions
 
 1. **Dual-Mode Patch Contract (`scripts/patches/*.js`)**:
-   - Each patch module retains its standalone `main()` entry point (`if (require.main === module)`) for debugging and `npm run bench:patches`.
-   - Patches targeting shared JS bundles expose declarative target descriptors and pure `transform(context)` functions operating on shared `{ content, ast }` state, avoiding repeated disk I/O and `parseAst()` calls.
+    - Each patch module retains its standalone `main()` entry point (`if (require.main === module)`) for debugging and `npm run bench:patches`.
+    - Patches targeting shared JS bundles expose declarative target descriptors and pure `transform(context)` functions operating on shared `{ content, ast }` state, avoiding repeated disk I/O and `parseAst()` calls.
 2. **AST Query Optimization First**:
-   - Replace `root.findAll('!1')` scans in `scripts/patches/patch-zcall-callgate.js` with scoped structural patterns (`enableCall: !1`, `enableVideoCall: !1`) before introducing worker threads.
-   - Re-benchmark `benchmarks/bench-patches-real.js` on `main`. Use single-process async I/O if optimized total runtime is `< 15s`; otherwise enable `worker_threads` capped at `2–3` concurrent workers to stay within `Peak PSS <= 1.5 GiB`.
+    - Replace `root.findAll('!1')` scans in `scripts/patches/patch-zcall-callgate.js` with scoped structural patterns (`enableCall: !1`, `enableVideoCall: !1`) before introducing worker threads.
+    - Re-benchmark `benchmarks/bench-patches-real.js` on `main`. Use single-process async I/O if optimized total runtime is `< 15s`; otherwise enable `worker_threads` capped at `2–3` concurrent workers to stay within `Peak PSS <= 1.5 GiB`.
 
 ---
 
@@ -120,11 +121,11 @@ sequenceDiagram
 
 ## Domain Invariant Taxonomy
 
-| ID | Invariant | Enforcement Mechanism | Verification Mapping |
-| :--- | :--- | :--- | :--- |
-| **INV-1** | **Single-Writer Per File**: No two concurrent tasks may read-modify-write the same target file path | Target-file grouping in `scripts/apply-patches.js` | Unit test verifying disjoint group paths across all registered patches |
+| ID        | Invariant                                                                                                                                                                                                                                   | Enforcement Mechanism                                                    | Verification Mapping                                                                |
+| :-------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :----------------------------------------------------------------------- | :---------------------------------------------------------------------------------- |
+| **INV-1** | **Single-Writer Per File**: No two concurrent tasks may read-modify-write the same target file path                                                                                                                                         | Target-file grouping in `scripts/apply-patches.js`                       | Unit test verifying disjoint group paths across all registered patches              |
 | **INV-2** | **Bounded/Minimal AST Parsing**: A shared JS bundle is either parsed once (`runFileGroup` `astSteps`) or parsed only on minimal balanced snippets (`extractBlockFrom`/`extractEnclosingBlock`), and skipped completely when already patched | `runFileGroup` single-parse + `isAlreadyPatched` fast-skip + Snippet AST | Spy/counter test on `parseAst` and `runFileGroup` in `tests/patch-pipeline.test.js` |
-| **INV-3** | **Strict Idempotency**: Running `apply-patches` twice on the same `APP_DIR` produces identical files and exit code `0` | Idempotency guards in every patch transform | Integration test running `applyPatchesMain()` twice consecutively |
-| **INV-4** | **Memory Ceiling**: Total process tree `Peak PSS` must not exceed `1.5 GiB` | Bounded worker pool concurrency cap | `benchmarks/bench-patches-real.js` PSS sampling |
-| **INV-5** | **AST Resilience Preserved**: Minified identifier-independent patches continue using `@ast-grep/napi` | Keep `parseAst`/`applyEdits` for structural matches | Existing patch unit tests + `tests/scripts-decouple-pipeline.test.js` |
-| **INV-6** | **Deterministic Output & Fail-Fast**: Patch order within each file group is fixed; any patch failure aborts remaining dispatches with non-zero exit | Ordered transform array per group + coordinator abort on worker error | Fault-injection test in `apply-patches` test suite |
+| **INV-3** | **Strict Idempotency**: Running `apply-patches` twice on the same `APP_DIR` produces identical files and exit code `0`                                                                                                                      | Idempotency guards in every patch transform                              | Integration test running `applyPatchesMain()` twice consecutively                   |
+| **INV-4** | **Memory Ceiling**: Total process tree `Peak PSS` must not exceed `1.5 GiB`                                                                                                                                                                 | Bounded worker pool concurrency cap                                      | `benchmarks/bench-patches-real.js` PSS sampling                                     |
+| **INV-5** | **AST Resilience Preserved**: Minified identifier-independent patches continue using `@ast-grep/napi`                                                                                                                                       | Keep `parseAst`/`applyEdits` for structural matches                      | Existing patch unit tests + `tests/scripts-decouple-pipeline.test.js`               |
+| **INV-6** | **Deterministic Output & Fail-Fast**: Patch order within each file group is fixed; any patch failure aborts remaining dispatches with non-zero exit                                                                                         | Ordered transform array per group + coordinator abort on worker error    | Fault-injection test in `apply-patches` test suite                                  |

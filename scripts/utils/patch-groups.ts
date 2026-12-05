@@ -29,423 +29,494 @@ const patchFlatpakFileTransfer = require('../patches/patch-flatpak-file-transfer
 const { patchXdgUserDirs } = require('../patches/patch-xdg-user-dirs');
 
 function createMainJsFinalContentSteps() {
-  return [
-    {
-      name: 'patch-auto-launch',
-      transform: ({ content }) => ({ content: patchAutoLaunch.patchAutoLaunch(content) }),
-    },
-    {
-      name: 'patch-pasting-img-main',
-      transform: ({ content }) => ({ content: patchPastingImg.patchMainContent(content).content }),
-    },
-  ];
+    return [
+        {
+            name: 'patch-auto-launch',
+            transform: ({ content }) => ({ content: patchAutoLaunch.patchAutoLaunch(content) }),
+        },
+        {
+            name: 'patch-pasting-img-main',
+            transform: ({ content }) => ({
+                content: patchPastingImg.patchMainContent(content).content,
+            }),
+        },
+    ];
 }
 
 function createMainJsTailContentSteps() {
-  const mainJsPath = path.join(APP_MAIN_DIST, 'main.js');
-  return [
-    {
-      name: 'patch-os-sys-info-main',
-      transform: ({ content }) => ({ content: patchOsSysInfo.patchMainContent(content).content }),
-    },
-    {
-      name: 'patch-zcall-native-main',
-      transform: ({ content }) => ({ content: patchZcallNative.patchMainContent(content, mainJsPath).content }),
-    },
-    {
-      name: 'patch-notification-badge-main',
-      transform: ({ content }) => ({ content: patchNotificationBadge.patchContent(content).content }),
-    },
-    createXdgContentStep(),
-    {
-      name: 'patch-network-and-sync-fix-main',
-      transform: ({ content }) => {
-        const result = patchNetworkAndSync.patchMainContent(content);
-        patchNetworkAndSync.verifyMainContent(result.content);
-        return { content: result.content };
-      },
-    },
-    {
-      name: 'patch-flatpak-file-transfer-main',
-      transform: ({ content }) => ({
-        content: patchFlatpakFileTransfer.patchBundleContent(content, 'main.js', { batchDevtools: true }).content,
-      }),
-    },
-  ];
+    const mainJsPath = path.join(APP_MAIN_DIST, 'main.js');
+    return [
+        {
+            name: 'patch-os-sys-info-main',
+            transform: ({ content }) => ({
+                content: patchOsSysInfo.patchMainContent(content).content,
+            }),
+        },
+        {
+            name: 'patch-zcall-native-main',
+            transform: ({ content }) => ({
+                content: patchZcallNative.patchMainContent(content, mainJsPath).content,
+            }),
+        },
+        {
+            name: 'patch-notification-badge-main',
+            transform: ({ content }) => ({
+                content: patchNotificationBadge.patchContent(content).content,
+            }),
+        },
+        createXdgContentStep(),
+        {
+            name: 'patch-network-and-sync-fix-main',
+            transform: ({ content }) => {
+                const result = patchNetworkAndSync.patchMainContent(content);
+                patchNetworkAndSync.verifyMainContent(result.content);
+                return { content: result.content };
+            },
+        },
+        {
+            name: 'patch-flatpak-file-transfer-main',
+            transform: ({ content }) => ({
+                content: patchFlatpakFileTransfer.patchBundleContent(content, 'main.js', {
+                    batchDevtools: true,
+                }).content,
+            }),
+        },
+    ];
 }
 
 function createXdgContentStep() {
-  return {
-    name: 'patch-xdg-user-dirs',
-    transform: ({ content }) => {
-      if (!content.includes('getDefaultZaloReceivedFiles') || !content.includes('createAppPathManager')) {
-        return { content };
-      }
-      return { content: patchXdgUserDirs(content) };
-    },
-  };
+    return {
+        name: 'patch-xdg-user-dirs',
+        transform: ({ content }) => {
+            if (
+                !content.includes('getDefaultZaloReceivedFiles') ||
+                !content.includes('createAppPathManager')
+            ) {
+                return { content };
+            }
+            return { content: patchXdgUserDirs(content) };
+        },
+    };
 }
 
 function createMainPreloadOfflineContentSteps() {
-  return [
-    {
-      name: 'patch-offline-startup-preload',
-      transform: ({ content }) => ({ content: patchOfflineStartup.patchPreloadContent(content).content }),
-    },
-    createXdgContentStep(),
-  ];
+    return [
+        {
+            name: 'patch-offline-startup-preload',
+            transform: ({ content }) => ({
+                content: patchOfflineStartup.patchPreloadContent(content).content,
+            }),
+        },
+        createXdgContentStep(),
+    ];
 }
 
 const PC_DIST_TARGETS = {
-  'compact-app-pc': {
-    pattern: path.join(APP_PC_DIST, 'compact-app-pc.*.js'),
-    withLanguageBridge: true,
-    requireCallgate: true,
-  },
-  'lazy-login': {
-    resolve: entries => patchAppLockTitlebar.resolvePrimaryLoginSharedWorkerTarget(APP_PC_DIST, entries),
-    pattern: path.join(APP_PC_DIST, 'lazy', 'default-login-main-startup-shared-worker.*.js'),
-    withLanguageBridge: true,
-    requireCallgate: true,
-  },
-  'search-worker': {
-    pattern: path.join(APP_PC_DIST, 'search-worker.*.js'),
-    withLanguageBridge: false,
-    requireCallgate: false,
-  },
-  'sync-v2-sub-worker': {
-    pattern: path.join(APP_PC_DIST, 'sync-v2-sub-worker.*.js'),
-    withLanguageBridge: false,
-    requireCallgate: false,
-  },
+    'compact-app-pc': {
+        pattern: path.join(APP_PC_DIST, 'compact-app-pc.*.js'),
+        withLanguageBridge: true,
+        requireCallgate: true,
+    },
+    'lazy-login': {
+        resolve: (entries) =>
+            patchAppLockTitlebar.resolvePrimaryLoginSharedWorkerTarget(APP_PC_DIST, entries),
+        pattern: path.join(APP_PC_DIST, 'lazy', 'default-login-main-startup-shared-worker.*.js'),
+        withLanguageBridge: true,
+        requireCallgate: true,
+    },
+    'search-worker': {
+        pattern: path.join(APP_PC_DIST, 'search-worker.*.js'),
+        withLanguageBridge: false,
+        requireCallgate: false,
+    },
+    'sync-v2-sub-worker': {
+        pattern: path.join(APP_PC_DIST, 'sync-v2-sub-worker.*.js'),
+        withLanguageBridge: false,
+        requireCallgate: false,
+    },
 };
 
 function runPcDistBundleGroup(bundleKey) {
-  const spec = PC_DIST_TARGETS[bundleKey];
-  if (!spec) {
-    throw new Error(`Unknown pc-dist bundle key: ${bundleKey}`);
-  }
+    const spec = PC_DIST_TARGETS[bundleKey];
+    if (!spec) {
+        throw new Error(`Unknown pc-dist bundle key: ${bundleKey}`);
+    }
 
-  // Native Settings and its controls execute in render.*.js, not in the
-  // compact-app-pc bundle. Keep the renderer bootstrap patched whenever the
-  // generic PC bundle patch group is applied, otherwise a clean rebuild can
-  // silently drop the runtime that publishes native component exports.
-  const pcEntries = bundleKey === 'lazy-login' ? undefined : fs.readdirSync(APP_PC_DIST);
-  if (bundleKey === 'compact-app-pc') patchPluginComponentRegistry.patchRenderBundle(APP_PC_DIST, pcEntries);
-  const lazyDirectory = path.join(APP_PC_DIST, 'lazy');
-  const lazyEntries = bundleKey === 'lazy-login' && fs.existsSync(lazyDirectory)
-    ? fs.readdirSync(lazyDirectory, { withFileTypes: true })
-    : undefined;
-  const targetPath = spec.resolve
-    ? spec.resolve(lazyEntries)
-    : patchCallgate.resolveGlobTarget(spec.pattern, pcEntries);
-  if (!targetPath) {
-    throw new Error(`pc-dist target not found for ${bundleKey}: ${spec.pattern}`);
-  }
+    // Native Settings and its controls execute in render.*.js, not in the
+    // compact-app-pc bundle. Keep the renderer bootstrap patched whenever the
+    // generic PC bundle patch group is applied, otherwise a clean rebuild can
+    // silently drop the runtime that publishes native component exports.
+    const pcEntries = bundleKey === 'lazy-login' ? undefined : fs.readdirSync(APP_PC_DIST);
+    if (bundleKey === 'compact-app-pc')
+        patchPluginComponentRegistry.patchRenderBundle(APP_PC_DIST, pcEntries);
+    const lazyDirectory = path.join(APP_PC_DIST, 'lazy');
+    const lazyEntries =
+        bundleKey === 'lazy-login' && fs.existsSync(lazyDirectory)
+            ? fs.readdirSync(lazyDirectory, { withFileTypes: true })
+            : undefined;
+    const targetPath = spec.resolve
+        ? spec.resolve(lazyEntries)
+        : patchCallgate.resolveGlobTarget(spec.pattern, pcEntries);
+    if (!targetPath) {
+        throw new Error(`pc-dist target not found for ${bundleKey}: ${spec.pattern}`);
+    }
 
-  const contentSteps = [];
-  if (bundleKey === 'compact-app-pc' || bundleKey === 'lazy-login') {
-    contentSteps.push({
-      name: 'patch-plugin-component-registry',
-      transform: ({ content }) => {
-        const result = patchPluginComponentRegistry.patchContent(content);
-        return { content: result.content };
-      },
-    });
-  }
-  if (spec.withLanguageBridge) {
-    contentSteps.push({
-      name: 'patch-zalo-language-bridge',
-      transform: ({ content }) => {
-        if (content.includes(patchLanguageBridge.EVENT_BRIDGE)) return { content };
-        const res = patchLanguageBridge.patchContent(content);
-        return { content: res.content };
-      },
-    });
-  }
-  const xdgStep = createXdgContentStep();
+    const contentSteps = [];
+    if (bundleKey === 'compact-app-pc' || bundleKey === 'lazy-login') {
+        contentSteps.push({
+            name: 'patch-plugin-component-registry',
+            transform: ({ content }) => {
+                const result = patchPluginComponentRegistry.patchContent(content);
+                return { content: result.content };
+            },
+        });
+    }
+    if (spec.withLanguageBridge) {
+        contentSteps.push({
+            name: 'patch-zalo-language-bridge',
+            transform: ({ content }) => {
+                if (content.includes(patchLanguageBridge.EVENT_BRIDGE)) return { content };
+                const res = patchLanguageBridge.patchContent(content);
+                return { content: res.content };
+            },
+        });
+    }
+    const xdgStep = createXdgContentStep();
 
-  contentSteps.push(
-    {
-      name: 'patch-zcall-callgate',
-      transform: ({ content }) => {
-        const support = patchCallgate.patchCallBundleContent(content);
-        let updated = support.content;
-        if (patchCallgate.isFullyPatched(updated)) {
-          return { content: updated };
-        }
-        if (!spec.requireCallgate && !patchCallgate.hasCallgateTargetSignature(content)) {
-          return { content: updated };
-        }
-        const snippetRes = patchCallgate.patchCallgateViaSnippetAst(updated);
-        if (snippetRes.editCount > 0) return { content: snippetRes.content };
-        const { parseAst, applyEdits } = require('./ast-transform');
-        try {
-          const root = parseAst(updated);
-          const { edits } = patchCallgate.collectCallgateEdits(updated, root);
-          if (edits.length > 0) return { content: applyEdits(root, edits) };
-        } catch (_) {}
-        if (!updated.includes(patchCallgate.ORIGINAL)) {
-          if (support.changed) return { content: updated };
-          throw new Error(`callgate patch not applied: ${path.basename(targetPath)}: kernel gate`);
-        }
-        updated = updated.split(patchCallgate.ORIGINAL).join(patchCallgate.PATCHED);
-        return { content: updated };
-      },
-    },
-    {
-      name: 'patch-disk-space',
-      transform: ({ content }) => ({ content: patchDiskSpace.patchDiskSpace(content) }),
-    },
-    {
-      name: 'patch-zocr-pc-dist',
-      transform: ({ content }) => {
-        if (!content.includes('ocr-text-overlay')) return { content };
-        return { content: patchZocrPcDist.patch(content) };
-      },
-    },
-  );
-
-  if (bundleKey === 'compact-app-pc' || bundleKey === 'lazy-login') {
-    // These patches share this bundle's existing read/transform/write pass.
     contentSteps.push(
-      {
-        name: 'patch-wco-react',
-        transform: ({ content }) => patchWcoReact.hasThemeHookSignature(content)
-          ? { content: patchWcoReact.patchReactContent(content).content }
-          : { content },
-      },
-      {
-        name: 'patch-app-lock-titlebar',
-        transform: ({ content }) => ({ content: patchAppLockTitlebar.patchContent(content).content }),
-      },
+        {
+            name: 'patch-zcall-callgate',
+            transform: ({ content }) => {
+                const support = patchCallgate.patchCallBundleContent(content);
+                let updated = support.content;
+                if (patchCallgate.isFullyPatched(updated)) {
+                    return { content: updated };
+                }
+                if (!spec.requireCallgate && !patchCallgate.hasCallgateTargetSignature(content)) {
+                    return { content: updated };
+                }
+                const snippetRes = patchCallgate.patchCallgateViaSnippetAst(updated);
+                if (snippetRes.editCount > 0) return { content: snippetRes.content };
+                const { parseAst, applyEdits } = require('./ast-transform');
+                try {
+                    const root = parseAst(updated);
+                    const { edits } = patchCallgate.collectCallgateEdits(updated, root);
+                    if (edits.length > 0) return { content: applyEdits(root, edits) };
+                } catch (_) {}
+                if (!updated.includes(patchCallgate.ORIGINAL)) {
+                    if (support.changed) return { content: updated };
+                    throw new Error(
+                        `callgate patch not applied: ${path.basename(targetPath)}: kernel gate`,
+                    );
+                }
+                updated = updated.split(patchCallgate.ORIGINAL).join(patchCallgate.PATCHED);
+                return { content: updated };
+            },
+        },
+        {
+            name: 'patch-disk-space',
+            transform: ({ content }) => ({ content: patchDiskSpace.patchDiskSpace(content) }),
+        },
+        {
+            name: 'patch-zocr-pc-dist',
+            transform: ({ content }) => {
+                if (!content.includes('ocr-text-overlay')) return { content };
+                return { content: patchZocrPcDist.patch(content) };
+            },
+        },
     );
-    if (bundleKey === 'lazy-login') {
-      contentSteps.push({
-        name: 'patch-offline-startup-auth',
-        transform: ({ content }) => ({ content: patchOfflineStartup.patchAuthBundle(content) }),
-      });
-    }
-    contentSteps.push({
-      name: 'patch-call-signal-fix',
-      transform: ({ content, targetPath }) => {
-        const result = patchCallSignalFix.patchContent(content);
-        if (result.missing.length) {
-          throw new Error(`call-signal fix not applied, Zalo changed: ${path.basename(targetPath)}: ${result.missing.join(', ')}`);
+
+    if (bundleKey === 'compact-app-pc' || bundleKey === 'lazy-login') {
+        // These patches share this bundle's existing read/transform/write pass.
+        contentSteps.push(
+            {
+                name: 'patch-wco-react',
+                transform: ({ content }) =>
+                    patchWcoReact.hasThemeHookSignature(content)
+                        ? { content: patchWcoReact.patchReactContent(content).content }
+                        : { content },
+            },
+            {
+                name: 'patch-app-lock-titlebar',
+                transform: ({ content }) => ({
+                    content: patchAppLockTitlebar.patchContent(content).content,
+                }),
+            },
+        );
+        if (bundleKey === 'lazy-login') {
+            contentSteps.push({
+                name: 'patch-offline-startup-auth',
+                transform: ({ content }) => ({
+                    content: patchOfflineStartup.patchAuthBundle(content),
+                }),
+            });
         }
-        return { content: result.content };
-      },
+        contentSteps.push({
+            name: 'patch-call-signal-fix',
+            transform: ({ content, targetPath }) => {
+                const result = patchCallSignalFix.patchContent(content);
+                if (result.missing.length) {
+                    throw new Error(
+                        `call-signal fix not applied, Zalo changed: ${path.basename(targetPath)}: ${result.missing.join(', ')}`,
+                    );
+                }
+                return { content: result.content };
+            },
+        });
+        contentSteps.push(xdgStep);
+    } else {
+        contentSteps.push(xdgStep);
+    }
+
+    contentSteps.push({
+        name: 'patch-network-and-sync-fix',
+        transform: ({ content, targetPath }) => {
+            const result =
+                bundleKey === 'lazy-login'
+                    ? patchNetworkAndSync.patchDefaultLoginContent(content)
+                    : patchNetworkAndSync.patchPcBundleContent(content);
+            if (bundleKey === 'compact-app-pc' || bundleKey === 'lazy-login') {
+                patchNetworkAndSync.verifyPcBundleContent(
+                    result.content,
+                    path.basename(targetPath),
+                );
+            }
+            return { content: result.content };
+        },
     });
-    contentSteps.push(xdgStep);
-  } else {
-    contentSteps.push(xdgStep);
-  }
 
-  contentSteps.push({
-    name: 'patch-network-and-sync-fix',
-    transform: ({ content, targetPath }) => {
-      const result = bundleKey === 'lazy-login'
-        ? patchNetworkAndSync.patchDefaultLoginContent(content)
-        : patchNetworkAndSync.patchPcBundleContent(content);
-      if (bundleKey === 'compact-app-pc' || bundleKey === 'lazy-login') {
-        patchNetworkAndSync.verifyPcBundleContent(result.content, path.basename(targetPath));
-      }
-      return { content: result.content };
-    },
-  });
-
-  const result = runFileGroup({ targetPath, contentSteps });
-  if (bundleKey === 'lazy-login') {
-    for (const fallbackPath of patchWcoReact.findLoginStartupFallbackTargets(lazyDirectory, lazyEntries)) {
-      runFileGroup({
-        targetPath: fallbackPath,
-        contentSteps: [{
-          name: 'patch-wco-react',
-          transform: ({ content }) => ({ content: patchWcoReact.patchLoginStartupContent(content).content }),
-        }],
-      });
+    const result = runFileGroup({ targetPath, contentSteps });
+    if (bundleKey === 'lazy-login') {
+        for (const fallbackPath of patchWcoReact.findLoginStartupFallbackTargets(
+            lazyDirectory,
+            lazyEntries,
+        )) {
+            runFileGroup({
+                targetPath: fallbackPath,
+                contentSteps: [
+                    {
+                        name: 'patch-wco-react',
+                        transform: ({ content }) => ({
+                            content: patchWcoReact.patchLoginStartupContent(content).content,
+                        }),
+                    },
+                ],
+            });
+        }
+        for (const entry of lazyEntries || []) {
+            if (!entry.isFile() || !/^main-startup\.[^.]+\.js$/.test(entry.name)) continue;
+            runFileGroup({
+                targetPath: path.join(lazyDirectory, entry.name),
+                contentSteps: [
+                    xdgStep,
+                    {
+                        name: 'patch-network-and-sync-fix-startup',
+                        transform: ({ content }) => ({
+                            content: patchNetworkAndSync.patchStartupContent(content).content,
+                        }),
+                    },
+                ],
+            });
+        }
     }
-    for (const entry of lazyEntries || []) {
-      if (!entry.isFile() || !/^main-startup\.[^.]+\.js$/.test(entry.name)) continue;
-      runFileGroup({
-        targetPath: path.join(lazyDirectory, entry.name),
-        contentSteps: [
-          xdgStep,
-          {
-            name: 'patch-network-and-sync-fix-startup',
-            transform: ({ content }) => ({ content: patchNetworkAndSync.patchStartupContent(content).content }),
-          },
-        ],
-      });
-    }
-  }
-  return result;
+    return result;
 }
 
 async function runMainDistGroup() {
-  const mainJsPath = path.join(APP_MAIN_DIST, 'main.js');
-  if (fs.existsSync(mainJsPath)) {
+    const mainJsPath = path.join(APP_MAIN_DIST, 'main.js');
+    if (fs.existsSync(mainJsPath)) {
+        runFileGroup({
+            targetPath: mainJsPath,
+            astSteps: [
+                {
+                    name: 'patch-titlebar-linux',
+                    isAlreadyPatched: (content) =>
+                        content.includes('__zaloPhotoViewer=!0') &&
+                        content.includes('titleBarOverlay:"linux"===process.platform'),
+                    collectEdits: ({ content, root }) =>
+                        patchTitlebarLinux.collectEdits(content, root),
+                },
+                {
+                    name: 'patch-linux-guards',
+                    isAlreadyPatched: (content) =>
+                        content.includes(patchLinuxGuards.PLATFORM_GUARD),
+                    collectEdits: ({ content, root }) =>
+                        patchLinuxGuards.collectEdits(content, root),
+                },
+                {
+                    name: 'patch-quit-no-show',
+                    isAlreadyPatched: patchQuitNoShow.isAlreadyPatched,
+                    collectEdits: ({ content, root }) =>
+                        patchQuitNoShow.collectEdits(content, root),
+                },
+                {
+                    name: 'patch-shell-open-linux',
+                    isAlreadyPatched: (content) =>
+                        /if\("linux"===process\.platform&&([A-Za-z_$][\w$]*)\.isDirectory\(\)\)return [A-Za-z_$][\w$]*\(([A-Za-z_$][\w$]*)\)/.test(
+                            content,
+                        ),
+                    collectEdits: ({ content, root }) =>
+                        patchShellOpenLinux.collectEdits(content, root),
+                },
+                {
+                    name: 'patch-auto-theme',
+                    isAlreadyPatched: (content) => content.includes('zalo-linux-theme-change'),
+                    collectEdits: ({ content, root }) =>
+                        patchAutoTheme.collectMainEdits(content, root),
+                },
+            ],
+            contentSteps: [
+                {
+                    name: 'patch-titlebar-content',
+                    transform: ({ content }) => ({
+                        content: patchTitlebarLinux.patchTitlebarContent(content),
+                    }),
+                },
+                {
+                    name: 'patch-quit-no-show-fallback',
+                    transform: ({ content }) => {
+                        if (patchQuitNoShow.isAlreadyPatched(content)) return { content };
+                        return { content: patchQuitNoShow.patchQuitContent(content) };
+                    },
+                },
+                {
+                    name: 'patch-shell-open-linux-fallback',
+                    transform: ({ content }) => {
+                        if (
+                            /if\("linux"===process\.platform&&([A-Za-z_$][\w$]*)\.isDirectory\(\)\)return [A-Za-z_$][\w$]*\(([A-Za-z_$][\w$]*)\)/.test(
+                                content,
+                            )
+                        ) {
+                            return { content };
+                        }
+                        return { content: patchShellOpenLinux.patchShellOpenLinux(content) };
+                    },
+                },
+                {
+                    name: 'patch-wco-react-main',
+                    transform: ({ content }) => ({
+                        content: patchWcoReact.patchMainContent(content).content,
+                    }),
+                },
+                ...createMainJsFinalContentSteps(),
+                ...createMainJsTailContentSteps(),
+            ],
+        });
+    } else {
+        // Preserve the clipboard patch's required-main.js failure when the target is absent.
+        patchPastingImg.patchMainFile(APP_MAIN_DIST);
+    }
+
+    const preloadPath = patchPastingImg.assertPreloadFile(APP_MAIN_DIST);
     runFileGroup({
-      targetPath: mainJsPath,
-      astSteps: [
-        {
-          name: 'patch-titlebar-linux',
-          isAlreadyPatched: content => content.includes('__zaloPhotoViewer=!0') &&
-            content.includes('titleBarOverlay:"linux"===process.platform'),
-          collectEdits: ({ content, root }) => patchTitlebarLinux.collectEdits(content, root),
-        },
-        {
-          name: 'patch-linux-guards',
-          isAlreadyPatched: (content) => content.includes(patchLinuxGuards.PLATFORM_GUARD),
-          collectEdits: ({ content, root }) => patchLinuxGuards.collectEdits(content, root),
-        },
-        {
-          name: 'patch-quit-no-show',
-          isAlreadyPatched: patchQuitNoShow.isAlreadyPatched,
-          collectEdits: ({ content, root }) => patchQuitNoShow.collectEdits(content, root),
-        },
-        {
-          name: 'patch-shell-open-linux',
-          isAlreadyPatched: (content) =>
-            /if\("linux"===process\.platform&&([A-Za-z_$][\w$]*)\.isDirectory\(\)\)return [A-Za-z_$][\w$]*\(([A-Za-z_$][\w$]*)\)/.test(content),
-          collectEdits: ({ content, root }) => patchShellOpenLinux.collectEdits(content, root),
-        },
-        {
-          name: 'patch-auto-theme',
-          isAlreadyPatched: (content) => content.includes('zalo-linux-theme-change'),
-          collectEdits: ({ content, root }) => patchAutoTheme.collectMainEdits(content, root),
-        },
-      ],
-      contentSteps: [
-        {
-          name: 'patch-titlebar-content',
-          transform: ({ content }) => ({ content: patchTitlebarLinux.patchTitlebarContent(content) }),
-        },
-        {
-          name: 'patch-quit-no-show-fallback',
-          transform: ({ content }) => {
-            if (patchQuitNoShow.isAlreadyPatched(content)) return { content };
-            return { content: patchQuitNoShow.patchQuitContent(content) };
-          },
-        },
-        {
-          name: 'patch-shell-open-linux-fallback',
-          transform: ({ content }) => {
-            if (/if\("linux"===process\.platform&&([A-Za-z_$][\w$]*)\.isDirectory\(\)\)return [A-Za-z_$][\w$]*\(([A-Za-z_$][\w$]*)\)/.test(content)) {
-              return { content };
-            }
-            return { content: patchShellOpenLinux.patchShellOpenLinux(content) };
-          },
-        },
-        {
-          name: 'patch-wco-react-main',
-          transform: ({ content }) => ({ content: patchWcoReact.patchMainContent(content).content }),
-        },
-        ...createMainJsFinalContentSteps(),
-        ...createMainJsTailContentSteps(),
-      ],
+        targetPath: preloadPath,
+        contentSteps: [
+            {
+                name: 'patch-auto-theme-preload',
+                transform: ({ content }) => ({
+                    content: patchAutoTheme.patchPreloadContent(content).content,
+                }),
+            },
+            {
+                name: 'patch-pasting-img-preload',
+                transform: ({ content }) => ({
+                    content: patchPastingImg.patchContent(content).content,
+                }),
+            },
+            {
+                name: 'patch-wco-react-preload',
+                transform: ({ content }) => ({
+                    content: patchWcoReact.patchPreloadContent(content).content,
+                }),
+            },
+            ...createMainPreloadOfflineContentSteps(),
+        ],
     });
-  } else {
-    // Preserve the clipboard patch's required-main.js failure when the target is absent.
-    patchPastingImg.patchMainFile(APP_MAIN_DIST);
-  }
 
-  const preloadPath = patchPastingImg.assertPreloadFile(APP_MAIN_DIST);
-  runFileGroup({
-    targetPath: preloadPath,
-    contentSteps: [
-      {
-        name: 'patch-auto-theme-preload',
-        transform: ({ content }) => ({ content: patchAutoTheme.patchPreloadContent(content).content }),
-      },
-      {
-        name: 'patch-pasting-img-preload',
-        transform: ({ content }) => ({ content: patchPastingImg.patchContent(content).content }),
-      },
-      {
-        name: 'patch-wco-react-preload',
-        transform: ({ content }) => ({ content: patchWcoReact.patchPreloadContent(content).content }),
-      },
-      ...createMainPreloadOfflineContentSteps(),
-    ],
-  });
+    // Call settings live in the SQLite preload, not in the renderer bundles.
+    const preloadSqlitePath = path.join(APP_MAIN_DIST, 'preload-sqlite.js');
+    if (fs.existsSync(preloadSqlitePath)) {
+        runFileGroup({
+            targetPath: preloadSqlitePath,
+            contentSteps: [
+                {
+                    name: 'patch-zcall-callgate-preload',
+                    transform: ({ content }) => ({
+                        content: patchCallgate.patchPreloadSqliteContent(content).content,
+                    }),
+                },
+            ],
+        });
+    }
 
-  // Call settings live in the SQLite preload, not in the renderer bundles.
-  const preloadSqlitePath = path.join(APP_MAIN_DIST, 'preload-sqlite.js');
-  if (fs.existsSync(preloadSqlitePath)) {
-    runFileGroup({
-      targetPath: preloadSqlitePath,
-      contentSteps: [
-        {
-          name: 'patch-zcall-callgate-preload',
-          transform: ({ content }) => ({ content: patchCallgate.patchPreloadSqliteContent(content).content }),
-        }
-      ],
-    });
-  }
-
-  // Remaining non-AST main-dist patches. compact-app.js has its own disjoint
-  // group, where Flatpak and DevTools are applied in that bundle's file pass.
-  const remaining = [
-    { name: 'patch-db-cross-v4', args: [] },
-    { name: 'patch-os-sys-info', args: [{ skipGroupedMainJs: true }] },
-    { name: 'patch-zcall-native', args: [undefined, { skipGroupedMainJs: true }] },
-    { name: 'patch-notification-badge', args: [{ skipGroupedMainJs: true }] },
-    { name: 'patch-zadark-keep', args: [] },
-  ];
-  for (const { name, args } of remaining) {
-    await Promise.resolve(require(`../patches/${name}`).main(...args));
-  }
+    // Remaining non-AST main-dist patches. compact-app.js has its own disjoint
+    // group, where Flatpak and DevTools are applied in that bundle's file pass.
+    const remaining = [
+        { name: 'patch-db-cross-v4', args: [] },
+        { name: 'patch-os-sys-info', args: [{ skipGroupedMainJs: true }] },
+        { name: 'patch-zcall-native', args: [undefined, { skipGroupedMainJs: true }] },
+        { name: 'patch-notification-badge', args: [{ skipGroupedMainJs: true }] },
+        { name: 'patch-zadark-keep', args: [] },
+    ];
+    for (const { name, args } of remaining) {
+        await Promise.resolve(require(`../patches/${name}`).main(...args));
+    }
 }
 
 function runCompactAppGroup() {
-  const compactAppPath = path.join(APP_MAIN_DIST, 'compact-app.js');
-  if (!fs.existsSync(compactAppPath)) return;
-  return runFileGroup({
-    targetPath: compactAppPath,
-    astSteps: [
-      {
-        name: 'patch-quit-no-show',
-        isAlreadyPatched: patchQuitNoShow.isAlreadyPatched,
-        collectEdits: ({ content, root }) => patchQuitNoShow.collectEdits(content, root),
-      },
-    ],
-    contentSteps: [
-      {
-        name: 'patch-auto-launch',
-        transform: ({ content }) => ({ content: patchAutoLaunch.patchAutoLaunch(content) }),
-      },
-      {
-        name: 'patch-quit-no-show-fallback',
-        transform: ({ content }) => patchQuitNoShow.isAlreadyPatched(content)
-          ? { content }
-          : { content: patchQuitNoShow.patchQuitContent(content) },
-      },
-      {
-        name: 'patch-shell-open-linux',
-        transform: ({ content }) => {
-          if (!content.includes('Mz8P:function') || !content.includes('shell.openPath')) return { content };
-          return { content: patchShellOpenLinux.patchShellOpenLinux(content) };
-        },
-      },
-      createXdgContentStep(),
-      {
-        name: 'patch-flatpak-file-transfer',
-        transform: ({ content }) => ({
-          content: patchFlatpakFileTransfer.patchBundleContent(content, 'compact-app.js', { batchDevtools: true }).content,
-        }),
-      },
-    ],
-  });
+    const compactAppPath = path.join(APP_MAIN_DIST, 'compact-app.js');
+    if (!fs.existsSync(compactAppPath)) return;
+    return runFileGroup({
+        targetPath: compactAppPath,
+        astSteps: [
+            {
+                name: 'patch-quit-no-show',
+                isAlreadyPatched: patchQuitNoShow.isAlreadyPatched,
+                collectEdits: ({ content, root }) => patchQuitNoShow.collectEdits(content, root),
+            },
+        ],
+        contentSteps: [
+            {
+                name: 'patch-auto-launch',
+                transform: ({ content }) => ({ content: patchAutoLaunch.patchAutoLaunch(content) }),
+            },
+            {
+                name: 'patch-quit-no-show-fallback',
+                transform: ({ content }) =>
+                    patchQuitNoShow.isAlreadyPatched(content)
+                        ? { content }
+                        : { content: patchQuitNoShow.patchQuitContent(content) },
+            },
+            {
+                name: 'patch-shell-open-linux',
+                transform: ({ content }) => {
+                    if (!content.includes('Mz8P:function') || !content.includes('shell.openPath'))
+                        return { content };
+                    return { content: patchShellOpenLinux.patchShellOpenLinux(content) };
+                },
+            },
+            createXdgContentStep(),
+            {
+                name: 'patch-flatpak-file-transfer',
+                transform: ({ content }) => ({
+                    content: patchFlatpakFileTransfer.patchBundleContent(
+                        content,
+                        'compact-app.js',
+                        { batchDevtools: true },
+                    ).content,
+                }),
+            },
+        ],
+    });
 }
 
 module.exports = {
-  PC_DIST_TARGETS,
-  createMainJsFinalContentSteps,
-  createMainJsTailContentSteps,
-  createXdgContentStep,
-  createMainPreloadOfflineContentSteps,
-  runPcDistBundleGroup,
-  runMainDistGroup,
-  runCompactAppGroup,
+    PC_DIST_TARGETS,
+    createMainJsFinalContentSteps,
+    createMainJsTailContentSteps,
+    createXdgContentStep,
+    createMainPreloadOfflineContentSteps,
+    runPcDistBundleGroup,
+    runMainDistGroup,
+    runCompactAppGroup,
 };

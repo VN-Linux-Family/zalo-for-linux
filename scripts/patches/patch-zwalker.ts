@@ -27,81 +27,90 @@
 // split (same as mp4thumb), leaving linux-guards to only short-circuit codesign.
 // ---------------------------------------------------------------------------
 
-
 const { execSync } = require('child_process');
 const fs = require('fs-extra');
 const path = require('path');
 const logger = require('../utils/logger');
-const { arch } = process
+const { arch } = process;
 
 const { APP_NATIVE_LIBS, NATIVELIBS_DIR, resolvePrebuiltBinary } = require('../utils/paths');
 const ZWALKER_DIR = path.join(NATIVELIBS_DIR, 'zwalker');
 
 const EXPECTED_EXPORTS = [
-  'scanDirectory',
-  'updateReferenceMessageId',
-  'statUnmarkedFiles',
-  'deleteHomelessFiles',
-  'deleteEmptyFolders',
+    'scanDirectory',
+    'updateReferenceMessageId',
+    'statUnmarkedFiles',
+    'deleteHomelessFiles',
+    'deleteEmptyFolders',
 ];
 
 async function main() {
-  logger.info('Installing zwalker native addon...');
+    logger.info('Installing zwalker native addon...');
 
-  const fallbackSo = path.join(ZWALKER_DIR, 'target', 'release', 'zwalker.node');
-  const builtSo = resolvePrebuiltBinary('zwalker.node', fallbackSo);
+    const fallbackSo = path.join(ZWALKER_DIR, 'target', 'release', 'zwalker.node');
+    const builtSo = resolvePrebuiltBinary('zwalker.node', fallbackSo);
 
-  if (!fs.existsSync(builtSo)) {
-    throw new Error(`Missing pre-built binary for zwalker at: ${builtSo}. Please run "npm run build:native" first.`);
-  }
-
-  const destDir = path.join(APP_NATIVE_LIBS, 'zwalker');
-  fs.ensureDirSync(destDir);
-  const destNode = path.join(destDir, `zwalker.linux-${arch}-gnu.node`);
-
-  fs.copyFileSync(builtSo, destNode);
-  logger.dim(`Installed zwalker.linux-${arch}-gnu.node`);
-
-  // Post-conditions & validations
-  if (!fs.existsSync(destNode) || fs.statSync(destNode).size === 0) {
-    throw new Error('patch-zwalker: .node missing/empty');
-  }
-  const magic = Buffer.alloc(4);
-  const fd = fs.openSync(destNode, 'r');
-  fs.readSync(fd, magic, 0, 4, 0);
-  fs.closeSync(fd);
-  if (!(magic[0] === 0x7f && magic[1] === 0x45 && magic[2] === 0x4c && magic[3] === 0x46)) {
-    throw new Error('patch-zwalker: .node is not an ELF file');
-  }
-
-  const ldd = execSync(`ldd "${destNode}"`).toString();
-  const bad = ldd.split('\n').filter((l) => /=>/.test(l) && !/linux-vdso/.test(l) &&
-    !/\/(lib|lib64|usr\/lib)\S*\/(libc|libgcc_s|libm|libpthread|libdl|librt|ld-linux)/.test(l));
-  if (bad.length) {
-    throw new Error(`patch-zwalker: unexpected non-system deps:\n${bad.join('\n')}`);
-  }
-
-  const probe = path.join(require('os').tmpdir(), `zwalker-probe-${process.pid}.node`);
-  fs.copyFileSync(destNode, probe);
-  try {
-    const mod = require(probe);
-    for (const fn of EXPECTED_EXPORTS) {
-      if (typeof mod[fn] !== 'function') {
-        throw new Error(`patch-zwalker: addon does not export ${fn}()`);
-      }
+    if (!fs.existsSync(builtSo)) {
+        throw new Error(
+            `Missing pre-built binary for zwalker at: ${builtSo}. Please run "npm run build:native" first.`,
+        );
     }
-  } finally {
-    fs.removeSync(probe);
-  }
 
-  logger.success('zwalker built and installed');
+    const destDir = path.join(APP_NATIVE_LIBS, 'zwalker');
+    fs.ensureDirSync(destDir);
+    const destNode = path.join(destDir, `zwalker.linux-${arch}-gnu.node`);
+
+    fs.copyFileSync(builtSo, destNode);
+    logger.dim(`Installed zwalker.linux-${arch}-gnu.node`);
+
+    // Post-conditions & validations
+    if (!fs.existsSync(destNode) || fs.statSync(destNode).size === 0) {
+        throw new Error('patch-zwalker: .node missing/empty');
+    }
+    const magic = Buffer.alloc(4);
+    const fd = fs.openSync(destNode, 'r');
+    fs.readSync(fd, magic, 0, 4, 0);
+    fs.closeSync(fd);
+    if (!(magic[0] === 0x7f && magic[1] === 0x45 && magic[2] === 0x4c && magic[3] === 0x46)) {
+        throw new Error('patch-zwalker: .node is not an ELF file');
+    }
+
+    const ldd = execSync(`ldd "${destNode}"`).toString();
+    const bad = ldd
+        .split('\n')
+        .filter(
+            (l) =>
+                /=>/.test(l) &&
+                !/linux-vdso/.test(l) &&
+                !/\/(lib|lib64|usr\/lib)\S*\/(libc|libgcc_s|libm|libpthread|libdl|librt|ld-linux)/.test(
+                    l,
+                ),
+        );
+    if (bad.length) {
+        throw new Error(`patch-zwalker: unexpected non-system deps:\n${bad.join('\n')}`);
+    }
+
+    const probe = path.join(require('os').tmpdir(), `zwalker-probe-${process.pid}.node`);
+    fs.copyFileSync(destNode, probe);
+    try {
+        const mod = require(probe);
+        for (const fn of EXPECTED_EXPORTS) {
+            if (typeof mod[fn] !== 'function') {
+                throw new Error(`patch-zwalker: addon does not export ${fn}()`);
+            }
+        }
+    } finally {
+        fs.removeSync(probe);
+    }
+
+    logger.success('zwalker built and installed');
 }
 
 if (require.main === module) {
-  main().catch((e) => {
-    logger.error(e.message);
-    process.exit(1);
-  });
+    main().catch((e) => {
+        logger.error(e.message);
+        process.exit(1);
+    });
 }
 
 module.exports = { main };

@@ -9,22 +9,22 @@ const { spawnSync } = require('node:child_process');
 const { ROOT } = require('../scripts/utils/paths');
 
 describe('offline startup grouped bundle ownership', () => {
-  it('skips group-owned auth/preload reads in the orchestrator but preserves standalone behavior', () => {
-    const app = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-offline-grouped-'));
-    const mainDist = path.join(app, 'main-dist');
-    const pc = path.join(app, 'pc-dist');
-    const lazy = path.join(pc, 'lazy');
-    fs.mkdirSync(mainDist, { recursive: true });
-    fs.mkdirSync(lazy, { recursive: true });
-    const bundle = path.join(lazy, 'default-login-main-startup-shared-worker.test.js');
-    const preload = path.join(mainDist, 'preload-render.js');
-    fs.writeFileSync(bundle, 'const auth = true;');
-    fs.writeFileSync(preload, 'const preload = true;');
-    fs.writeFileSync(path.join(mainDist, 'preload-shared-worker.js'), 'const shared = true;');
-    fs.writeFileSync(path.join(pc, 'index.html'), '<html><head></head><body></body></html>');
-    fs.writeFileSync(path.join(pc, 'login.html'), '<html><head></head><body></body></html>');
+    it('skips group-owned auth/preload reads in the orchestrator but preserves standalone behavior', () => {
+        const app = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-offline-grouped-'));
+        const mainDist = path.join(app, 'main-dist');
+        const pc = path.join(app, 'pc-dist');
+        const lazy = path.join(pc, 'lazy');
+        fs.mkdirSync(mainDist, { recursive: true });
+        fs.mkdirSync(lazy, { recursive: true });
+        const bundle = path.join(lazy, 'default-login-main-startup-shared-worker.test.js');
+        const preload = path.join(mainDist, 'preload-render.js');
+        fs.writeFileSync(bundle, 'const auth = true;');
+        fs.writeFileSync(preload, 'const preload = true;');
+        fs.writeFileSync(path.join(mainDist, 'preload-shared-worker.js'), 'const shared = true;');
+        fs.writeFileSync(path.join(pc, 'index.html'), '<html><head></head><body></body></html>');
+        fs.writeFileSync(path.join(pc, 'login.html'), '<html><head></head><body></body></html>');
 
-    const runner = String.raw`
+        const runner = String.raw`
       const fs = require('node:fs');
       const path = require('node:path');
       const app = process.env.ZALO_APP_DIR;
@@ -49,20 +49,28 @@ describe('offline startup grouped bundle ownership', () => {
         }));
       })().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
     `;
-    try {
-      const result = spawnSync(process.execPath, ['-e', runner], {
-        cwd: ROOT,
-        env: { ...process.env, ZALO_APP_DIR: app },
-        encoding: 'utf8',
-      });
-      assert.equal(result.status, 0, result.stderr);
-      const evidence = JSON.parse(result.stdout.trim().split('\n').at(-1));
-      assert.equal(evidence.groupedPreload, 'grouped');
-      assert.equal(evidence.bundleReads, 1, 'only the standalone invocation reads the auth bundle');
-      assert.equal(evidence.preloadReads, 0, 'neither invocation rereads the group-owned preload');
-      assert.match(evidence.standaloneError, /missing local preload guard/);
-    } finally {
-      fs.rmSync(app, { recursive: true, force: true });
-    }
-  });
+        try {
+            const result = spawnSync(process.execPath, ['-e', runner], {
+                cwd: ROOT,
+                env: { ...process.env, ZALO_APP_DIR: app },
+                encoding: 'utf8',
+            });
+            assert.equal(result.status, 0, result.stderr);
+            const evidence = JSON.parse(result.stdout.trim().split('\n').at(-1));
+            assert.equal(evidence.groupedPreload, 'grouped');
+            assert.equal(
+                evidence.bundleReads,
+                1,
+                'only the standalone invocation reads the auth bundle',
+            );
+            assert.equal(
+                evidence.preloadReads,
+                0,
+                'neither invocation rereads the group-owned preload',
+            );
+            assert.match(evidence.standaloneError, /missing local preload guard/);
+        } finally {
+            fs.rmSync(app, { recursive: true, force: true });
+        }
+    });
 });

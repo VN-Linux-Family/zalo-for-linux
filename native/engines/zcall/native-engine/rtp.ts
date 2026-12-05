@@ -11,18 +11,18 @@ const FRAME_SAMPLES = 320; // 20 ms at 16 kHz
 const TWCC_EXT_ID = 5;
 
 function buildAudioRtpHeader({ seq, ts, ssrc, twSeq, marker = false, pt = AUDIO_PT }) {
-  const h = Buffer.alloc(20);
-  h[0] = 0x90;
-  h[1] = (marker ? 0x80 : 0) | (pt & 0x7f);
-  h.writeUInt16BE(seq & 0xffff, 2);
-  h.writeUInt32BE(ts >>> 0, 4);
-  h.writeUInt32BE(ssrc >>> 0, 8);
-  h.writeUInt16BE(0xbede, 12);
-  h.writeUInt16BE(1, 14);
-  h[16] = (TWCC_EXT_ID << 4) | 1;
-  h.writeUInt16BE(twSeq & 0xffff, 17);
-  h[19] = 0;
-  return h;
+    const h = Buffer.alloc(20);
+    h[0] = 0x90;
+    h[1] = (marker ? 0x80 : 0) | (pt & 0x7f);
+    h.writeUInt16BE(seq & 0xffff, 2);
+    h.writeUInt32BE(ts >>> 0, 4);
+    h.writeUInt32BE(ssrc >>> 0, 8);
+    h.writeUInt16BE(0xbede, 12);
+    h.writeUInt16BE(1, 14);
+    h[16] = (TWCC_EXT_ID << 4) | 1;
+    h.writeUInt16BE(twSeq & 0xffff, 17);
+    h[19] = 0;
+    return h;
 }
 
 // Group video adds the SFU one-byte extension after transport-cc. BuildRTPHeaderExtension
@@ -43,7 +43,9 @@ function buildAudioRtpHeader({ seq, ts, ssrc, twSeq, marker = false, pt = AUDIO_
 const AUDIO_LEVEL_EXT_ID = 2;
 const ABS_SEND_TIME_EXT_ID = 3;
 const CAPTURE_NTP_EXT_ID = 13;
-const SFU_BYTE0 = process.env.ZCALL_SFU_BYTE0 ? (parseInt(process.env.ZCALL_SFU_BYTE0, 16) & 0xff) : 0x03;
+const SFU_BYTE0 = process.env.ZCALL_SFU_BYTE0
+    ? parseInt(process.env.ZCALL_SFU_BYTE0, 16) & 0xff
+    : 0x03;
 
 // Every packet of the macOS client carries, in this order (capture 2026-10-08):
 //   id 3  abs-send-time, 3 bytes, 6.18 fixed seconds of the sender's clock
@@ -57,32 +59,47 @@ const SFU_BYTE0 = process.env.ZCALL_SFU_BYTE0 ? (parseInt(process.env.ZCALL_SFU_
 // avatar (live 2026-10-08 02:02). captureMs is the frame's capture time (Date.now
 // scale), sendMs the send time.
 const NTP_UNIX_OFFSET = 2208988800;
-function buildGroupVideoRtpHeader({ seq, ts, ssrc, twSeq, marker = false, pt, sfu, layerSeq = 0, captureMs = Date.now(), sendMs = Date.now() }) {
-  const long = !!(sfu && sfu.long);
-  const id = (sfu && sfu.id) || (long ? 14 : 12);
-  const dataLen = long ? 7 : 3;
-  const extBytes = 4 + 3 + (1 + dataLen) + 8;
-  const padded = (extBytes + 3) & ~3;
-  const h = Buffer.alloc(12 + 4 + padded);
-  h[0] = 0x90;
-  h[1] = (marker ? 0x80 : 0) | (pt & 0x7f);
-  h.writeUInt16BE(seq & 0xffff, 2);
-  h.writeUInt32BE(ts >>> 0, 4);
-  h.writeUInt32BE(ssrc >>> 0, 8);
-  h.writeUInt16BE(0xbede, 12);
-  h.writeUInt16BE(padded / 4, 14);
-  let o = 16;
-  h[o++] = (ABS_SEND_TIME_EXT_ID << 4) | 2;
-  const abs = Math.floor(sendMs * 262.144) % 0x1000000; // (ms << 18) / 1000, 24 bits
-  h[o++] = (abs >> 16) & 0xff; h[o++] = (abs >> 8) & 0xff; h[o++] = abs & 0xff;
-  h[o++] = (TWCC_EXT_ID << 4) | 1;
-  h.writeUInt16BE(twSeq & 0xffff, o); o += 2;
-  h[o++] = ((id & 0x0f) << 4) | (long ? 6 : 2);
-  h[o++] = SFU_BYTE0;
-  h.writeUInt16BE(layerSeq & 0xffff, o); o += 2;
-  if (long) o += 4;
-  writeCaptureNtp(h, o, captureMs);
-  return h;
+function buildGroupVideoRtpHeader({
+    seq,
+    ts,
+    ssrc,
+    twSeq,
+    marker = false,
+    pt,
+    sfu,
+    layerSeq = 0,
+    captureMs = Date.now(),
+    sendMs = Date.now(),
+}) {
+    const long = !!(sfu && sfu.long);
+    const id = (sfu && sfu.id) || (long ? 14 : 12);
+    const dataLen = long ? 7 : 3;
+    const extBytes = 4 + 3 + (1 + dataLen) + 8;
+    const padded = (extBytes + 3) & ~3;
+    const h = Buffer.alloc(12 + 4 + padded);
+    h[0] = 0x90;
+    h[1] = (marker ? 0x80 : 0) | (pt & 0x7f);
+    h.writeUInt16BE(seq & 0xffff, 2);
+    h.writeUInt32BE(ts >>> 0, 4);
+    h.writeUInt32BE(ssrc >>> 0, 8);
+    h.writeUInt16BE(0xbede, 12);
+    h.writeUInt16BE(padded / 4, 14);
+    let o = 16;
+    h[o++] = (ABS_SEND_TIME_EXT_ID << 4) | 2;
+    const abs = Math.floor(sendMs * 262.144) % 0x1000000; // (ms << 18) / 1000, 24 bits
+    h[o++] = (abs >> 16) & 0xff;
+    h[o++] = (abs >> 8) & 0xff;
+    h[o++] = abs & 0xff;
+    h[o++] = (TWCC_EXT_ID << 4) | 1;
+    h.writeUInt16BE(twSeq & 0xffff, o);
+    o += 2;
+    h[o++] = ((id & 0x0f) << 4) | (long ? 6 : 2);
+    h[o++] = SFU_BYTE0;
+    h.writeUInt16BE(layerSeq & 0xffff, o);
+    o += 2;
+    if (long) o += 4;
+    writeCaptureNtp(h, o, captureMs);
+    return h;
 }
 
 // Group audio: the capture NTP time (id 13, as on video) on every packet. The macOS
@@ -96,43 +113,60 @@ function buildGroupVideoRtpHeader({ seq, ts, ssrc, twSeq, marker = false, pt, sf
 // follows video, so audio taking numbers from the shared sequence showed up there as
 // lost packets (about 70 % with the camera on). Order 2, 13; 10 bytes, padded to 12,
 // the same layout as the phone's group audio.
-function buildGroupAudioRtpHeader({ seq, ts, ssrc, marker = false, pt = AUDIO_PT, captureMs = Date.now(), level = 127 }) {
-  const h = Buffer.alloc(12 + 4 + 12);
-  h[0] = 0x90;
-  h[1] = (marker ? 0x80 : 0) | (pt & 0x7f);
-  h.writeUInt16BE(seq & 0xffff, 2);
-  h.writeUInt32BE(ts >>> 0, 4);
-  h.writeUInt32BE(ssrc >>> 0, 8);
-  h.writeUInt16BE(0xbede, 12);
-  h.writeUInt16BE(3, 14);
-  h[16] = (AUDIO_LEVEL_EXT_ID << 4) | 0;
-  h[17] = Math.min(127, Math.max(0, level | 0));
-  writeCaptureNtp(h, 18, captureMs);
-  return h;
+function buildGroupAudioRtpHeader({
+    seq,
+    ts,
+    ssrc,
+    marker = false,
+    pt = AUDIO_PT,
+    captureMs = Date.now(),
+    level = 127,
+}) {
+    const h = Buffer.alloc(12 + 4 + 12);
+    h[0] = 0x90;
+    h[1] = (marker ? 0x80 : 0) | (pt & 0x7f);
+    h.writeUInt16BE(seq & 0xffff, 2);
+    h.writeUInt32BE(ts >>> 0, 4);
+    h.writeUInt32BE(ssrc >>> 0, 8);
+    h.writeUInt16BE(0xbede, 12);
+    h.writeUInt16BE(3, 14);
+    h[16] = (AUDIO_LEVEL_EXT_ID << 4) | 0;
+    h[17] = Math.min(127, Math.max(0, level | 0));
+    writeCaptureNtp(h, 18, captureMs);
+    return h;
 }
 
 // id 13 element at o: header byte, low 24 bits of the NTP seconds, 32-bit fraction.
 function writeCaptureNtp(h, o, captureMs) {
-  h[o++] = (CAPTURE_NTP_EXT_ID << 4) | 6;
-  const ntp = captureMs / 1000 + NTP_UNIX_OFFSET;
-  const sec = Math.floor(ntp);
-  const frac = Math.floor((ntp - sec) * 0x100000000) >>> 0;
-  h[o++] = (sec >> 16) & 0xff; h[o++] = (sec >> 8) & 0xff; h[o++] = sec & 0xff;
-  h.writeUInt32BE(frac, o);
-  return o + 4;
+    h[o++] = (CAPTURE_NTP_EXT_ID << 4) | 6;
+    const ntp = captureMs / 1000 + NTP_UNIX_OFFSET;
+    const sec = Math.floor(ntp);
+    const frac = Math.floor((ntp - sec) * 0x100000000) >>> 0;
+    h[o++] = (sec >> 16) & 0xff;
+    h[o++] = (sec >> 8) & 0xff;
+    h[o++] = sec & 0xff;
+    h.writeUInt32BE(frac, o);
+    return o + 4;
 }
 
 // Read the fields back (for checks against captured packets).
 function readAudioRtpHeader(rtp) {
-  if (rtp.length < 20 || rtp[0] !== 0x90 || rtp.readUInt16BE(12) !== 0xbede) return null;
-  return {
-    marker: !!(rtp[1] & 0x80),
-    pt: rtp[1] & 0x7f,
-    seq: rtp.readUInt16BE(2),
-    ts: rtp.readUInt32BE(4),
-    ssrc: rtp.readUInt32BE(8),
-    twSeq: (rtp[16] >> 4) === TWCC_EXT_ID ? rtp.readUInt16BE(17) : null,
-  };
+    if (rtp.length < 20 || rtp[0] !== 0x90 || rtp.readUInt16BE(12) !== 0xbede) return null;
+    return {
+        marker: !!(rtp[1] & 0x80),
+        pt: rtp[1] & 0x7f,
+        seq: rtp.readUInt16BE(2),
+        ts: rtp.readUInt32BE(4),
+        ssrc: rtp.readUInt32BE(8),
+        twSeq: rtp[16] >> 4 === TWCC_EXT_ID ? rtp.readUInt16BE(17) : null,
+    };
 }
 
-module.exports = { AUDIO_PT, FRAME_SAMPLES, buildAudioRtpHeader, buildGroupAudioRtpHeader, buildGroupVideoRtpHeader, readAudioRtpHeader };
+module.exports = {
+    AUDIO_PT,
+    FRAME_SAMPLES,
+    buildAudioRtpHeader,
+    buildGroupAudioRtpHeader,
+    buildGroupVideoRtpHeader,
+    readAudioRtpHeader,
+};

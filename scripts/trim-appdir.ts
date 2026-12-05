@@ -31,67 +31,67 @@ const SWIFTSHADER_FILES = ['libvk_swiftshader.so', 'libvk_swiftshader_icd.json']
 const VULKAN_FILES = ['libvulkan.so.1'];
 
 function envEnabled(name) {
-  const value = process.env[name];
-  return value === '1' || value === 'true';
+    const value = process.env[name];
+    return value === '1' || value === 'true';
 }
 
 async function sizeOf(file) {
-  try {
-    return (await fs.stat(file)).size;
-  } catch (_) {
-    return 0;
-  }
+    try {
+        return (await fs.stat(file)).size;
+    } catch (_) {
+        return 0;
+    }
 }
 
 function asMb(bytes) {
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 async function trimLocales(appDir) {
-  if (envEnabled('ZALO_KEEP_LOCALES')) {
-    logger.dim('Locale trim disabled by ZALO_KEEP_LOCALES');
-    return 0;
-  }
+    if (envEnabled('ZALO_KEEP_LOCALES')) {
+        logger.dim('Locale trim disabled by ZALO_KEEP_LOCALES');
+        return 0;
+    }
 
-  const localesDir = path.join(appDir, 'locales');
-  if (!(await fs.pathExists(localesDir))) {
-    logger.warn(`No locales directory in ${appDir}; skipping locale trim`);
-    return 0;
-  }
+    const localesDir = path.join(appDir, 'locales');
+    if (!(await fs.pathExists(localesDir))) {
+        logger.warn(`No locales directory in ${appDir}; skipping locale trim`);
+        return 0;
+    }
 
-  let removed = 0;
-  let bytes = 0;
-  for (const entry of await fs.readdir(localesDir)) {
-    if (!entry.endsWith('.pak')) continue;
-    if (DEFAULT_LOCALES.includes(entry.slice(0, -'.pak'.length))) continue;
+    let removed = 0;
+    let bytes = 0;
+    for (const entry of await fs.readdir(localesDir)) {
+        if (!entry.endsWith('.pak')) continue;
+        if (DEFAULT_LOCALES.includes(entry.slice(0, -'.pak'.length))) continue;
 
-    const full = path.join(localesDir, entry);
-    bytes += await sizeOf(full);
-    await fs.remove(full);
-    removed++;
-  }
+        const full = path.join(localesDir, entry);
+        bytes += await sizeOf(full);
+        await fs.remove(full);
+        removed++;
+    }
 
-  logger.dim(
-    `Removed ${removed} unused locale pack(s), kept ${DEFAULT_LOCALES.join(', ')} (${asMb(bytes)})`
-  );
-  return bytes;
+    logger.dim(
+        `Removed ${removed} unused locale pack(s), kept ${DEFAULT_LOCALES.join(', ')} (${asMb(bytes)})`,
+    );
+    return bytes;
 }
 
 async function trimFiles(appDir, files, label) {
-  let removed = 0;
-  let bytes = 0;
+    let removed = 0;
+    let bytes = 0;
 
-  for (const name of files) {
-    const full = path.join(appDir, name);
-    if (!(await fs.pathExists(full))) continue;
+    for (const name of files) {
+        const full = path.join(appDir, name);
+        if (!(await fs.pathExists(full))) continue;
 
-    bytes += await sizeOf(full);
-    await fs.remove(full);
-    removed++;
-  }
+        bytes += await sizeOf(full);
+        await fs.remove(full);
+        removed++;
+    }
 
-  if (removed) logger.dim(`Removed ${label} (${asMb(bytes)})`);
-  return bytes;
+    if (removed) logger.dim(`Removed ${label} (${asMb(bytes)})`);
+    return bytes;
 }
 
 /**
@@ -100,33 +100,33 @@ async function trimFiles(appDir, files, label) {
  * @returns {Promise<{ removedBytes: number }>}
  */
 async function main(appDir) {
-  const dir = path.resolve(appDir || process.env.APPDIR || path.join(DIST_DIR, 'squashfs-root'));
+    const dir = path.resolve(appDir || process.env.APPDIR || path.join(DIST_DIR, 'squashfs-root'));
 
-  if (!(await fs.pathExists(dir))) {
-    logger.warn(`AppDir not found, skipping trim: ${dir}`);
-    return { removedBytes: 0 };
-  }
+    if (!(await fs.pathExists(dir))) {
+        logger.warn(`AppDir not found, skipping trim: ${dir}`);
+        return { removedBytes: 0 };
+    }
 
-  logger.info(`Trimming Electron runtime payload: ${dir}`);
+    logger.info(`Trimming Electron runtime payload: ${dir}`);
 
-  let removedBytes = await trimLocales(dir);
+    let removedBytes = await trimLocales(dir);
 
-  if (envEnabled('ZALO_TRIM_SWIFTSHADER')) {
-    removedBytes += await trimFiles(dir, SWIFTSHADER_FILES, 'SwiftShader fallback');
-  }
-  if (envEnabled('ZALO_TRIM_VULKAN')) {
-    removedBytes += await trimFiles(dir, VULKAN_FILES, 'Vulkan loader');
-  }
+    if (envEnabled('ZALO_TRIM_SWIFTSHADER')) {
+        removedBytes += await trimFiles(dir, SWIFTSHADER_FILES, 'SwiftShader fallback');
+    }
+    if (envEnabled('ZALO_TRIM_VULKAN')) {
+        removedBytes += await trimFiles(dir, VULKAN_FILES, 'Vulkan loader');
+    }
 
-  logger.success(`Trimmed ${asMb(removedBytes)} from the AppImage payload`);
-  return { removedBytes };
+    logger.success(`Trimmed ${asMb(removedBytes)} from the AppImage payload`);
+    return { removedBytes };
 }
 
 if (require.main === module) {
-  main(process.argv[2]).catch((err) => {
-    logger.error('trim-appdir failed:', err.message);
-    process.exit(1);
-  });
+    main(process.argv[2]).catch((err) => {
+        logger.error('trim-appdir failed:', err.message);
+        process.exit(1);
+    });
 }
 
 module.exports = { main, DEFAULT_LOCALES, trimLocales };

@@ -21,10 +21,10 @@ Checklist thực thi migration TypeScript. Khi xong mục nào đổi `[ ]` -> `
 - [x] Path fixes: GitHub workflows (check-versions, hashFiles, build-commit, release-notes)
 - [x] Path fixes: `scripts/build-stage2.sh`, `scripts/utils/build-commit.ts` (BASE_DIR/exclude)
 - [x] `npm run ts:build` emits toàn bộ cây (175 JS + 35 static)
-- [ ] `npm run typecheck` pass (strict:false)
-- [ ] `npm test` trên `build/tests` pass (cùng số test như trước)
-- [ ] `npm run format` + `npm run format:check` pass
-- [ ] `npm run lint` pass
+- [x] `npm run typecheck` pass (strict:false)
+- [x] `npm test` trên `build/tests` pass (430 test case sau migration, 0 fail)
+- [x] `npm run format` + `npm run format:check` pass
+- [x] `npm run lint` pass (0 error)
 - [ ] Packaging smoke: asar có `build/`, không có `.ts`; zcall engine đủ file
 
 ## Wave 2 - Type thật

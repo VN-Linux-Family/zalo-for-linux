@@ -6,7 +6,13 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const BUILD = path.join(ROOT, 'build');
 
 const ENTRIES = ['main.ts', 'plugins', 'scripts', 'native', 'extensions', 'benchmarks', 'tests'];
-const STATIC_ROOTS = ['plugins', 'native/engines/zcall', 'native/addons/zfile', 'extensions', 'tests'];
+const STATIC_ROOTS = [
+    'plugins',
+    'native/engines/zcall',
+    'native/addons/zfile',
+    'extensions',
+    'tests',
+];
 const SKIP_DIR_NAMES: Record<string, true> = {
     node_modules: true,
     build: true,
@@ -74,7 +80,7 @@ function build() {
             const result = transformSync(rel, source, options);
             if (result.errors.length > 0) {
                 throw new Error(
-                    `${rel}: ${result.errors.map((error) => error.message).join('; ')}`
+                    `${rel}: ${result.errors.map((error) => error.message).join('; ')}`,
                 );
             }
             const out = path.join(BUILD, rel.replace(/\.ts$/, '.js'));
@@ -103,7 +109,9 @@ function build() {
         throw new Error(`build/ contains TypeScript: ${leftovers.map(relative).join(', ')}`);
     }
 
-    console.log(`[ts-build] emitted ${emitted} JS files, copied ${copied} static files -> ${BUILD}`);
+    console.log(
+        `[ts-build] emitted ${emitted} JS files, copied ${copied} static files -> ${BUILD}`,
+    );
 }
 
 try {

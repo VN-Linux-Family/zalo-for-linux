@@ -22,44 +22,47 @@ const { DIST_DIR } = require('./utils/paths');
 const DESKTOP_SCHEMES = ['zalo'];
 
 async function ensureDesktopSchemes(appDir, schemes = DESKTOP_SCHEMES) {
-  const entries = await fs.readdir(appDir).catch(() => []);
-  const wanted = schemes.map((scheme) => `x-scheme-handler/${scheme}`);
-  const changed = [];
+    const entries = await fs.readdir(appDir).catch(() => []);
+    const wanted = schemes.map((scheme) => `x-scheme-handler/${scheme}`);
+    const changed = [];
 
-  for (const entry of entries) {
-    if (!entry.endsWith('.desktop')) continue;
+    for (const entry of entries) {
+        if (!entry.endsWith('.desktop')) continue;
 
-    const full = path.join(appDir, entry);
-    const original = await fs.readFile(full, 'utf8');
-    let text = original;
-    const mimeMatch = text.match(/^MimeType=(.*)$/m);
-    const types = mimeMatch
-      ? mimeMatch[1].split(';').map((type) => type.trim()).filter(Boolean)
-      : [];
-    const missing = wanted.filter((type) => !types.includes(type));
+        const full = path.join(appDir, entry);
+        const original = await fs.readFile(full, 'utf8');
+        let text = original;
+        const mimeMatch = text.match(/^MimeType=(.*)$/m);
+        const types = mimeMatch
+            ? mimeMatch[1]
+                  .split(';')
+                  .map((type) => type.trim())
+                  .filter(Boolean)
+            : [];
+        const missing = wanted.filter((type) => !types.includes(type));
 
-    if (missing.length) {
-      const line = `MimeType=${[...types, ...missing].join(';')};`;
-      text = mimeMatch
-        ? text.replace(/^MimeType=.*$/m, line)
-        : text.replace(/^\[Desktop Entry\]\s*$/m, (header) => `${header}\n${line}`);
+        if (missing.length) {
+            const line = `MimeType=${[...types, ...missing].join(';')};`;
+            text = mimeMatch
+                ? text.replace(/^MimeType=.*$/m, line)
+                : text.replace(/^\[Desktop Entry\]\s*$/m, (header) => `${header}\n${line}`);
+        }
+
+        // A scheme handler without a URL placeholder never receives the link.
+        if (/^Exec=/m.test(text) && !/^Exec=.*%[a-zA-Z]/m.test(text)) {
+            text = text.replace(/^Exec=(.*)$/m, 'Exec=$1 %U');
+        }
+
+        if (text !== original) {
+            await fs.writeFile(full, text);
+            changed.push(entry);
+        }
     }
 
-    // A scheme handler without a URL placeholder never receives the link.
-    if (/^Exec=/m.test(text) && !/^Exec=.*%[a-zA-Z]/m.test(text)) {
-      text = text.replace(/^Exec=(.*)$/m, 'Exec=$1 %U');
+    if (changed.length) {
+        logger.dim(`Declared ${wanted.join(', ')} in ${changed.join(', ')}`);
     }
-
-    if (text !== original) {
-      await fs.writeFile(full, text);
-      changed.push(entry);
-    }
-  }
-
-  if (changed.length) {
-    logger.dim(`Declared ${wanted.join(', ')} in ${changed.join(', ')}`);
-  }
-  return changed;
+    return changed;
 }
 
 /**
@@ -68,28 +71,28 @@ async function ensureDesktopSchemes(appDir, schemes = DESKTOP_SCHEMES) {
  * @returns {Promise<{ changed: string[] }>}
  */
 async function main(appDir) {
-  const dir = path.resolve(appDir || process.env.APPDIR || path.join(DIST_DIR, 'squashfs-root'));
+    const dir = path.resolve(appDir || process.env.APPDIR || path.join(DIST_DIR, 'squashfs-root'));
 
-  if (!(await fs.pathExists(dir))) {
-    logger.warn(`AppDir not found, skipping desktop schemes: ${dir}`);
-    return { changed: [] };
-  }
+    if (!(await fs.pathExists(dir))) {
+        logger.warn(`AppDir not found, skipping desktop schemes: ${dir}`);
+        return { changed: [] };
+    }
 
-  logger.info(`Ensuring desktop schemes: ${dir}`);
-  const changed = await ensureDesktopSchemes(dir);
-  logger.success(
-    changed.length
-      ? `Updated desktop entry: ${changed.join(', ')}`
-      : 'Desktop scheme already declared'
-  );
-  return { changed };
+    logger.info(`Ensuring desktop schemes: ${dir}`);
+    const changed = await ensureDesktopSchemes(dir);
+    logger.success(
+        changed.length
+            ? `Updated desktop entry: ${changed.join(', ')}`
+            : 'Desktop scheme already declared',
+    );
+    return { changed };
 }
 
 if (require.main === module) {
-  main(process.argv[2]).catch((err) => {
-    logger.error('ensure-desktop-schemes failed:', err.message);
-    process.exit(1);
-  });
+    main(process.argv[2]).catch((err) => {
+        logger.error('ensure-desktop-schemes failed:', err.message);
+        process.exit(1);
+    });
 }
 
 module.exports = { main, ensureDesktopSchemes, DESKTOP_SCHEMES };

@@ -84,37 +84,37 @@ process.profiler = profiler;
 `;
 
 async function main() {
- logger.info('Installing v8-profiles JS mock stub...');
+    logger.info('Installing v8-profiles JS mock stub...');
 
- fs.ensureDirSync(V8_PROFILES_DIR);
+    fs.ensureDirSync(V8_PROFILES_DIR);
 
- // Clean any legacy .node binaries that might be left in v8-profiles directory
- if (fs.existsSync(V8_PROFILES_DIR)) {
-  const files = fs.readdirSync(V8_PROFILES_DIR);
-  for (const f of files) {
-   if (f.endsWith('.node')) {
-    fs.removeSync(path.join(V8_PROFILES_DIR, f));
-   }
-  }
- }
+    // Clean any legacy .node binaries that might be left in v8-profiles directory
+    if (fs.existsSync(V8_PROFILES_DIR)) {
+        const files = fs.readdirSync(V8_PROFILES_DIR);
+        for (const f of files) {
+            if (f.endsWith('.node')) {
+                fs.removeSync(path.join(V8_PROFILES_DIR, f));
+            }
+        }
+    }
 
- fs.writeFileSync(INDEX_JS, MOCK_INDEX_CONTENT, 'utf8');
+    fs.writeFileSync(INDEX_JS, MOCK_INDEX_CONTENT, 'utf8');
 
- // Verify stub loads under standard Node.js runtime without errors
- delete require.cache[require.resolve(INDEX_JS)];
- const stub = require(INDEX_JS);
- if (typeof stub.startProfiling !== 'function' || typeof stub.stopProfiling !== 'function') {
-  throw new Error('v8-profiles stub failed to export expected profiling interface');
- }
+    // Verify stub loads under standard Node.js runtime without errors
+    delete require.cache[require.resolve(INDEX_JS)];
+    const stub = require(INDEX_JS);
+    if (typeof stub.startProfiling !== 'function' || typeof stub.stopProfiling !== 'function') {
+        throw new Error('v8-profiles stub failed to export expected profiling interface');
+    }
 
- logger.success('v8-profiles JS mock stub installed');
+    logger.success('v8-profiles JS mock stub installed');
 }
 
 if (require.main === module) {
- main().catch(e => {
-  logger.error(e.message);
-  process.exit(1);
- });
+    main().catch((e) => {
+        logger.error(e.message);
+        process.exit(1);
+    });
 }
 
 module.exports = { main };

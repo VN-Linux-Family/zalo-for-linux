@@ -22,17 +22,17 @@ The addon keeps the names exposed by the original native module:
 
 ## Source-file responsibilities
 
-| File | Responsibility |
-| --- | --- |
-| `src/lib.rs` | Node-API boundary only. Declares the modules and exposes the seven JavaScript functions. |
-| `src/types.rs` | N-API object definitions for options, metadata, tasks, and return values. |
+| File             | Responsibility                                                                                                                            |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/lib.rs`     | Node-API boundary only. Declares the modules and exposes the seven JavaScript functions.                                                  |
+| `src/types.rs`   | N-API object definitions for options, metadata, tasks, and return values.                                                                 |
 | `src/service.rs` | Application workflows for each export: input handling, file I/O, conversion orchestration, preview generation, and multi-task processing. |
-| `src/image.rs` | Image-domain operations: JPEG XL decode/encode, JPEG encode, pixel-layout conversion, metadata extraction, and resizing. |
-| `Cargo.toml` | Rust package metadata, `cdylib` target, and pure-Rust dependencies. |
-| `build.rs` | Initializes the `napi-rs` build integration. |
-| `build.js` | Module-local build utility. Builds the Rust release library and copies it to `linux_x64/jxl.node`. |
-| `package.json` | Node.js package metadata and `build` / `test` commands. |
-| `LICENSE` | Module license. |
+| `src/image.rs`   | Image-domain operations: JPEG XL decode/encode, JPEG encode, pixel-layout conversion, metadata extraction, and resizing.                  |
+| `Cargo.toml`     | Rust package metadata, `cdylib` target, and pure-Rust dependencies.                                                                       |
+| `build.rs`       | Initializes the `napi-rs` build integration.                                                                                              |
+| `build.js`       | Module-local build utility. Builds the Rust release library and copies it to `linux_x64/jxl.node`.                                        |
+| `package.json`   | Node.js package metadata and `build` / `test` commands.                                                                                   |
+| `LICENSE`        | Module license.                                                                                                                           |
 
 ## Repository layout
 
@@ -57,4 +57,3 @@ Run commands from this module directory:
 ```bash
 npm run build
 ```
-

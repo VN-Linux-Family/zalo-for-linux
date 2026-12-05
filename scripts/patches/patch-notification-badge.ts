@@ -7,35 +7,37 @@ const PATCH_START = '// ZALO LINUX MAIN BADGE IPC START';
 const PATCH_END = '// ZALO LINUX MAIN BADGE IPC END';
 
 async function main({ skipGroupedMainJs = false } = {}) {
-  if (skipGroupedMainJs) return;
-  const mainPath = path.join(APP_MAIN_DIST, 'main.js');
+    if (skipGroupedMainJs) return;
+    const mainPath = path.join(APP_MAIN_DIST, 'main.js');
 
-  if (!fs.existsSync(mainPath)) {
-    logger.warn('main-dist/main.js not present, skipping main badge patch');
-    return;
-  }
+    if (!fs.existsSync(mainPath)) {
+        logger.warn('main-dist/main.js not present, skipping main badge patch');
+        return;
+    }
 
-  const original = fs.readFileSync(mainPath, 'utf8');
-  const result = patchContent(original);
-  if (result.content !== original) {
-    fs.writeFileSync(mainPath, result.content, 'utf8');
-    logger.dim(`${result.status === 'updated' ? 'Updated' : 'Patched'} main.js: Unity Launcher badge IPC module`);
-  }
+    const original = fs.readFileSync(mainPath, 'utf8');
+    const result = patchContent(original);
+    if (result.content !== original) {
+        fs.writeFileSync(mainPath, result.content, 'utf8');
+        logger.dim(
+            `${result.status === 'updated' ? 'Updated' : 'Patched'} main.js: Unity Launcher badge IPC module`,
+        );
+    }
 }
 
 function patchContent(content) {
-  const mainScript = getMainBadgeScript();
-  if (content.includes(PATCH_START) && content.includes(PATCH_END)) {
-    const start = content.indexOf(PATCH_START);
-    const end = content.indexOf(PATCH_END, start) + PATCH_END.length;
-    const updated = mainScript + content.slice(end).replace(/^\r?\n/, '');
-    return { content: updated, status: updated === content ? 'already' : 'updated' };
-  }
-  return { content: mainScript + content, status: 'patched' };
+    const mainScript = getMainBadgeScript();
+    if (content.includes(PATCH_START) && content.includes(PATCH_END)) {
+        const start = content.indexOf(PATCH_START);
+        const end = content.indexOf(PATCH_END, start) + PATCH_END.length;
+        const updated = mainScript + content.slice(end).replace(/^\r?\n/, '');
+        return { content: updated, status: updated === content ? 'already' : 'updated' };
+    }
+    return { content: mainScript + content, status: 'patched' };
 }
 
 function getMainBadgeScript() {
-  return `${PATCH_START}
+    return `${PATCH_START}
 try {
   const { app, ipcMain } = require('electron');
   const { execFile } = require('child_process');
@@ -181,7 +183,7 @@ ${PATCH_END}
 }
 
 if (require.main === module) {
-  main();
+    main();
 }
 
 module.exports = { main, patchContent, PATCH_START, PATCH_END };

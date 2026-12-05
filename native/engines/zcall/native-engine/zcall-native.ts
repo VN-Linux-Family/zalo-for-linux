@@ -31,7 +31,10 @@ const { ZrtcMediaBackend } = require('./backends/zrtc-media');
 const { createCallUi } = require('./ui-client');
 
 const args = process.argv.slice(2);
-const opt = (n, d) => { const i = args.indexOf('--' + n); return i >= 0 ? args[i + 1] : d; };
+const opt = (n, d) => {
+    const i = args.indexOf('--' + n);
+    return i >= 0 ? args[i + 1] : d;
+};
 const token = opt('token', process.env.ZCALL_TOKEN);
 const recvPort = Number(opt('recv', 29631)); // engine -> zalo
 const sendPort = Number(opt('send', 29632)); // zalo -> engine
@@ -41,18 +44,31 @@ const verbose = args.includes('--verbose') || !!process.env.ZCALL_VERBOSE;
 // Group calls are on unless ZCALL_GROUP=0 (live with a phone and the macOS client,
 // 2026-10-08: audio, camera and screen share both ways).
 const group = args.includes('--group') || process.env.ZCALL_GROUP !== '0';
-if (!token) { console.error('need --token <TK> (the value Zalo passes on the command line)'); process.exit(2); }
+if (!token) {
+    console.error('need --token <TK> (the value Zalo passes on the command line)');
+    process.exit(2);
+}
 
 const key = loadKey();
 const stamp = () => new Date().toISOString().slice(11, 23);
 const logFile = process.env.ZCALL_LOG_DIR
-  ? fs.createWriteStream(path.join(process.env.ZCALL_LOG_DIR, `native-engine-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.log`), { flags: 'a' })
-  : null;
+    ? fs.createWriteStream(
+          path.join(
+              process.env.ZCALL_LOG_DIR,
+              `native-engine-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.log`,
+          ),
+          { flags: 'a' },
+      )
+    : null;
 const log = (...a) => {
-  const line = util.format(stamp(), '[zcall-native]', ...a);
-  if (logFile) logFile.write(line + '\n'); else console.error(line);
+    const line = util.format(stamp(), '[zcall-native]', ...a);
+    if (logFile) logFile.write(line + '\n');
+    else console.error(line);
 };
-process.on('uncaughtException', (e) => { log('uncaught', e.stack || e); process.exit(1); });
+process.on('uncaughtException', (e) => {
+    log('uncaught', e.stack || e);
+    process.exit(1);
+});
 log(`start: media=${mediaMode} sendUdp=${sendUdp} group=${group} ports ${recvPort}/${sendPort}`);
 
 // recv socket: we write engine->zalo frames here.
@@ -62,44 +78,77 @@ const send = net.connect({ host: '127.0.0.1', port: sendPort }, () => send.write
 
 const brief = (f) => `${f.type} ${f.command || (f.data && f.data.act) || ''}`;
 const emit = (frame) => {
-  log('->', brief(frame), verbose ? JSON.stringify(frame.data) : '');
-  try {
-    const hex = encrypt(frame, key);
-    // call-v2 splits messages over 4000 hex chars: "<hex>#<msgId>#<total>#<index>#$".
-    if (hex.length <= 4000) { recv.write(hex + '$'); return; }
-    const parts = hex.match(/.{1,4000}/g);
-    const id = Date.now(); // the real msgId is a ms timestamp; index is 0-based
-    parts.forEach((part, i) => recv.write(`${part}#${id}#${parts.length}#${i}#$`));
-  } catch (e) { log('emit failed', e.message); }
+    log('->', brief(frame), verbose ? JSON.stringify(frame.data) : '');
+    try {
+        const hex = encrypt(frame, key);
+        // call-v2 splits messages over 4000 hex chars: "<hex>#<msgId>#<total>#<index>#$".
+        if (hex.length <= 4000) {
+            recv.write(hex + '$');
+            return;
+        }
+        const parts = hex.match(/.{1,4000}/g);
+        const id = Date.now(); // the real msgId is a ms timestamp; index is 0-based
+        parts.forEach((part, i) => recv.write(`${part}#${id}#${parts.length}#${i}#$`));
+    } catch (e) {
+        log('emit failed', e.message);
+    }
 };
 const media = mediaMode === 'stub' ? new StubMedia(log) : new ZrtcMediaBackend({ log, sendUdp });
 // --no-window: no call window. Tests add ZCALL_AUTO_ANSWER=1 to pick up
 // incoming calls automatically.
-const headless = { open() {}, status() {}, close() {}, onHangup() {},
-  incoming(_o, accept) { if (process.env.ZCALL_AUTO_ANSWER) setTimeout(accept, 100); } };
+const headless = {
+    open() {},
+    status() {},
+    close() {},
+    onHangup() {},
+    incoming(_o, accept) {
+        if (process.env.ZCALL_AUTO_ANSWER) setTimeout(accept, 100);
+    },
+};
 const ui = args.includes('--no-window') ? headless : createCallUi(log);
 const engine = new EngineCore({ emit, media, log, ui, group });
 
 const parser = new FrameParser(key, { expectToken: false }, (f) => {
-  if (f.error) return log('bad frame', f.error);
-  if (f.json && typeof f.json === 'object') {
-    // group_request is ~8 KB (callSetting, zrtcConfig): keep group_* whole.
-    const act = f.json.data && f.json.data.act;
-    const limit = typeof act === 'string' && act.startsWith('group_') ? 65536 : 4000;
-    log('<-', brief(f.json), verbose ? JSON.stringify(f.json.data).slice(0, limit) : '');
-    try { engine.onZaloFrame(f.json); } catch (e) { log('engine error', e.stack); }
-  }
+    if (f.error) return log('bad frame', f.error);
+    if (f.json && typeof f.json === 'object') {
+        // group_request is ~8 KB (callSetting, zrtcConfig): keep group_* whole.
+        const act = f.json.data && f.json.data.act;
+        const limit = typeof act === 'string' && act.startsWith('group_') ? 65536 : 4000;
+        log('<-', brief(f.json), verbose ? JSON.stringify(f.json.data).slice(0, limit) : '');
+        try {
+            engine.onZaloFrame(f.json);
+        } catch (e) {
+            log('engine error', e.stack);
+        }
+    }
 });
 send.on('data', (d) => parser.push(d));
 
 let started = false;
-const maybeStart = () => { if (!started && !recv.connecting && !send.connecting) { started = true; log('connected; engine ready'); engine.start(); } };
+const maybeStart = () => {
+    if (!started && !recv.connecting && !send.connecting) {
+        started = true;
+        log('connected; engine ready');
+        engine.start();
+    }
+};
 recv.on('connect', maybeStart);
 send.on('connect', maybeStart);
-const quit = () => { try { engine.hangup('engine-exit'); } catch (_) {} setTimeout(() => process.exit(0), 300); };
-for (const [n, s] of [['recv', recv], ['send', send]]) {
-  s.on('error', (e) => log(n, 'error', e.message));
-  s.on('close', () => { log(n, 'closed'); quit(); });
+const quit = () => {
+    try {
+        engine.hangup('engine-exit');
+    } catch (_) {}
+    setTimeout(() => process.exit(0), 300);
+};
+for (const [n, s] of [
+    ['recv', recv],
+    ['send', send],
+]) {
+    s.on('error', (e) => log(n, 'error', e.message));
+    s.on('close', () => {
+        log(n, 'closed');
+        quit();
+    });
 }
 process.on('SIGTERM', quit);
 process.on('SIGINT', quit);
