@@ -98,6 +98,15 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
 
+      - name: Type-check TypeScript
+        run: npm run typecheck
+
+      - name: Lint JavaScript/TypeScript
+        run: npm run lint
+
+      - name: Check formatting
+        run: npm run format:check
+
       - name: Run Clippy lints
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 

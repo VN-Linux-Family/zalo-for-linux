@@ -150,29 +150,6 @@ jobs:
         restore-keys: |
           ${{ runner.os }}-${{ matrix.arch }}-electron-
 
-    - name: Resolve Zalo version for cache key
-      id: zalo
-      env:
-        REQUESTED_ZALO_VERSION: ${{ github.event.inputs.zalo_version }}
-      run: |
-        set -euo pipefail
-        version="${REQUESTED_ZALO_VERSION:-}"
-        if [ -z "$version" ]; then
-          version="$(node scripts/check-versions.js --print-zalo-version)"
-        fi
-        echo "version=$version" >> "$GITHUB_OUTPUT"
-
-    # Cache only the downloaded installers. temp/ also holds extracted trees
-    # (~1.15GB) that prepare-app.js deletes on every run.
-    - name: Restore Zalo installers
-      id: zalo-installers
-      uses: actions/cache/restore@v6
-      with:
-        path: |
-          temp/*.dmg
-          temp/*.exe
-        key: ${{ runner.os }}-${{ matrix.arch }}-zalo-${{ steps.zalo.outputs.version }}
-
     - name: Cache Cargo registry and build artifacts
       uses: actions/cache@v6
       with:
@@ -195,12 +172,38 @@ jobs:
       if: steps.node-modules.outputs.cache-hit != 'true'
       run: npm ci --prefer-offline --no-audit --build-from-source=sqlite3 --napi_build_version=6
 
+    - name: Build TypeScript output
+      run: npm run ts:build
+
+    - name: Resolve Zalo version for cache key
+      id: zalo
+      env:
+        REQUESTED_ZALO_VERSION: ${{ github.event.inputs.zalo_version }}
+      run: |
+        set -euo pipefail
+        version="${REQUESTED_ZALO_VERSION:-}"
+        if [ -z "$version" ]; then
+          version="$(node build/scripts/check-versions.js --print-zalo-version)"
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    # Cache only the downloaded installers. temp/ also holds extracted trees
+    # (~1.15GB) that prepare-app.js deletes on every run.
+    - name: Restore Zalo installers
+      id: zalo-installers
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          temp/*.dmg
+          temp/*.exe
+        key: ${{ runner.os }}-${{ matrix.arch }}-zalo-${{ steps.zalo.outputs.version }}
+
     - name: Restore ONNX Runtime package
       id: onnxruntime
       uses: actions/cache/restore@v6
       with:
         path: temp/*.nupkg
-        key: ${{ runner.os }}-${{ matrix.arch }}-onnxruntime-${{ hashFiles('scripts/download.js') }}
+        key: ${{ runner.os }}-${{ matrix.arch }}-onnxruntime-${{ hashFiles('scripts/download.ts') }}
 
     - name: Setup and Build
       id: build
@@ -218,7 +221,7 @@ jobs:
       uses: actions/cache/save@v6
       with:
         path: temp/*.nupkg
-        key: ${{ runner.os }}-${{ matrix.arch }}-onnxruntime-${{ hashFiles('scripts/download.js') }}
+        key: ${{ runner.os }}-${{ matrix.arch }}-onnxruntime-${{ hashFiles('scripts/download.ts') }}
 
     - name: Save Zalo installers
       if: steps.zalo-installers.outputs.cache-hit != 'true' && steps.build.outputs.build == 'true'
@@ -266,11 +269,17 @@ jobs:
         path: dist
         merge-multiple: true
 
+    - name: Install Node.js dependencies
+      run: npm ci --prefer-offline --no-audit
+
+    - name: Build TypeScript output
+      run: npm run ts:build
+
     - name: Get the commit the build is named after
-      run: echo "COMMIT_HASH=$(node scripts/utils/build-commit.js)" >> "$GITHUB_ENV"
+      run: echo "COMMIT_HASH=$(node build/scripts/utils/build-commit.js)" >> "$GITHUB_ENV"
 
     - name: Generate Categorized Release Notes
-      run: node scripts/utils/generate-release-notes.js "${{ needs.build.outputs.zalo_version }}" dist/release-body.md
+      run: node build/scripts/utils/generate-release-notes.js "${{ needs.build.outputs.zalo_version }}" dist/release-body.md
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
