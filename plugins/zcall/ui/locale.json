@@ -275,8 +275,8 @@
       "en": "Could not connect to the server"
     },
     "zcall.groupUnsupported": {
-      "vi": "Gọi nhóm chưa được hỗ trợ trên Linux",
-      "en": "Group calls are not supported on Linux"
+      "vi": "Cuộc gọi nhóm không tương thích",
+      "en": "This group call is not compatible"
     },
     "zcall.groupCallIgnored": {
       "vi": "Đã bỏ qua cuộc gọi nhóm",
@@ -355,8 +355,8 @@
       "en": "Someone"
     },
     "zcall.reconnecting": {
-      "vi": "Đang kết nối lại…",
-      "en": "Reconnecting…"
+      "vi": "Zalo đang kết nối lại…",
+      "en": "Zalo is reconnecting…"
     },
     "zcall.recipientBusy": {
       "vi": "Người nhận đang bận",
@@ -365,6 +365,38 @@
     "zcall.memberDisconnected": {
       "vi": "Mất kết nối",
       "en": "Disconnected"
+    },
+    "zcall.cameraLost": {
+      "vi": "Mất kết nối camera hiện tại",
+      "en": "Connection to the current camera is lost"
+    },
+    "zcall.cameraConnected": {
+      "vi": "Camera đã sẵn sàng",
+      "en": "Camera is ready"
+    },
+    "zcall.switchingConnection": {
+      "vi": "Đang chuyển kết nối mạng...",
+      "en": "Switching internet connection..."
+    },
+    "zcall.unstableConnection": {
+      "vi": "Kết nối không ổn định",
+      "en": "Your connection is unstable"
+    },
+    "zcall.poorConnection": {
+      "vi": "Cuộc gọi kết thúc do kết nối kém",
+      "en": "Call ended due to poor connection"
+    },
+    "zcall.groupFull": {
+      "vi": "Phòng đã đủ người",
+      "en": "The room is full"
+    },
+    "zcall.stopShare": {
+      "vi": "Dừng chia sẻ màn hình",
+      "en": "Stop screen sharing"
+    },
+    "zcall.groupShareStopped": {
+      "vi": "Đã dừng chia sẻ màn hình",
+      "en": "Screen sharing stopped"
     }
   }
 }

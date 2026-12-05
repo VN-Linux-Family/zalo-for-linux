@@ -39,6 +39,9 @@ test('host invite, moderation, roster refresh and member states are wired end to
   assert.match(callJs, /inviteMembers/);
   assert.match(callJs, /muteMember/);
   assert.match(callJs, /removeMember/);
+  assert.match(callJs, /m\.uid !== undefined \? m\.uid : m\.src/);
+  assert.match(callJs, /lastFrameAt = Date\.now\(\)/);
+  assert.match(callJs, /scheduleVideoOnlyDrop/);
   assert.match(callHtml, /id="invite"/);
   for (const key of ['addMember', 'muteMember', 'unmuteMember', 'removeMember', 'notPickup']) {
     assert.ok(locale.includes(`"zcall.${key}"`), `missing locale key: ${key}`);

@@ -27,6 +27,7 @@ pub struct CameraCapture {
     stop: Arc<AtomicBool>,
     force_keyframe: Arc<AtomicBool>,
     frames: Receiver<EncodedCameraFrame>,
+    finished: Arc<AtomicBool>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -151,6 +152,13 @@ impl CameraCapture {
 
     pub fn try_recv(&self) -> Option<EncodedCameraFrame> {
         self.frames.try_recv().ok()
+    }
+
+    /// True once the capture worker stopped (device unplugged, busy, or the
+    /// portal stream ended). The engine restarts capture with a short backoff.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.finished.load(Ordering::Acquire)
     }
 
     /// Force the next captured frame through a fresh encoder, producing SPS/PPS

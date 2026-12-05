@@ -367,13 +367,14 @@ impl UiTransport for TcpUiTransport {
         );
     }
 
-    fn send_local_video_frame(&self, key: bool, codec: &str, data: &[u8]) {
-        self.queue_video_frame(
-            json!({
-                "type":"localVideo", "key":key, "codec":codec, "bin":data.len()
-            }),
-            data,
-        );
+    fn send_local_video_frame(&self, key: bool, codec: &str, data: &[u8], src: Option<u32>) {
+        let mut header = json!({
+            "type":"localVideo", "key":key, "codec":codec, "bin":data.len()
+        });
+        if let Some(src) = src {
+            header["src"] = json!(src);
+        }
+        self.queue_video_frame(header, data);
     }
 }
 

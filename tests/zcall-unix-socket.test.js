@@ -113,6 +113,12 @@ describe('Rust zcall helper and existing Zalo transports', () => {
     assert.match(window, /readEngineMessages/);
     assert.match(window, /m\.type === 'localVideo'/);
     assert.match(window, /m\.type === 'video' \|\| m\.type === 'localVideo'/);
+    assert.match(window, /const isCallPage = \(event\)/);
+    assert.match(window, /ipcMain\.on\('zcall-ui-action', \(event, action\)/);
+    const incomingController = fs.readFileSync(path.join(root, 'plugins', 'zcall', 'incoming.js'), 'utf8');
+    assert.match(incomingController, /setOnUserClose/);
+    assert.match(incomingController, /notice\.on\('close'/);
+    assert.match(window, /incoming\.setOnUserClose\(\(\) => send\(\{ action: 'reject' \}\)\)/);
     assert.doesNotMatch(main, /zcall-engine-start|zcall-engine-action|zcall-engine-message/);
     assert.doesNotMatch(patch, /process\.emit\(\"zcall-engine-start\",/);
     assert.doesNotMatch(patch, /filter helper UI messages from stdout diagnostics|ELECTRON_RUN_AS_NODE/);
@@ -154,6 +160,7 @@ describe('Rust zcall helper and existing Zalo transports', () => {
     let languageResolve;
     let ackResolve;
     let ackReceived = false;
+    let ackCount = 0;
     const ready = new Promise((resolve) => { readyResolve = resolve; });
     const processed = new Promise((resolve) => { processedResolve = resolve; });
     const uiDevices = new Promise((resolve) => { uiDevicesResolve = resolve; });
@@ -203,9 +210,10 @@ describe('Rust zcall helper and existing Zalo transports', () => {
     const sendServer = net.createServer((sock) => {
       clientOnSend = sock;
       sock.on('data', (data) => {
-        if (data.toString().includes('ack')) {
+        ackCount += (data.toString().match(/ack/g) || []).length;
+        if (ackCount > 0) {
           ackReceived = true;
-          ackResolve();
+          if (ackCount >= 3) ackResolve();
         }
       });
       if (receivedReady) {
@@ -279,6 +287,7 @@ describe('Rust zcall helper and existing Zalo transports', () => {
       assert.equal(receivedReady, true, 'Rust engine must publish native-ready over the existing encrypted socket');
       assert.equal(engineProcessedFrame, true, 'Rust engine must parse an encrypted request from Zalo');
       assert.equal(ackReceived, true, 'Rust engine must ack each frame on the send channel');
+      assert.ok(ackCount >= 3, 'Rust engine must acknowledge each of the three frames, got ' + ackCount);
       assert.equal(uiAuthenticated, true, 'Rust helper must authenticate to the existing plugin TCP listener');
       assert.ok(uiDevicesResult && uiDevicesResult.data, 'Rust UI response must return over the existing TCP socket');
       assert.equal(uiDevicesResult.requestId, 'tcp-device-probe');

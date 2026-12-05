@@ -252,6 +252,11 @@ body:not(.phase-connected) #full, body.is-video:not(.has-video):not(.has-tiles) 
 /* --- compact: a small tile with the picture, end call and expand --- */
 body.compact #pip, body.compact .notes, body.compact .tool, body.compact #camPill, body.compact #peerName { display: none !important; }
 body.compact.is-sharing #screen { display: flex !important; }
+/* A compact group window keeps the camera on/off button visible, without the
+   device caret (the compact bar has no room for the full pill). */
+body.compact.has-tiles #camPill { display: flex !important; width: 40px; }
+body.compact.has-tiles #camCaret { display: none !important; }
+body.compact.has-tiles #camPill > #cam { width: 40px; }
 body.compact #bar .mid { gap: 12px; }
 body.compact #menu {
   left: 6px !important;

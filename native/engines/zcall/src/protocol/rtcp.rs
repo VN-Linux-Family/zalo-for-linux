@@ -344,12 +344,124 @@ pub struct NackFeedback {
     pub lost_sequences: Vec<u16>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tmmbr {
+    pub sender_ssrc: u32,
+    pub media_ssrc: u32,
+    pub fci_ssrc: u32,
+    pub target_bitrate_bps: u64,
+    pub overhead_bps: u32,
+}
+
+impl Tmmbr {
+    /// SSRC the request applies to. Older peers sometimes leave the FCI SSRC
+    /// zero and only fill the packet-level media-source field.
+    #[must_use]
+    pub const fn target_ssrc(&self) -> u32 {
+        if self.fci_ssrc != 0 {
+            self.fci_ssrc
+        } else {
+            self.media_ssrc
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RtcpEvents {
     pub keyframe_targets: Vec<u32>,
     pub nack_requests: Vec<NackFeedback>,
     pub twcc_feedback: Vec<TwccFeedback>,
     pub report_blocks: Vec<ReportBlock>,
+    pub remote_bitrate_bps: Option<u64>,
+    pub tmmbr: Option<Tmmbr>,
+}
+
+/// Parse a draft REMB (RTCP PSFB FMT=15) bandwidth estimate. Returns the
+/// receiver's target bitrate in bits per second.
+#[must_use]
+pub fn parse_remb(packet: &[u8]) -> Option<u64> {
+    if packet.len() < 20
+        || packet[0] >> 6 != 2
+        || packet[0] & 0x1f != 15
+        || packet[1] != 206
+        || &packet[12..16] != b"REMB"
+    {
+        return None;
+    }
+    let declared = (usize::from(u16::from_be_bytes([packet[2], packet[3]])) + 1) * 4;
+    if declared < 20 || declared > packet.len() {
+        return None;
+    }
+    let exponent = u32::from((packet[17] >> 2) & 0x3f);
+    let mantissa =
+        (u32::from(packet[17] & 0x03) << 16) | (u32::from(packet[18]) << 8) | u32::from(packet[19]);
+    if mantissa == 0 {
+        return None;
+    }
+    let bitrate = u64::from(mantissa).checked_shl(exponent)?;
+    (50_000..=50_000_000).contains(&bitrate).then_some(bitrate)
+}
+
+/// Parse an RTCP temporal maximum media bitrate request (RFC 5104 TMMBR,
+/// PSFB FMT=3). The sender must not exceed this target.
+#[must_use]
+pub fn parse_tmmbr(packet: &[u8]) -> Option<Tmmbr> {
+    if packet.len() < 20 || packet[0] >> 6 != 2 || packet[0] & 0x1f != 3 || packet[1] != 205 {
+        return None;
+    }
+    let declared = (usize::from(u16::from_be_bytes([packet[2], packet[3]])) + 1) * 4;
+    if declared < 20 || declared > packet.len() {
+        return None;
+    }
+    let word = u32::from_be_bytes([packet[16], packet[17], packet[18], packet[19]]);
+    let exponent = word >> 26;
+    let mantissa = (word >> 9) & 0x1ffff;
+    let overhead = word & 0x1ff;
+    if mantissa == 0 {
+        return None;
+    }
+    let target_bitrate_bps = u64::from(mantissa).checked_shl(exponent)?;
+    (50_000..=50_000_000)
+        .contains(&target_bitrate_bps)
+        .then_some(Tmmbr {
+            sender_ssrc: u32::from_be_bytes(packet[4..8].try_into().ok()?),
+            media_ssrc: u32::from_be_bytes(packet[8..12].try_into().ok()?),
+            fci_ssrc: u32::from_be_bytes(packet[12..16].try_into().ok()?),
+            target_bitrate_bps,
+            overhead_bps: overhead * 1000,
+        })
+}
+
+fn encode_tmmbr_value(bitrate_bps: u64) -> (u32, u32) {
+    let mut exponent = 0u32;
+    while (bitrate_bps >> exponent) > 0x1ffff && exponent < 63 {
+        exponent += 1;
+    }
+    // Round down: a TMMBN must never advertise more than the requested cap.
+    (exponent, (bitrate_bps >> exponent).min(0x1ffff) as u32)
+}
+
+/// Build a TMMBN acknowledgement (RFC 5104 PSFB FMT=4) for a received TMMBR.
+#[must_use]
+pub fn build_tmmbn(
+    sender_ssrc: u32,
+    media_ssrc: u32,
+    fci_ssrc: u32,
+    target_bitrate_bps: u64,
+    overhead_bps: u32,
+) -> Vec<u8> {
+    let (exponent, mantissa) = encode_tmmbr_value(target_bitrate_bps);
+    let overhead = (overhead_bps / 1000).min(0x1ff);
+    let value = (exponent << 26) | (mantissa << 9) | overhead;
+    let mut packet = vec![0u8; 20];
+    packet[0] = 0x84;
+    packet[1] = 205;
+    packet[2..4].copy_from_slice(&4u16.to_be_bytes());
+    packet[4..8].copy_from_slice(&sender_ssrc.to_be_bytes());
+    packet[8..12].copy_from_slice(&media_ssrc.to_be_bytes());
+    packet[12..16].copy_from_slice(&fci_ssrc.to_be_bytes());
+    packet[16..20].copy_from_slice(&value.to_be_bytes());
+    packet
 }
 
 #[must_use]
@@ -890,6 +1002,10 @@ impl RtcpFeedback {
                     if let Some(feedback) = parse_twcc(packet) {
                         events.twcc_feedback.push(feedback);
                     }
+                } else if fmt == 3 {
+                    if let Some(tmmbr) = parse_tmmbr(packet) {
+                        events.tmmbr = Some(tmmbr);
+                    }
                 } else if fmt == 1 {
                     if let Some(feedback) = parse_nack(packet) {
                         events.nack_requests.push(feedback);
@@ -898,17 +1014,24 @@ impl RtcpFeedback {
             }
             if packet[1] == 206 {
                 let fmt = packet[0] & 0x1f;
-                if fmt == 1 && packet.len() >= 12 {
-                    events.keyframe_targets.push(u32::from_be_bytes(
-                        packet[8..12].try_into().unwrap_or_default(),
-                    ));
-                } else if fmt == 4 && packet.len() >= 20 {
-                    let media = u32::from_be_bytes(packet[8..12].try_into().unwrap_or_default());
-                    if media == 0 {
-                        events.keyframe_targets.push(u32::from_be_bytes(
-                            packet[12..16].try_into().unwrap_or_default(),
-                        ));
+                if fmt == 15 {
+                    if let Some(bitrate) = parse_remb(packet) {
+                        events.remote_bitrate_bps = Some(bitrate);
                     }
+                } else if matches!(fmt, 1..=3) && packet.len() >= 12 {
+                    // PLI, SLI and RPSI all identify the media source that
+                    // lost a frame/slice. Zcall has no slice cache, so the
+                    // safe recovery is a fresh keyframe.
+                    let target = u32::from_be_bytes(packet[8..12].try_into().unwrap_or_default());
+                    if target != 0 {
+                        events.keyframe_targets.push(target);
+                    }
+                } else if fmt == 4 && packet.len() >= 20 {
+                    // FIR carries the requested SSRC in its FCI, not in the
+                    // media-source field (which is commonly zero).
+                    events.keyframe_targets.push(u32::from_be_bytes(
+                        packet[12..16].try_into().unwrap_or_default(),
+                    ));
                 }
             }
             offset += len;

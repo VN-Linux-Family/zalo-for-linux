@@ -67,3 +67,53 @@ fn ignores_report_blocks_for_another_ssrc() {
     );
     assert!(controller.tick(1000, true, None).is_none());
 }
+
+#[test]
+fn remb_caps_the_ladder_without_waiting_for_loss() {
+    let mut controller = SendRateController::new(&json!({"startupBitrate":500}), 10);
+    controller.on_remote_bitrate(150_000);
+    let profile = controller
+        .tick(1000, true, None)
+        .expect("REMB lowers the rung");
+    assert!(profile.bitrate <= 150_000, "REMB cap ignored: {profile:?}");
+}
+
+#[test]
+fn tmmbr_caps_the_ladder_and_remb_cannot_raise_above_it() {
+    let mut controller = SendRateController::new(&json!({"startupBitrate":500}), 10);
+    controller.on_tmmbr(200_000);
+    let capped = controller
+        .tick(1_000, true, None)
+        .expect("TMMBR lowers the rung");
+    assert!(capped.bitrate <= 200_000, "TMMBR ignored: {capped:?}");
+    controller.on_remote_bitrate(5_000_000);
+    let after_remb = controller.tick(2_000, true, None);
+    assert!(
+        after_remb
+            .as_ref()
+            .is_none_or(|profile| profile.bitrate <= 200_000),
+        "REMB raised the TMMBR ceiling: {after_remb:?}"
+    );
+}
+
+#[test]
+fn reports_high_loss_from_rtcp_report_blocks() {
+    let block = |ssrc, fraction_lost| ReportBlock {
+        ssrc,
+        fraction_lost,
+        cumulative_lost: 0,
+        extended_highest_seq: 0,
+        jitter: 0,
+        lsr: 0,
+        dlsr: 0,
+    };
+    assert_eq!(max_reported_loss(&[], 1), None);
+    assert_eq!(
+        max_reported_loss(&[block(1, 2), block(2, 30)], 1),
+        Some(2.0 / 256.0)
+    );
+    assert_eq!(
+        max_reported_loss(&[block(1, 2), block(2, 30)], 2),
+        Some(30.0 / 256.0)
+    );
+}

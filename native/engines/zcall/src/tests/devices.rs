@@ -218,6 +218,12 @@ fn zalo_device_updates_preserve_backend_preferences() {
     );
     assert_eq!(prefs.camera_backend, CameraBackend::PipeWire);
     assert_eq!(prefs.audio_backend, AudioBackend::Pulse);
+
+    apply_zalo_device_config(&mut prefs, &json!({ "defaultVidDevice": null }));
+    assert!(
+        prefs.camera.is_none(),
+        "Zalo's default camera must clear a stale explicit choice"
+    );
 }
 
 #[test]

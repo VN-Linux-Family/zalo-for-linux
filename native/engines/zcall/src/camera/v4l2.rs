@@ -141,6 +141,8 @@ pub(super) fn start_v4l2(
         let worker_stop = stop.clone();
         let force_keyframe = Arc::new(AtomicBool::new(false));
         let worker_force_keyframe = force_keyframe.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        let worker_finished = finished.clone();
         let (tx, frames) = sync_channel(2);
         let worker = thread::Builder::new()
             .name("zcall-camera".into())
@@ -168,6 +170,7 @@ pub(super) fn start_v4l2(
                         }
                     }
                 }
+                worker_finished.store(true, Ordering::Release);
             })
             .map_err(|error| format!("Start camera worker: {error}"))?;
 
@@ -175,6 +178,7 @@ pub(super) fn start_v4l2(
             stop,
             force_keyframe,
             frames,
+            finished,
             worker: Mutex::new(Some(worker)),
         })
     }

@@ -134,12 +134,15 @@ impl CameraCapture {
         let worker_stop = stop.clone();
         let force_keyframe = Arc::new(AtomicBool::new(false));
         let worker_force_keyframe = force_keyframe.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        let worker_finished = finished.clone();
         let (tx, frames) = sync_channel(2);
         let worker = spawn_pipewire_camera_worker(
             stream,
             context,
             worker_stop,
             worker_force_keyframe,
+            worker_finished,
             tx,
             width,
             height,
@@ -148,16 +151,22 @@ impl CameraCapture {
             stop,
             force_keyframe,
             frames,
+            finished,
             worker: Mutex::new(Some(worker)),
         })
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The worker keeps the stream, encoder context, stop/keyframe flags, completion flag and sink explicit."
+)]
 fn spawn_pipewire_camera_worker(
     mut stream: PipeWireStream,
     context: CameraFrameContext,
     worker_stop: Arc<AtomicBool>,
     worker_force_keyframe: Arc<AtomicBool>,
+    worker_finished: Arc<AtomicBool>,
     tx: SyncSender<EncodedCameraFrame>,
     width: u32,
     height: u32,
@@ -217,6 +226,7 @@ fn spawn_pipewire_camera_worker(
                     }
                 }
             }
+            worker_finished.store(true, Ordering::Release);
         })
         .map_err(|error| format!("Start PipeWire camera worker: {error}"))
 }

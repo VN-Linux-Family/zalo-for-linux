@@ -6,6 +6,7 @@ use zcall::ui::TcpUiTransport;
 
 use signal_hook::consts::{SIGINT, SIGTERM};
 
+use std::collections::VecDeque;
 use std::env;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -249,6 +250,7 @@ fn run_engine(
     let mut send_stream = send_stream;
     let mut recv_stream = recv_stream;
     let mut read_buf = [0u8; 8192];
+    let mut pending_frames = VecDeque::new();
 
     while running.load(Ordering::Relaxed)
         && !shutdown.load(Ordering::Relaxed)
@@ -266,17 +268,26 @@ fn run_engine(
         }
 
         engine.poll_ui_actions();
-        write_outgoing_frames(
+        enqueue_outgoing_frames(
             &mut engine,
-            &mut recv_stream,
+            &mut pending_frames,
             &key,
             options.verbose,
             log_file,
         );
+        write_pending_frames(&mut pending_frames, &mut recv_stream, log_file);
         std::thread::sleep(Duration::from_millis(5));
     }
 
     engine.hangup("engine_exit");
+    enqueue_outgoing_frames(
+        &mut engine,
+        &mut pending_frames,
+        &key,
+        options.verbose,
+        log_file,
+    );
+    write_pending_frames(&mut pending_frames, &mut recv_stream, log_file);
     log(log_file, "zcall engine shutdown complete.");
 }
 
@@ -294,7 +305,6 @@ fn read_zalo_frames(
             false
         }
         Ok(bytes_read) => {
-            let mut processed = false;
             for event in parser.push(&read_buf[..bytes_read]) {
                 match event {
                     FrameEvent::Json(value) => {
@@ -302,7 +312,12 @@ fn read_zalo_frames(
                             log(log_file, &format!("<- Zalo JSON: {value}"));
                         }
                         engine.on_zalo_frame(&value);
-                        processed = true;
+                        // Zalo's unix-socket send queue releases one message
+                        // per acknowledgement; acknowledge each parsed frame,
+                        // not once per read that may contain several.
+                        if !write_zalo_ack(stream, log_file) {
+                            return false;
+                        }
                     }
                     FrameEvent::Raw(raw) => {
                         if verbose {
@@ -315,9 +330,7 @@ fn read_zalo_frames(
                     FrameEvent::Token(_) => {}
                 }
             }
-            // Zalo's unix-socket send queue only releases its next message
-            // after the helper writes back on this channel.
-            !processed || write_zalo_ack(stream, log_file)
+            true
         }
         Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock => true,
         Err(error) => {
@@ -332,15 +345,15 @@ fn read_zalo_frames(
 
 fn write_zalo_ack(stream: &mut UnixStream, log_file: Option<&File>) -> bool {
     let mut remaining = b"ack\n".as_slice();
-    let mut attempts = 0u8;
+    let mut attempts = 0u16;
     while !remaining.is_empty() {
         match stream.write(remaining) {
             Ok(0) => return false,
             Ok(written) => remaining = &remaining[written..],
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 attempts = attempts.saturating_add(1);
-                if attempts > 100 {
-                    log(log_file, "send-channel ack timed out");
+                if attempts > 1_000 {
+                    log(log_file, "send-channel ack timed out after 1s");
                     return false;
                 }
                 std::thread::sleep(Duration::from_millis(1));
@@ -357,9 +370,23 @@ fn write_zalo_ack(stream: &mut UnixStream, log_file: Option<&File>) -> bool {
     true
 }
 
-fn write_outgoing_frames(
+/// One encrypted call-v2 frame, with its write progress. The Zalo channel is
+/// non-blocking; keeping the exact encoded bytes lets a stalled peer drain and
+/// the write resume without dropping or splitting a signaling frame.
+struct PendingFrame {
+    bytes: Vec<u8>,
+    written: usize,
+}
+
+enum WriteOutcome {
+    Complete,
+    Blocked,
+    Fatal,
+}
+
+fn enqueue_outgoing_frames(
     engine: &mut EngineCore,
-    stream: &mut UnixStream,
+    pending: &mut VecDeque<PendingFrame>,
     key: &[u8; 16],
     verbose: bool,
     log_file: Option<&File>,
@@ -385,14 +412,65 @@ fn write_outgoing_frames(
         if verbose {
             log(log_file, &format!("-> Zalo JSON: {frame}"));
         }
-
-        let bytes = format_outgoing_frames(&frame, key);
-        if let Err(error) = stream.write_all(&bytes) {
-            log(log_file, &format!("Error writing to recv socket: {error}"));
-            break;
-        }
-        let _ = stream.flush();
+        pending.push_back(PendingFrame {
+            bytes: format_outgoing_frames(&frame, key),
+            written: 0,
+        });
     }
+    // A peer that has not drained for minutes must not grow the queue forever.
+    // Keep the partially written head intact; drop only unsent frames.
+    if pending.len() > 256 {
+        let dropped = pending.len() - 256;
+        pending.truncate(256);
+        log(
+            log_file,
+            &format!("dropped {dropped} stale call-v2 frame(s) under write backpressure"),
+        );
+    }
+}
+
+fn write_pending_frames(
+    pending: &mut VecDeque<PendingFrame>,
+    stream: &mut UnixStream,
+    log_file: Option<&File>,
+) {
+    while let Some(frame) = pending.front_mut() {
+        match write_pending_frame(stream, frame, log_file) {
+            WriteOutcome::Complete => {
+                pending.pop_front();
+            }
+            WriteOutcome::Blocked => return,
+            WriteOutcome::Fatal => {
+                pending.clear();
+                return;
+            }
+        }
+    }
+    let _ = stream.flush();
+}
+
+fn write_pending_frame(
+    stream: &mut UnixStream,
+    frame: &mut PendingFrame,
+    log_file: Option<&File>,
+) -> WriteOutcome {
+    while frame.written < frame.bytes.len() {
+        match stream.write(&frame.bytes[frame.written..]) {
+            Ok(0) => return WriteOutcome::Fatal,
+            Ok(written) => frame.written += written,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            // The engine loop must keep ticking media and camera work, so a
+            // full socket yields until the next 5 ms iteration.
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                return WriteOutcome::Blocked;
+            }
+            Err(error) => {
+                log(log_file, &format!("Error writing to recv socket: {error}"));
+                return WriteOutcome::Fatal;
+            }
+        }
+    }
+    WriteOutcome::Complete
 }
 
 fn log(file_opt: Option<&File>, msg: &str) {

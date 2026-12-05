@@ -60,6 +60,8 @@ pub struct SendRateController {
     ladder: Vec<Rung>,
     level: usize,
     ceiling: usize,
+    remb_ceiling: usize,
+    tmmbr_ceiling: usize,
     fixed: bool,
     high_loss: f64,
     low_loss: f64,
@@ -161,6 +163,16 @@ fn default_ladder(
         .collect()
 }
 
+/// Highest interval loss reported for `ssrc` in this RTCP compound.
+#[must_use]
+pub fn max_reported_loss(report_blocks: &[ReportBlock], ssrc: u32) -> Option<f64> {
+    report_blocks
+        .iter()
+        .filter(|block| block.ssrc == ssrc)
+        .map(|block| f64::from(block.fraction_lost) / 256.0)
+        .reduce(f64::max)
+}
+
 impl SendRateController {
     pub fn new(config: &Value, local_ssrc: u32) -> Self {
         let max_width = positive(config, "maxWidth", 1280);
@@ -216,6 +228,8 @@ impl SendRateController {
         Self {
             local_ssrc,
             ceiling: ladder.len().saturating_sub(1),
+            remb_ceiling: ladder.len().saturating_sub(1),
+            tmmbr_ceiling: ladder.len().saturating_sub(1),
             ladder,
             level,
             fixed: std::env::var("ZCALL_VIDEO_ADAPT").is_ok_and(|value| value == "0"),
@@ -253,6 +267,37 @@ impl SendRateController {
                 break;
             }
         }
+    }
+
+    fn cap_index(&self, bitrate_bps: u64) -> usize {
+        let kbps = u32::try_from(bitrate_bps / 1000).unwrap_or(u32::MAX);
+        self.ladder
+            .iter()
+            .rposition(|rung| rung.kbps <= kbps)
+            .unwrap_or(0)
+    }
+
+    fn apply_caps(&mut self) {
+        self.ceiling = self.remb_ceiling.min(self.tmmbr_ceiling);
+        if self.level > self.ceiling {
+            self.level = self.ceiling;
+            self.totals.downs = self.totals.downs.saturating_add(1);
+        }
+    }
+
+    /// Apply a receiver bandwidth estimate. REMB caps the ladder immediately;
+    /// later TWCC/REMB feedback can raise the cap again, but never above an
+    /// active TMMBR request.
+    pub fn on_remote_bitrate(&mut self, bitrate_bps: u64) {
+        self.remb_ceiling = self.cap_index(bitrate_bps);
+        self.apply_caps();
+    }
+
+    /// Apply an RFC 5104 TMMBR limit from the receiver. TMMBR is independent
+    /// of REMB, so a later REMB cannot raise the effective ceiling above it.
+    pub fn on_tmmbr(&mut self, bitrate_bps: u64) {
+        self.tmmbr_ceiling = self.cap_index(bitrate_bps);
+        self.apply_caps();
     }
 
     pub fn on_feedback(
@@ -345,6 +390,9 @@ impl SendRateController {
                 Some((sorted[sorted.len() / 2] - baseline).max(0))
             };
 
+        if self.level > self.ceiling {
+            self.level = self.ceiling;
+        }
         self.no_feedback = if twcc_valid {
             0
         } else {

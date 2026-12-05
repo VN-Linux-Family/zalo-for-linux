@@ -106,3 +106,87 @@ fn parses_pli_request_for_our_ssrc() {
     let pli = build_pli(20, 10);
     assert_eq!(feedback.on_rtcp(true, &pli, 100).keyframe_targets, vec![10]);
 }
+
+#[test]
+fn parses_remb_receiver_bandwidth() {
+    let mut packet = vec![0u8; 20];
+    packet[0] = 0x80 | 15;
+    packet[1] = 206;
+    packet[2..4].copy_from_slice(&4u16.to_be_bytes());
+    packet[4..8].copy_from_slice(&0x1111_2222u32.to_be_bytes());
+    packet[8..12].copy_from_slice(&0u32.to_be_bytes());
+    packet[12..16].copy_from_slice(b"REMB");
+    packet[16] = 0;
+    // 1,000,000 bps = 250,000 << 2 (18-bit mantissa + 6-bit exponent)
+    packet[17] = 0x0b;
+    packet[18] = 0xd0;
+    packet[19] = 0x90;
+    assert_eq!(parse_remb(&packet), Some(1_000_000));
+    let mut feedback = RtcpFeedback::new(10);
+    let events = feedback.on_rtcp(false, &packet, 0);
+    assert_eq!(events.remote_bitrate_bps, Some(1_000_000));
+}
+
+#[test]
+fn parses_tmmbr_and_builds_tmmbn() {
+    let mut packet = vec![0u8; 20];
+    packet[0] = 0x83;
+    packet[1] = 205;
+    packet[2..4].copy_from_slice(&4u16.to_be_bytes());
+    packet[4..8].copy_from_slice(&0x1111_2222u32.to_be_bytes());
+    packet[8..12].copy_from_slice(&0x3333_4444u32.to_be_bytes());
+    packet[12..16].copy_from_slice(&0x3333_4444u32.to_be_bytes());
+    // 200,000 bps = mantissa 100,000 << 1, overhead 0.
+    packet[16..20].copy_from_slice(&((1u32 << 26) | (100_000u32 << 9) | 3).to_be_bytes());
+    let parsed = parse_tmmbr(&packet).expect("TMMBR");
+    assert_eq!(parsed.sender_ssrc, 0x1111_2222);
+    assert_eq!(parsed.media_ssrc, 0x3333_4444);
+    assert_eq!(parsed.fci_ssrc, 0x3333_4444);
+    assert_eq!(parsed.target_ssrc(), 0x3333_4444);
+    assert_eq!(parsed.target_bitrate_bps, 200_000);
+    assert_eq!(parsed.overhead_bps, 3_000);
+    let mut feedback = RtcpFeedback::new(7);
+    assert_eq!(feedback.on_rtcp(true, &packet, 0).tmmbr, Some(parsed));
+    let ack = build_tmmbn(
+        7,
+        parsed.media_ssrc,
+        parsed.fci_ssrc,
+        parsed.target_bitrate_bps,
+        parsed.overhead_bps,
+    );
+    assert_eq!(ack[0], 0x84);
+    assert_eq!(ack[1], 205);
+    assert_eq!(u16::from_be_bytes([ack[2], ack[3]]), 4);
+    assert_eq!(
+        u32::from_be_bytes([ack[16], ack[17], ack[18], ack[19]]),
+        (1u32 << 26) | (100_000u32 << 9) | 3
+    );
+}
+
+#[test]
+fn parses_fir_keyframe_target_from_fci() {
+    let mut packet = vec![0u8; 20];
+    packet[0] = 0x84;
+    packet[1] = 206;
+    packet[2..4].copy_from_slice(&4u16.to_be_bytes());
+    packet[4..8].copy_from_slice(&1u32.to_be_bytes());
+    packet[8..12].copy_from_slice(&0u32.to_be_bytes());
+    packet[12..16].copy_from_slice(&0x2233_4455u32.to_be_bytes());
+    packet[16] = 1;
+    let mut feedback = RtcpFeedback::new(9);
+    let events = feedback.on_rtcp(true, &packet, 0);
+    assert_eq!(events.keyframe_targets, vec![0x2233_4455]);
+}
+
+#[test]
+fn parses_sli_as_a_keyframe_request() {
+    let mut packet = vec![0u8; 16];
+    packet[0] = 0x82;
+    packet[1] = 206;
+    packet[2..4].copy_from_slice(&3u16.to_be_bytes());
+    packet[4..8].copy_from_slice(&1u32.to_be_bytes());
+    packet[8..12].copy_from_slice(&0x5566_7788u32.to_be_bytes());
+    let mut feedback = RtcpFeedback::new(9);
+    let events = feedback.on_rtcp(true, &packet, 0);
+    assert_eq!(events.keyframe_targets, vec![0x5566_7788]);
+}

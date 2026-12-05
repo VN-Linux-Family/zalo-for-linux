@@ -178,15 +178,17 @@ pub fn zalo_device_list() -> Value {
     let selected_mic = preferred_device(&mics, &prefs.mic, default_mic).map(to_zalo_item);
     let selected_speaker =
         preferred_device(&speakers, &prefs.speaker, default_speaker).map(to_zalo_item);
-    let selected_camera = preferred_device(
-        &cameras,
-        prefs
-            .camera
-            .as_ref()
-            .map_or_default(|pref| pref.id.as_str()),
-        "",
-    )
-    .map(to_zalo_item);
+    // A missing camera preference means the system default, represented as
+    // null so Zalo does not pin the first enumerated device.
+    let selected_camera = prefs
+        .camera
+        .as_ref()
+        .and_then(|pref| {
+            cameras
+                .iter()
+                .find(|camera| camera["id"].as_str() == Some(pref.id.as_str()))
+        })
+        .map(to_zalo_item);
 
     json!({
         "autoAudioInput":prefs.mic.is_empty(),
@@ -238,11 +240,12 @@ fn apply_zalo_device_config(prefs: &mut DevicePrefs, data: &Value) {
     } else if let Some(id) = data["defaultAudOutputDevice"]["id"].as_str() {
         prefs.speaker = id.to_string();
     }
-    if let Some(device) = data
-        .get("defaultVidDevice")
-        .filter(|value| value.is_object())
-    {
-        if let Some(id) = device.get("id").and_then(Value::as_str) {
+    if let Some(device) = data.get("defaultVidDevice") {
+        if device.is_null() {
+            // Zalo's "no explicit camera" means the helper follows the
+            // system default; a stale preference must not override it.
+            prefs.camera = None;
+        } else if let Some(id) = device.get("id").and_then(Value::as_str) {
             prefs.camera = Some(CameraPref {
                 id: id.to_string(),
                 label: device

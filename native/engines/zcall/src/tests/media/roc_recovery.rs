@@ -227,8 +227,8 @@ fn authenticated_old_reordered_packet_does_not_rewind_tracker() {
 }
 
 #[test]
-fn local_ipv4_signature_is_sorted_and_excludes_loopback() {
-    let signature = local_ipv4_signature();
+fn local_ip_signature_is_sorted_and_excludes_loopback() {
+    let signature = local_ip_signature();
     assert!(!signature.split(',').any(|ip| ip == "127.0.0.1"));
     let mut parts = signature
         .split(',')

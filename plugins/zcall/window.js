@@ -19,6 +19,8 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const incoming = require('./incoming');
+// Closing the incoming notice without answering declines the call.
+incoming.setOnUserClose(() => send({ action: 'reject' }));
 const { pathToFileURL } = require('url');
 const { createStore } = require('../advanced-settings/store');
 
@@ -102,20 +104,6 @@ function rejectPendingEngineRequests(error) {
   }
 }
 
-async function shouldBlockIncoming() {
-  try {
-    const devices = await requestEngine({ action: 'listDevices' });
-    const prefs = devices && devices.prefs || {};
-    return Boolean(
-      (prefs.noMicBlock && (!devices.mics || devices.mics.length === 0)) ||
-      (prefs.noSpeakerBlock && (!devices.speakers || devices.speakers.length === 0))
-    );
-  } catch (error) {
-    console.error('[zcall-window] device query:', error.message);
-    return false;
-  }
-}
-
 function pushState(state) {
   if (camStartOff && state && !state.camStartOff) state = { ...state, camStartOff: true };
   lastState = state;
@@ -151,6 +139,7 @@ function ensureWindow() {
   win.webContents.on('did-finish-load', () => {
     winReady = true;
     win.webContents.send('zcall-ui-language', languageLocale);
+    win.webContents.send('zcall-ui-connection', { connected: !!client });
     if (lastState) {
       const state = rendererLoadedOnce && lastState.phase === 'connected'
         ? { ...lastState, resume: true }
@@ -316,10 +305,7 @@ async function onEngineMessage(m) {
   if (m.type === 'state') {
     // Incoming: the notice in the screen's corner, not the call window.
     if (m.phase === 'incoming') {
-      if (await shouldBlockIncoming()) {
-        send({ action: 'reject', why: 'no-device' });
-        return;
-      }
+      // The Rust engine has already applied the missing-device policy.
       lastState = m;
       if (!incoming.isOpen()) camStartOff = false;
       incoming.show(m, ASSETS_DIR);
@@ -372,6 +358,12 @@ async function onEngineMessage(m) {
     if (win && !win.isDestroyed() && winReady) win.webContents.send('zcall-ui-mic-volume', m.volume);
   } else if (m.type === 'cameraError') {
     if (win && !win.isDestroyed() && winReady) win.webContents.send('zcall-ui-camera-error', { message: m.message });
+  } else if (m.type === 'cameraReady') {
+    if (win && !win.isDestroyed() && winReady) win.webContents.send('zcall-ui-camera-ready');
+  } else if (m.type === 'networkNotice') {
+    if (win && !win.isDestroyed() && winReady) win.webContents.send('zcall-ui-network-notice', m.state);
+  } else if (m.type === 'notice') {
+    if (win && !win.isDestroyed() && winReady) win.webContents.send('zcall-ui-notice', m.code);
   } else if (m.type === 'screenSources') {
     if (win && !win.isDestroyed() && winReady) win.webContents.send('zcall-ui-screen-sources', m.windows || []);
   } else if (m.type === 'screenSourceMode') {
@@ -432,7 +424,10 @@ async function onEngineMessage(m) {
     enterVideoMode();
     win.webContents.send('zcall-ui-video', m);
   } else if (m.type === 'localVideo') {
-    if (!win || win.isDestroyed() || !winReady || !lastState || lastState.phase !== 'connected') return;
+    // The outgoing preview starts while the call is still ringing; do not
+    // wait for connected, or the self tile stays black until the peer answers.
+    if (!win || win.isDestroyed() || !winReady || !lastState) return;
+    if (lastState.phase === 'incoming' || lastState.phase === 'ended') return;
     win.webContents.send('zcall-ui-local-video', m);
   } else if (m.type === 'close') {
     camStartOff = false;
@@ -512,6 +507,9 @@ function onConnection(sock) {
     if (client !== sock) return;
     client = null;
     rejectPendingEngineRequests(new Error('ZCall engine disconnected'));
+    // A ringing notice belongs to the dead helper: do not keep its ringtone
+    // and answer buttons alive for the whole reconnect grace period.
+    if (incoming.isOpen()) incoming.close();
     if (win && !win.isDestroyed() && winReady) {
       win.webContents.send('zcall-ui-connection', { connected: false });
     }
@@ -537,10 +535,17 @@ function start() {
   const soundStore = createStore(app.getPath('userData'));
   const soundPages = ['call.html', 'incoming.html'].map((file) =>
     pathToFileURL(path.join(__dirname, 'ui', file)).href);
-  ipcMain.handle('zcall-ui-sounds', (event) => {
+  const [callPage, incomingPage] = soundPages;
+  // Only our two call windows may drive the helper. Zalo's own renderer must
+  // not be able to hang up, mute, or start screen capture through this bridge.
+  const senderPage = (event) => {
     const frame = event.senderFrame;
-    if (!frame || frame !== event.sender.mainFrame ||
-        !soundPages.includes(frame.url.split(/[?#]/)[0])) {
+    return frame && frame === event.sender.mainFrame ? frame.url.split(/[?#]/)[0] : '';
+  };
+  const isCallPage = (event) => senderPage(event) === callPage;
+  const isIncomingPage = (event) => senderPage(event) === incomingPage;
+  ipcMain.handle('zcall-ui-sounds', (event) => {
+    if (senderPage(event) !== callPage && senderPage(event) !== incomingPage) {
       throw new Error('Call sound request was rejected.');
     }
     return soundStore.soundUrls();
@@ -563,7 +568,10 @@ function start() {
     delete process.env.ZCALL_UI_TOKEN;
     throw error;
   });
-  ipcMain.handle('zcall-ui-devices', () => requestEngine({ action: 'listDevices' }));
+  ipcMain.handle('zcall-ui-devices', (event) => {
+    if (!isCallPage(event)) throw new Error('Call device request was rejected.');
+    return requestEngine({ action: 'listDevices' });
+  });
   ipcMain.on('call-send-to-native', (event, msg) => {
     if (!msg || typeof msg !== 'object') return;
     if (msg.command === 'listDevice') {
@@ -584,8 +592,8 @@ function start() {
   // Compact / expand, from the page. Picking the screen to share happens with
   // the window compact and focused: GNOME puts the portal's dialog right under
   // the focused window, so above Zalo's main window (see ui/call.js).
-  ipcMain.on('zcall-ui-window', (_e, op) => {
-    if (!win || win.isDestroyed()) return;
+  ipcMain.on('zcall-ui-window', (event, op) => {
+    if (!isCallPage(event) || !win || win.isDestroyed()) return;
     if (op === 'compact' || op === 'expand') {
       if (win.isMinimized()) win.restore();
       win.show();
@@ -599,12 +607,13 @@ function start() {
     }
   });
   // The notice's answer: accept, maybe with the camera off; the call window opens with the next state.
-  ipcMain.on('zcall-incoming-answer', (_e, opts) => {
+  ipcMain.on('zcall-incoming-answer', (event, opts) => {
+    if (!isIncomingPage(event)) return;
     camStartOff = !!(opts && opts.camStartOff);
     send({ action: 'accept', camStartOff });
   });
-  ipcMain.on('zcall-ui-action', (_e, action) => {
-    if (!action || typeof action.action !== 'string') return;
+  ipcMain.on('zcall-ui-action', (event, action) => {
+    if ((!isCallPage(event) && !isIncomingPage(event)) || !action || typeof action.action !== 'string') return;
     if (action.action === 'screen') {
       if (action.on) {
         // Ignore duplicate renderer IPC while the chooser, PipeWire stream,

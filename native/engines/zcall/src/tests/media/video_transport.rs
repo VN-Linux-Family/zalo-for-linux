@@ -5,6 +5,50 @@ use crate::crypto::srtp::{
 use crate::media::{MediaKind, MediaRole};
 use crate::protocol::rtp::build_group_audio_rtp_header;
 
+fn backend_ipv4_loopback(backend: &ZrtcMediaBackend) -> SocketAddr {
+    let port = backend.socket.local_addr().unwrap().port();
+    SocketAddr::from(([127, 0, 0, 1], port))
+}
+
+#[test]
+fn media_socket_accepts_ipv4_and_ipv6_loopback() {
+    let backend = ZrtcMediaBackend::new().expect("media backend");
+    let port = backend.socket.local_addr().expect("bound socket").port();
+    backend
+        .socket
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let ipv4_peer = UdpSocket::bind("127.0.0.1:0").expect("IPv4 peer");
+    ipv4_peer
+        .send_to(b"v4", SocketAddr::from(([127, 0, 0, 1], port)))
+        .expect("send IPv4 to dual-stack socket");
+    let mut buf = [0u8; 16];
+    let (len, from) = recv_from_normalized(&backend.socket, &mut buf).expect("receive IPv4");
+    assert_eq!(&buf[..len], b"v4");
+    assert!(from.is_ipv4(), "IPv4 must arrive normalized, got {from}");
+
+    if let Ok(ipv6_peer) = UdpSocket::bind("[::1]:0") {
+        ipv6_peer
+            .send_to(
+                b"v6",
+                SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
+            )
+            .expect("send IPv6 to dual-stack socket");
+        let (len, from) = recv_from_normalized(&backend.socket, &mut buf).expect("receive IPv6");
+        assert_eq!(&buf[..len], b"v6");
+        assert!(from.is_ipv6(), "IPv6 must remain IPv6, got {from}");
+
+        backend
+            .socket
+            .send_to(b"v6-out", ipv6_peer.local_addr().unwrap())
+            .expect("send media socket to IPv6 peer");
+        let (len, _) = ipv6_peer
+            .recv_from(&mut buf)
+            .expect("receive media socket IPv6 packet");
+        assert_eq!(&buf[..len], b"v6-out");
+    }
+}
+
 #[test]
 fn group_prepare_tries_next_init_layout_only_after_server_refusal() {
     use crate::protocol::zrtp::{
@@ -800,7 +844,7 @@ fn establish_group_share_peer(relay: &UdpSocket, backend: &ZrtcMediaBackend, mai
         msg_types::SERVER_REPLY,
         MAGIC_BYTE,
         1,
-        777,
+        111,
         0,
         commands::INIT_CALL_CALLEE,
         4,
@@ -838,10 +882,6 @@ fn establish_group_share_peer(relay: &UdpSocket, backend: &ZrtcMediaBackend, mai
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "The loopback test verifies the complete share transport lifecycle and wire packet."
-)]
 fn group_screen_share_uses_a_second_socket_uid_token_and_rtp_stream() {
     use crate::protocol::zrtp::{
         build_control_header, commands, msg_types as zrtp_types, MAGIC_BYTE,
@@ -942,15 +982,8 @@ fn group_screen_share_uses_a_second_socket_uid_token_and_rtp_stream() {
     assert_eq!(clear.opus, [0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0xa0]);
 
     backend.stop_group_share();
-    let mut end = [0u8; 1500];
-    let (end_len, _) = relay.recv_from(&mut end).unwrap();
-    assert_eq!(end[0], zrtp_types::CONTROL);
-    assert_eq!(u32::from_le_bytes(end[10..14].try_into().unwrap()), 777);
-    assert_eq!(
-        u16::from_le_bytes(end[18..20].try_into().unwrap()),
-        commands::END_CALL
-    );
-    assert!(end_len >= crate::protocol::zrtp::CONTROL_HEADER_LEN);
+    // The share stream is closed by the group share signal; END_CALL would
+    // close the member's group media session and take the camera with it.
     backend.stop();
 }
 
@@ -1441,7 +1474,7 @@ fn p2p_bind_keepalive_and_media_duplicate_use_authenticated_call_path() {
     bind_peer.extend_from_slice(&[0x34, 0x12, 0, 0, 0, 1]);
     bind_peer.extend_from_slice(&0u32.to_le_bytes());
     bind_peer.push(0xff);
-    peer.send_to(&bind_peer, backend.socket.local_addr().unwrap())
+    peer.send_to(&bind_peer, backend_ipv4_loopback(&backend))
         .unwrap();
 
     let bind_answer_seen = wait_for_p2p_response(&peer, p2p::BIND_ANSWER, call_id, None);
@@ -1452,7 +1485,7 @@ fn p2p_bind_keepalive_and_media_duplicate_use_authenticated_call_path() {
 
     // A valid peer keepalive completes the NAT path and gets a pong.
     let ping = p2p::wrap(false, call_id, p2p::KEEPALIVE, &[1]);
-    peer.send_to(&ping, backend.socket.local_addr().unwrap())
+    peer.send_to(&ping, backend_ipv4_loopback(&backend))
         .unwrap();
     let pong_seen = wait_for_p2p_response(&peer, p2p::KEEPALIVE, call_id, Some(2));
     assert!(pong_seen, "native engine should answer peer keepalive");
@@ -1579,7 +1612,7 @@ fn outgoing_h264_frame_is_fragmented_srtp_protected_and_sent_to_relay() {
     let nack = build_nack_many(0x5678, 0x1234, &[1]);
     let feedback = wrap_media_packet(msg_types::VIDEO_FEC, 0xaabb_ccdd, &nack);
     relay
-        .send_to(&feedback, backend.socket.local_addr().unwrap())
+        .send_to(&feedback, backend_ipv4_loopback(&backend))
         .unwrap();
     let mut retransmitted = [0u8; 1600];
     let deadline = Instant::now() + Duration::from_secs(1);

@@ -168,7 +168,7 @@ fn writes_binary_local_preview_using_the_frontend_length_header() {
     });
 
     let transport = TcpUiTransport::connect_with(port, "preview-token").unwrap();
-    transport.send_local_video_frame(true, "avc1.42E01E", &[0, 0, 0, 1, 0x67, 0x42]);
+    transport.send_local_video_frame(true, "avc1.42E01E", &[0, 0, 0, 1, 0x67, 0x42], None);
     let (header, payload) = server.join().unwrap();
     assert_eq!(header["type"], "localVideo");
     assert_eq!(header["key"], true);

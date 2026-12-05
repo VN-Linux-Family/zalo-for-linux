@@ -27,7 +27,13 @@ test('Rust engine emits symbolic status codes and structured parameters', () => 
 test('Rust UI transport forwards structured messages and renderer translates status codes', () => {
   assert.match(uiTransport, /serde_json::to_writer/);
   assert.match(callUi, /tr\(statusCode, s\.statusParams\)/);
-  assert.match(callUi, /s\.noticeCode \? tr\(s\.noticeCode, s\.noticeParams\)/);
+  assert.match(callUi, /noticeCode\(\)/);
+  assert.match(callUi, /zcall-ui-connection/);
+  assert.match(callUi, /zcall-ui-network-notice/);
+  assert.match(callUi, /unstableConnection/);
+  assert.match(callUi, /pushToTalkHeld/);
+  assert.match(callUi, /e\.code === 'Space'/);
+  assert.match(callUi, /if \(!engineConnected\) return 'reconnecting';/);
   assert.match(callUi, /s\.statusCode \|\|/);
   assert.match(incomingUi, /tr\(statusCode, statusParams\)/);
   assert.match(incomingUi, /tr\('unknownCaller'\)/);
@@ -44,8 +50,8 @@ test('all public status codes have English/Vietnamese translations', () => {
     'groupJoinRejected', 'groupDeclined', 'groupKicked', 'groupNoAnswer',
     'groupCancelled', 'groupCalling', 'groupRinging', 'groupWaitingOthers',
     'groupParticipants', 'incomingGroupInvite', 'incomingGroupUnsupported',
-    'disconnected', 'audioMicSpeakerFailed', 'audioMicFailed', 'audioSpeakerFailed',
-    'unknownCaller', 'reconnecting',
+    'disconnected', 'poorConnection', 'audioMicSpeakerFailed', 'audioMicFailed',
+    'audioSpeakerFailed', 'unknownCaller', 'reconnecting',
   ];
   for (const code of codes) {
     assert.deepEqual(

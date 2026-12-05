@@ -45,6 +45,7 @@ let fullScreen = false;
 let groupLayout = 'grid', pinned = null, talking = null;
 const tiles = new Map();
 let camOn = true, noCamera = false, sharing = false, pendingScreen = null;
+let engineConnected = true;
 let camPref = null, curCamId = '';
 let localDecoder = null, localCodec = null, localTs = 0;
 let dec = null, decCodec = null, ts = 0;
@@ -105,6 +106,11 @@ function sounds(before) {
   if (state.phase === 'ended' && before && before !== 'ended') playSound('end', false);
 }
 
+function noticeCode() {
+  if (!engineConnected) return 'reconnecting';
+  return state.noticeCode || '';
+}
+
 function refreshLocalizedCallStatus() {
   const s = state || {};
   const ended = s.phase === 'ended';
@@ -116,8 +122,9 @@ function refreshLocalizedStatuses() {
   refreshLocalizedCallStatus();
   const s = state || {};
   const ended = s.phase === 'ended';
-  $('audioNotice').textContent = s.noticeCode ? tr(s.noticeCode, s.noticeParams) : '';
-  $('audioNotice').classList.toggle('hide', !s.noticeCode || ended);
+  const notice = noticeCode();
+  $('audioNotice').textContent = notice ? tr(notice, s.noticeParams) : '';
+  $('audioNotice').classList.toggle('hide', !notice || ended);
   for (const tile of tiles.values()) {
     const code = memberStatusKey(tile.memberState);
     tile.status.textContent = MEMBER_STATUS_CODES.includes(code) ? tr(code) : '';
@@ -132,6 +139,11 @@ function render() {
   for (const p of ['outgoing', 'connecting', 'connected', 'ended']) document.body.classList.toggle('phase-' + p, s.phase === p);
   document.body.classList.toggle('is-video', !!s.video);
   document.body.classList.toggle('is-sharing', sharing || !!pendingScreen);
+  // Camera off (or unavailable) must hide the last preview frame; a 1:1 screen
+  // share keeps the same canvas and stays visible. In group calls the screen
+  // has its own member tile, so the self tile remains camera-only.
+  const selfVideo = s.group ? (camOn && !noCamera) : (sharing || (camOn && !noCamera));
+  if (!selfVideo) document.body.classList.remove('has-self');
   if (s.group) {
     document.body.classList.add('has-tiles');
   } else {
@@ -160,19 +172,24 @@ function render() {
   $('peerCam').classList.toggle('hide', !(s.video && s.peerCamOff && s.phase === 'connected'));
   $('peerMic').classList.toggle('hide', !(s.peerMuted && s.phase === 'connected'));
   $('peerShare').classList.toggle('hide', !(s.peerSharing && s.phase === 'connected'));
-  // Our microphone / speaker stopped (no sound server, device gone): shown in every layout.
-  $('audioNotice').textContent = s.noticeCode ? tr(s.noticeCode, s.noticeParams) : '';
-  $('audioNotice').classList.toggle('hide', !s.noticeCode || ended);
+  // Our microphone / speaker stopped (no sound server, device gone) or the
+  // native helper dropped: shown in every layout.
+  const notice = noticeCode();
+  $('audioNotice').textContent = notice ? tr(notice, s.noticeParams) : '';
+  $('audioNotice').classList.toggle('hide', !notice || ended);
   // Micro: on / off. Camera: only in a video call (grey in a voice call, as in Zalo).
   setIcon($('micIcon'), s.muted ? 'micOff' : 'mic');
   $('mute').title = s.muted ? tr('unmute') : tr('mute');
-  const camUsable = (!!s.video || !!s.group) && !noCamera && !sharing && !pendingScreen;
+  // In a group call the camera is its own SFU stream and stays available while
+  // someone (including us) shares a screen. 1:1 sharing replaces the camera.
+  const groupSharing = !!s.group && sharing;
+  const camUsable = (!!s.video || !!s.group) && !noCamera && (!sharing || groupSharing) && !pendingScreen;
   $('cam').disabled = !camUsable;
-  $('camCaret').disabled = !(s.video || s.group) || sharing || !!pendingScreen;
+  $('camCaret').disabled = !(s.video || s.group) || (sharing && !s.group) || !!pendingScreen;
   setIcon($('camIcon'), !camUsable ? 'camDisabled' : (camOn ? 'cam' : 'camOff'));
-  setIcon($('camCaret').firstElementChild, ((s.video || s.group) && !sharing && !pendingScreen) ? 'caret' : 'caretDisabled');
-  $('cam').title = sharing ? tr('sharing') : (noCamera ? tr('noCamera') : (camOn ? tr('cameraOff') : tr('cameraOn')));
-  $('camCaret').title = sharing ? tr('sharing') : tr('chooseCamera');
+  setIcon($('camCaret').firstElementChild, ((s.video || s.group) && (!sharing || groupSharing) && !pendingScreen) ? 'caret' : 'caretDisabled');
+  $('cam').title = sharing && !s.group ? tr('sharing') : (noCamera ? tr('noCamera') : (camOn ? tr('cameraOff') : tr('cameraOn')));
+  $('camCaret').title = sharing && !s.group ? tr('sharing') : tr('chooseCamera');
   setIcon($('screenIcon'), sharing ? 'shareOff' : 'share');
   $('screen').title = sharing ? tr('stopScreen') : tr('screen');
   const tilesOn = document.body.classList.contains('has-tiles');
@@ -209,7 +226,7 @@ selfTile.append(selfAvBg, selfAv, selfLabel);
 
 function updateSelfTile() {
   if (!state.group) return;
-  const hasVideo = (sharing || (camOn && !noCamera)) && document.body.classList.contains('has-self');
+  const hasVideo = (state.group ? (camOn && !noCamera) : (sharing || (camOn && !noCamera))) && document.body.classList.contains('has-self');
   selfTile.classList.toggle('novideo', !hasVideo);
   if (state.selfAvatar) {
     const url = 'url("' + String(state.selfAvatar).replace(/["\\\n]/g, '') + '")';
@@ -344,7 +361,8 @@ $('stage').addEventListener('click', (e) => {
   layoutTiles();
 });
 ipcRenderer.on('zcall-ui-speaking', (_e, m) => {
-  const key = String(m.src); // tiles are keyed by the src as text
+  // The engine names the speaker by SFU user id; older transports used src.
+  const key = String(m.uid !== undefined ? m.uid : m.src); // tiles are keyed by the src as text
   const t = tiles.get(key);
   if (t) t.box.classList.toggle('speaking', !!m.on);
   if (m.on) talking = key;
@@ -399,6 +417,7 @@ function tileVideoState(t) {
 function dropTile(key) {
   const t = tiles.get(key);
   if (!t) return;
+  if (t.dropTimer) { clearTimeout(t.dropTimer); t.dropTimer = null; }
   if (t.dec && t.dec.state !== 'closed') try { t.dec.close(); } catch (_) {}
   if (t.ro) t.ro.disconnect();
   if (t.rt) clearTimeout(t.rt);
@@ -409,6 +428,20 @@ function dropTile(key) {
   if (!tiles.size) document.body.classList.remove('has-tiles', 'conference');
   placeSelf();
 }
+// A tile that is not in the engine's member list can still be a live screen
+// share or an anonymous SFU video source. Keep it while frames arrive; drop it
+// five seconds after the last frame instead of deleting the decoder on every
+// roster/state update.
+function scheduleVideoOnlyDrop(t, key) {
+  if (t.dropTimer) clearTimeout(t.dropTimer);
+  t.dropTimer = setTimeout(() => {
+    t.dropTimer = null;
+    if (t.fromList) return;
+    if (Date.now() - (t.lastFrameAt || 0) < 5000) scheduleVideoOnlyDrop(t, key);
+    else dropTile(key);
+  }, 3000);
+}
+
 // The engine's member list (state.members): a tile for everyone in the call or being
 // rung, name, avatar, micro and camera state; tiles of those who left go.
 function syncMembers(list) {
@@ -419,12 +452,15 @@ function syncMembers(list) {
     keep.add(key);
     const t = ensureTile(key);
     t.fromList = true;
+    if (t.dropTimer) { clearTimeout(t.dropTimer); t.dropTimer = null; }
     t.name.textContent = m.name || tr('member');
     t.memberState = m.state;
     t.status.textContent = MEMBER_STATUS_CODES.includes(memberStatusKey(m.state)) ? tr(memberStatusKey(m.state)) : '';
     t.muted = !!m.muted;
     t.mic.classList.toggle('hide', !m.muted);
     t.camOff = !!m.camOff;
+    t.sharing = !!m.sharing;
+    t.shareOwner = m.ownerUid || 0;
     if ((m.avatar || '') !== t.avatar) {
       t.avatar = m.avatar || '';
       const url = t.avatar ? 'url("' + t.avatar.replace(/["\\\n]/g, '') + '")' : '';
@@ -433,7 +469,12 @@ function syncMembers(list) {
     }
     tileVideoState(t);
   }
-  for (const [key] of [...tiles]) if (!keep.has(key)) dropTile(key);
+  for (const [key, t] of [...tiles]) {
+    if (keep.has(key)) continue;
+    t.fromList = false;
+    if (Date.now() - (t.lastFrameAt || 0) < 5000) scheduleVideoOnlyDrop(t, key);
+    else dropTile(key);
+  }
   layoutTiles();
 }
 new MutationObserver(placeSelf).observe(document.body, { attributes: true, attributeFilter: ['class'] });
@@ -457,7 +498,16 @@ function stopLocal() {
 }
 
 function decodeLocalVideo(m) {
-  if (state.phase !== 'connected' || (!sharing && !camOn)) return;
+  // The outgoing preview is already live while the call rings; keep decoding
+  // through connecting so the self tile does not stay black until answer.
+  const phase = state.phase;
+  if (m.src) {
+    // Group screen share is a separate SFU member, not the self camera tile.
+    if (phase === 'connected') showMember(m);
+    return;
+  }
+  if ((phase !== 'outgoing' && phase !== 'connecting' && phase !== 'connected') ||
+      (!sharing && !camOn)) return;
   const codec = m.codec || 'avc1.42E01E';
   if (m.key && (!localDecoder || localDecoder.state === 'closed' || codec !== localCodec)) {
     if (localDecoder && localDecoder.state !== 'closed') {
@@ -535,6 +585,7 @@ ipcRenderer.on('zcall-ui-state', (_e, s) => {
   if (typeof state.cameraOn === 'boolean') camOn = state.cameraOn;
   if (typeof state.sharing === 'boolean') sharing = state.sharing;
   if (state.phase === 'ended') {
+    pushToTalkHeld = false;
     stopVideo();
     stopLocal();
     sharing = false;
@@ -556,14 +607,55 @@ ipcRenderer.on('zcall-ui-state', (_e, s) => {
   render();
 });
 
+ipcRenderer.on('zcall-ui-connection', (_e, connection) => {
+  engineConnected = !!(connection && connection.connected);
+  render();
+});
 ipcRenderer.on('zcall-ui-local-video', (_e, frame) => decodeLocalVideo(frame));
 ipcRenderer.on('zcall-ui-camera-error', (_e, error) => {
   camOn = false;
   noCamera = true;
   stopLocal();
+  showScreenNotice(tr('cameraLost'));
   act('log', { text: 'camera capture failed: ' + ((error && error.message) || 'unknown error') });
   render();
 });
+ipcRenderer.on('zcall-ui-camera-ready', () => {
+  noCamera = false;
+  camOn = true;
+  showScreenNotice(tr('cameraConnected'));
+  render();
+});
+let networkUnstable = false;
+let networkNoticeTimer = null;
+function showNetworkNotice(state) {
+  const el = $('networkNotice');
+  clearTimeout(networkNoticeTimer);
+  networkNoticeTimer = null;
+  if (state === 'stable') {
+    networkUnstable = false;
+    el.classList.add('hide');
+    return;
+  }
+  if (state === 'unstable') {
+    networkUnstable = true;
+    el.textContent = tr('unstableConnection');
+    el.classList.remove('hide');
+    return;
+  }
+  if (state === 'switching') {
+    networkUnstable = false;
+    el.textContent = tr('switchingConnection');
+    el.classList.remove('hide');
+    networkNoticeTimer = setTimeout(() => {
+      networkNoticeTimer = null;
+      el.classList.add('hide');
+    }, 6000);
+  }
+}
+ipcRenderer.on('zcall-ui-network-notice', (_e, state) => showNetworkNotice(state));
+ipcRenderer.on('zcall-ui-notice', (_e, code) => showScreenNotice(code ? tr(code) : ''));
+
 let screenNoticeTimer = null;
 function showScreenNotice(message) {
   const el = $('screenNotice');
@@ -611,7 +703,7 @@ ipcRenderer.on('zcall-ui-screen-sources', (_e, windows) => {
 ipcRenderer.on('zcall-ui-screen-source-mode', (_e, source) => startScreen(source || 'window'));
 
 $('cam').onclick = () => {
-  if (noCamera || sharing || pendingScreen) return;
+  if (noCamera || (sharing && !state.group) || pendingScreen) return;
   camOn = !camOn;
   act('camera', { on: camOn });
   if (!camOn) stopLocal();
@@ -692,6 +784,7 @@ function newDecoder(codec) {
 }
 function showMember(m) {
   const t = ensureTile(String(m.src));
+  t.lastFrameAt = Date.now();
   t.rxBytes = (t.rxBytes || 0) + frameBytes(m);
   if (t.dec && t.dec.state === 'configured' && t.dec.decodeQueueSize >= DECODE_QUEUE_MAX) {
     if (!m.key) { act('needkey', { why: 'queue', src: m.src }); return; }
@@ -792,6 +885,7 @@ function openMemberMenu(key, event) {
     menu.appendChild(item);
   };
   row(tr(t.muted ? 'unmuteMember' : 'muteMember'), () => act('muteMember', { userId: key, on: !t.muted }));
+  if (t.sharing) row(tr('stopShare'), () => act('stopShare', { userId: t.shareOwner || key }));
   row(tr('removeMember'), () => act('removeMember', { userId: key }));
   menu.dataset.kind = 'member';
   menu.style.width = '220px';
@@ -814,7 +908,7 @@ async function sections(kind) {
       });
     }
   }
-  if ((kind === 'camera' && !sharing) || (kind === 'all' && state.video && !sharing)) {
+  if ((kind === 'camera' && (!sharing || !!state.group)) || (kind === 'all' && (state.video || state.group) && (!sharing || !!state.group))) {
     const items = await cameras();
     out.push({ kind: 'camera', title: tr('chooseCamera'), icon: 'menuCam', items, current: curCamId || (items[0] && items[0].id) });
   }
@@ -835,7 +929,7 @@ async function sections(kind) {
 }
 async function openMenu(kind, anchor, suppliedWindows) {
   if (kind === 'share-windows' && Array.isArray(suppliedWindows)) screenWindows = suppliedWindows;
-  if (kind === 'camera' && sharing) return;
+  if (kind === 'camera' && sharing && !state.group) return;
   if (menu.dataset.kind === kind) { closeMenu(); return; }
   const secs = await sections(kind);
   menu.textContent = '';
@@ -971,7 +1065,7 @@ function pick(kind, it) {
     startScreen(it.id);
     return;
   }
-  if (kind === 'camera' && sharing) return;
+  if (kind === 'camera' && sharing && !state.group) return;
   act('device', { kind, id: it.id, label: it.label });
   if (kind !== 'camera') return;
   camPref = { id: it.id, label: it.label };
@@ -983,9 +1077,35 @@ document.querySelectorAll('.caret').forEach((b) => {
 });
 $('settings').onclick = (e) => { e.stopPropagation(); openMenu('all', $('settings')).catch(closeMenu); };
 document.addEventListener('click', (e) => { if (!menu.contains(e.target)) closeMenu(); });
+let pushToTalkHeld = false;
+function releasePushToTalk() {
+  if (!pushToTalkHeld) return;
+  pushToTalkHeld = false;
+  state = { ...state, muted: true };
+  act('mute', { on: true });
+  render();
+}
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && menu.dataset.kind) closeMenu();
   else if (e.key === 'Escape' && fullScreen) ipcRenderer.send('zcall-ui-window', 'leave-fullscreen');
   else if (e.key === 'F11') { e.preventDefault(); toggleFull(); }
+  else if (e.code === 'Space' && !e.repeat && !pushToTalkHeld &&
+           state.phase === 'connected' && state.muted &&
+           !menu.dataset.kind &&
+           !(e.target && e.target.closest && e.target.closest('button, input, textarea, select'))) {
+    // ZaloCall's push-to-talk: hold Space while muted to be heard temporarily.
+    e.preventDefault();
+    pushToTalkHeld = true;
+    state = { ...state, muted: false };
+    act('mute', { on: false });
+    render();
+  }
 });
+document.addEventListener('keyup', (e) => {
+  if (e.code === 'Space' && pushToTalkHeld) {
+    e.preventDefault();
+    releasePushToTalk();
+  }
+});
+window.addEventListener('blur', releasePushToTalk);
 render();

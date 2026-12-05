@@ -2843,6 +2843,7 @@ dependencies = [
  "serde",
  "serde_json",
  "signal-hook 0.3.18",
+ "socket2",
  "sonora",
  "tokio",
  "v4l",

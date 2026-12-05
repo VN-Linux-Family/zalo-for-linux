@@ -49,7 +49,7 @@ pub trait UiTransport: Send + Sync {
     fn try_recv_action(&self) -> Option<UiAction>;
     fn send_message(&self, message: &Value);
     fn send_video_frame(&self, key: bool, codec: &str, data: &[u8], src: Option<u32>);
-    fn send_local_video_frame(&self, key: bool, codec: &str, data: &[u8]);
+    fn send_local_video_frame(&self, key: bool, codec: &str, data: &[u8], src: Option<u32>);
 }
 
 /// Useful for embedding and deterministic core tests without a frontend.
@@ -62,7 +62,7 @@ impl UiTransport for NullUiTransport {
     }
     fn send_message(&self, _message: &Value) {}
     fn send_video_frame(&self, _key: bool, _codec: &str, _data: &[u8], _src: Option<u32>) {}
-    fn send_local_video_frame(&self, _key: bool, _codec: &str, _data: &[u8]) {}
+    fn send_local_video_frame(&self, _key: bool, _codec: &str, _data: &[u8], _src: Option<u32>) {}
 }
 
 mod tcp;

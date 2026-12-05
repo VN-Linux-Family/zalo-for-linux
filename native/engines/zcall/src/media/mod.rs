@@ -4,7 +4,7 @@ pub mod rate;
 
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -27,14 +27,14 @@ use crate::crypto::srtp::{
     hmac_sha1, master_from_sess_id, parse_rtp_header_len, protect_rtp, protect_rtp_no_seq,
     session_keys, sha1, unprotect_rtp_no_seq, unprotect_rtp_with_profile, SrtpKeys,
 };
-use crate::media::rate::{RateTotals, SendRateController, VideoProfile};
+use crate::media::rate::{max_reported_loss, RateTotals, SendRateController, VideoProfile};
 use crate::protocol::group::{
     build_group_init_zrtp_packet, build_group_video_quality_config,
     build_group_video_quality_request, build_share_init_zrtp_packet, build_share_zavi_ping_packet,
     group_video_plan as parse_group_video_plan, parse_room_updated, select_group_video_quality,
     GroupInitLayout, GroupVideoLayer, GroupVideoPlan, GroupVideoQualityRequest,
 };
-use crate::protocol::rtcp::{build_nack_many, NackTracker, RtcpFeedback};
+use crate::protocol::rtcp::{build_nack_many, build_tmmbn, NackTracker, RtcpFeedback, Tmmbr};
 use crate::protocol::rtp::{
     build_audio_rtp_header, build_group_audio_rtp_header, build_group_video_rtp_header,
     parse_rfc6464_audio_level,
@@ -105,6 +105,12 @@ impl PlayoutWriteContext<'_> {
         let elapsed_ms = started.elapsed().as_millis() as u64;
         match result {
             Ok(()) => {
+                if *self.speaker_fault_reported {
+                    if let Ok(mut events) = self.media_events.lock() {
+                        events.push_back(GroupMediaEvent::AudioRecovered("speaker".into()));
+                    }
+                    *self.speaker_fault_reported = false;
+                }
                 *self.write_block_ms += elapsed_ms;
                 *self.write_count = self.write_count.saturating_add(1);
                 *self.max_write_ms = (*self.max_write_ms).max(elapsed_ms);
@@ -211,7 +217,15 @@ fn open_playback_device(
     speaker_fault_reported: &mut bool,
 ) -> Option<AudioPlayer> {
     match AudioPlayer::new(speaker_device) {
-        Ok(player) => Some(player),
+        Ok(player) => {
+            if *speaker_fault_reported {
+                if let Ok(mut events) = media_events.lock() {
+                    events.push_back(GroupMediaEvent::AudioRecovered("speaker".into()));
+                }
+                *speaker_fault_reported = false;
+            }
+            Some(player)
+        }
         Err(error) => {
             crate::zcall_log!("[zcall-rust] audio playback open failed: {error}");
             if !*speaker_fault_reported {
@@ -227,14 +241,35 @@ fn open_playback_device(
 
 fn reopen_playback_if_needed(
     player: &mut Option<AudioPlayer>,
-    speaker_device: Option<&str>,
+    speaker_device: &mut Option<String>,
+    devices: &Mutex<(Option<String>, Option<String>)>,
     last_reopen: &mut Instant,
     non_blocking_streak: &mut u32,
+    media_events: &Mutex<VecDeque<GroupMediaEvent>>,
+    speaker_fault_reported: &mut bool,
 ) {
     if player.is_none() && last_reopen.elapsed() >= Duration::from_millis(500) {
         *last_reopen = Instant::now();
-        if let Ok(reopened) = AudioPlayer::new(speaker_device) {
+        let selected = speaker_device.clone();
+        let mut reopened = AudioPlayer::new(selected.as_deref()).ok();
+        if reopened.is_none() && selected.is_some() {
+            crate::zcall_log!(
+                "[zcall-rust] selected speaker unavailable; falling back to the default"
+            );
+            if let Ok(mut devices) = devices.lock() {
+                devices.1 = None;
+            }
+            *speaker_device = None;
+            reopened = AudioPlayer::new(None).ok();
+        }
+        if let Some(reopened) = reopened {
             crate::zcall_log!("[zcall-rust] audio playback stream recovered");
+            if *speaker_fault_reported {
+                if let Ok(mut events) = media_events.lock() {
+                    events.push_back(GroupMediaEvent::AudioRecovered("speaker".into()));
+                }
+                *speaker_fault_reported = false;
+            }
             *player = Some(reopened);
             *non_blocking_streak = 0;
         }
@@ -325,6 +360,17 @@ fn spawn_playout_worker(
                         &media_events,
                         &mut speaker_fault_reported,
                     );
+                    if player.is_none() && speaker_device.is_some() {
+                        crate::zcall_log!(
+                            "[zcall-rust] selected speaker unavailable; falling back to the default"
+                        );
+                        speaker_device = None;
+                        if let Ok(mut devices) = devices.lock() {
+                            devices.1 = None;
+                        }
+                        player =
+                            open_playback_device(None, &media_events, &mut speaker_fault_reported);
+                    }
                     active_generation = generation;
                     non_blocking_streak = 0;
                     last_reopen = Instant::now();
@@ -332,9 +378,12 @@ fn spawn_playout_worker(
 
                 reopen_playback_if_needed(
                     &mut player,
-                    speaker_device.as_deref(),
+                    &mut speaker_device,
+                    &devices,
                     &mut last_reopen,
                     &mut non_blocking_streak,
+                    &media_events,
+                    &mut speaker_fault_reported,
                 );
 
                 let has_frame =
@@ -414,13 +463,20 @@ fn handle_group_share_incoming(
         return false;
     }
     if let Some(reply) = parse_server_reply(packet) {
+        media_debug(&format!(
+            "group share reply cmd={} uid={} result={:?} token={:?}",
+            reply.cmd, reply.uid, reply.result, reply.server_token
+        ));
         if reply.cmd == crate::protocol::zrtp::commands::END_CALL {
-            let is_share = share_state
+            // The share socket is dedicated to one SFU peer. Some servers
+            // address the end reply with the local account UID instead of the
+            // allocated share UID, so do not require an exact uid match here.
+            if share_state
                 .lock()
                 .ok()
-                .and_then(|peer| peer.as_ref().map(|peer| peer.uid == reply.uid))
-                .unwrap_or(false);
-            if is_share {
+                .and_then(|peer| peer.as_ref().map(|_| ()))
+                .is_some()
+            {
                 if let Ok(mut queue) = events.lock() {
                     queue.push_back(GroupMediaEvent::ShareFailed(
                         "group share peer ended by the SFU".into(),
@@ -435,8 +491,19 @@ fn handle_group_share_incoming(
         ) {
             if let Ok(mut guard) = share_state.lock() {
                 if let Some(peer) = guard.as_mut() {
-                    if peer.uid != reply.uid || peer.token != 0 {
+                    if peer.token != 0 {
                         return true;
+                    }
+                    // The dedicated share socket only ever sends this one
+                    // InitZRTP. Live SFUs address the reply with the local
+                    // account UID (or zero), not the allocated shareScreenId;
+                    // requiring equality here left token=0 forever and dropped
+                    // every screen keyframe.
+                    if peer.uid != reply.uid {
+                        media_debug(&format!(
+                            "group share InitZRTP reply uid={} share_uid={}",
+                            reply.uid, peer.uid
+                        ));
                     }
                     if reply.result == Some(0) && reply.server_token.is_some_and(|token| token != 0)
                     {
@@ -546,7 +613,7 @@ fn group_share_worker(
     let mut last_init = Instant::now();
     let mut buf = [0u8; 4096];
     while running.load(Ordering::Acquire) && active.load(Ordering::Acquire) {
-        match socket.recv_from(&mut buf) {
+        match recv_from_normalized(socket, &mut buf) {
             Ok((len, from)) if len > 0 => {
                 if !handle_group_share_incoming(share_state, events, active, &buf[..len], from) {
                     continue;
@@ -993,6 +1060,37 @@ fn send_change_address(
     }
 }
 
+/// A dual-stack UDP socket lets one media session reach IPv4 and IPv6 relays.
+/// Kernels without IPv6 fall back to IPv4-only.
+fn bind_media_udp() -> std::io::Result<UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let dual = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP)).and_then(|socket| {
+        socket.set_only_v6(false)?;
+        socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)).into())?;
+        Ok(UdpSocket::from(socket))
+    });
+    dual.or_else(|_| UdpSocket::bind("0.0.0.0:0"))
+}
+
+fn normalize_socket_addr(addr: SocketAddr) -> SocketAddr {
+    match addr {
+        SocketAddr::V6(v6) => v6
+            .ip()
+            .to_ipv4_mapped()
+            .map_or(addr, |v4| SocketAddr::from((v4, v6.port()))),
+        SocketAddr::V4(_) => addr,
+    }
+}
+
+fn recv_from_normalized(
+    socket: &UdpSocket,
+    buf: &mut [u8],
+) -> std::io::Result<(usize, SocketAddr)> {
+    socket
+        .recv_from(buf)
+        .map(|(len, from)| (len, normalize_socket_addr(from)))
+}
+
 fn local_ipv4_addresses() -> Vec<std::net::Ipv4Addr> {
     let Ok(addresses) = nix::ifaddrs::getifaddrs() else {
         return Vec::new();
@@ -1010,14 +1108,46 @@ fn local_ipv4_addresses() -> Vec<std::net::Ipv4Addr> {
         .collect()
 }
 
-fn local_ipv4_signature() -> String {
+fn local_ip_signature() -> String {
     let mut addresses = local_ipv4_addresses()
         .into_iter()
         .map(|address| address.to_string())
+        .chain(
+            local_ipv6_addresses()
+                .into_iter()
+                .map(|address| address.to_string()),
+        )
         .collect::<Vec<_>>();
     addresses.sort();
     addresses.dedup();
     addresses.join(",")
+}
+
+/// Global/ULA IPv6 addresses usable as P2P candidates. Link-local addresses
+/// need a scope id and are not advertised without one.
+/// Whether the host has a usable non-loopback IPv4 interface. Used to pick a
+/// relay family when the server advertises both.
+#[must_use]
+pub fn local_ipv4_available() -> bool {
+    !local_ipv4_addresses().is_empty()
+}
+
+fn local_ipv6_addresses() -> Vec<Ipv6Addr> {
+    let Ok(addresses) = nix::ifaddrs::getifaddrs() else {
+        return Vec::new();
+    };
+    addresses
+        .filter_map(|interface| {
+            interface
+                .address
+                .as_ref()
+                .and_then(|address| address.as_sockaddr_in6())
+                .map(nix::sys::socket::SockaddrIn6::ip)
+        })
+        .filter(|address| {
+            !address.is_loopback() && !address.is_unspecified() && !address.is_unicast_link_local()
+        })
+        .collect()
 }
 
 fn read_plain_rtp_payload(rtp: &[u8]) -> Option<(u16, u32, Vec<u8>)> {
@@ -1107,6 +1237,8 @@ pub enum GroupMediaEvent {
     MemberVideo(u32),
     MemberSpeaking(u32, bool),
     AudioFault(String),
+    AudioRecovered(String),
+    NetworkStatus(&'static str),
     EarlyAudio(&'static str),
 }
 
@@ -1457,22 +1589,52 @@ impl AudioTransmitWorker {
         }
     }
 
+    fn report_mic_recovered(&mut self) {
+        if self.mic_fault_reported {
+            if let Ok(mut events) = self.resources.tx_media_events.lock() {
+                events.push_back(GroupMediaEvent::AudioRecovered("mic".into()));
+            }
+            self.mic_fault_reported = false;
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Device switching, reopen, fallback and ClipGuard state form one capture transaction."
+    )]
     fn refresh_microphone(&mut self) {
         let device_generation = self.resources.tx_device_generation.load(Ordering::Acquire);
         if device_generation != self.active_device_generation {
-            let microphone = self
+            let mut microphone = self
                 .resources
                 .tx_devices
                 .lock()
                 .map_or(None, |devices| devices.0.clone());
             let audio_enabled = self.resources.tx_audio_enabled.load(Ordering::Acquire);
-            let switch_result = if audio_enabled {
-                AudioRecorder::new(microphone.as_deref()).map(Some)
-            } else if pulse_get_source_info(microphone.as_deref()).is_some() {
-                Ok(None)
-            } else {
-                Err("selected microphone source could not be resolved".to_owned())
+            let try_open = |selected: Option<&str>| {
+                if audio_enabled {
+                    AudioRecorder::new(selected).map(Some)
+                } else if pulse_get_source_info(selected).is_some() {
+                    Ok(None)
+                } else {
+                    Err("selected microphone source could not be resolved".to_owned())
+                }
             };
+            let mut switch_result = try_open(microphone.as_deref());
+            if switch_result.is_err() && microphone.is_some() {
+                // The selected microphone was unplugged. Follow the system
+                // default for this call instead of retrying a dead device.
+                crate::zcall_log!(
+                    "[zcall-rust] selected microphone unavailable; falling back to the default"
+                );
+                microphone = None;
+                switch_result = try_open(None);
+                if switch_result.is_ok() {
+                    if let Ok(mut devices) = self.resources.tx_devices.lock() {
+                        devices.0 = None;
+                    }
+                }
+            }
 
             match switch_result {
                 Ok(new_recorder) => {
@@ -1494,16 +1656,22 @@ impl AudioTransmitWorker {
                             .tx_mic_volume_dirty
                             .store(true, Ordering::Release);
                     }
-                    self.mic_fault_reported = false;
+                    if audio_enabled {
+                        self.report_mic_recovered();
+                    } else {
+                        self.mic_fault_reported = false;
+                    }
                 }
                 Err(error) => {
                     crate::zcall_log!(
                         "[zcall-rust] microphone switch rejected; keeping previous device: {error}"
                     );
-                    // Roll back the requested selection as well as retaining the
-                    // previous recorder and ClipGuard target.
-                    if let Ok(mut devices) = self.resources.tx_devices.lock() {
-                        devices.0.clone_from(&self.guard_device);
+                    // Roll back an explicit request; a failed default has
+                    // nothing to roll back to.
+                    if microphone.is_some() {
+                        if let Ok(mut devices) = self.resources.tx_devices.lock() {
+                            devices.0.clone_from(&self.guard_device);
+                        }
                     }
                     if !self.mic_fault_reported {
                         if let Ok(mut events) = self.resources.tx_media_events.lock() {
@@ -1531,15 +1699,28 @@ impl AudioTransmitWorker {
                     crate::zcall_log!("[zcall-rust] Pulse microphone stream recovered");
                     self.recorder = Some(reopened);
                     pulse_normalize_own_stream();
+                    self.report_mic_recovered();
                 }
                 Err(error) => {
-                    if !self.mic_fault_reported {
-                        if let Ok(mut events) = self.resources.tx_media_events.lock() {
-                            events.push_back(GroupMediaEvent::AudioFault("mic".into()));
+                    if microphone.is_some() {
+                        crate::zcall_log!(
+                            "[zcall-rust] selected microphone unavailable; falling back to the default: {error}"
+                        );
+                        if let Ok(mut devices) = self.resources.tx_devices.lock() {
+                            devices.0 = None;
                         }
-                        self.mic_fault_reported = true;
+                        self.resources
+                            .tx_device_generation
+                            .fetch_add(1, Ordering::AcqRel);
+                    } else {
+                        if !self.mic_fault_reported {
+                            if let Ok(mut events) = self.resources.tx_media_events.lock() {
+                                events.push_back(GroupMediaEvent::AudioFault("mic".into()));
+                            }
+                            self.mic_fault_reported = true;
+                        }
+                        crate::zcall_log!("[zcall-rust] Pulse microphone reopen failed: {error}");
                     }
-                    crate::zcall_log!("[zcall-rust] Pulse microphone reopen failed: {error}");
                 }
             }
         }
@@ -1547,6 +1728,7 @@ impl AudioTransmitWorker {
             if let Ok(reopened) = AudioRecorder::new(None) {
                 self.recorder = Some(reopened);
                 pulse_normalize_own_stream();
+                self.report_mic_recovered();
                 self.clip_guard.initialize_device();
                 self.leveler = MicLeveler::new(Some(self.resources.tx_far_active.clone()));
                 self.last_volume_reported = self.resources.tx_mic_volume.load(Ordering::Relaxed);
@@ -2029,6 +2211,8 @@ struct ReceiveWorker {
     group_video_srtp_profile_discovery_attempts: u8,
     audio_auth: AudioAuthDiagnostics,
     video_auth: VideoAuthDiagnostics,
+    rtcp_loss_high: bool,
+    network_notice: Option<&'static str>,
 }
 
 impl ReceiveWorker {
@@ -2036,7 +2220,7 @@ impl ReceiveWorker {
         let mut buf = [0u8; 2048];
 
         while self.rx_running.load(Ordering::Relaxed) {
-            if let Ok((len, from)) = self.rx_socket.recv_from(&mut buf) {
+            if let Ok((len, from)) = recv_from_normalized(&self.rx_socket, &mut buf) {
                 let pkt = &buf[..len];
                 if pkt.is_empty() {
                     continue;
@@ -2141,10 +2325,27 @@ impl ReceiveWorker {
         false
     }
 
+    fn set_network_notice(&mut self, notice: &'static str) {
+        if self.network_notice == Some(notice) {
+            return;
+        }
+        self.network_notice = Some(notice);
+        if let Ok(mut events) = self.rx_group_events.lock() {
+            events.push_back(GroupMediaEvent::NetworkStatus(notice));
+            while events.len() > 128 {
+                events.pop_front();
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "P2P, audio-stall and network-change recovery share one periodic check."
+    )]
     fn check_network_recovery(&mut self, recovery_now: Instant) {
         if recovery_now >= self.next_network_check {
             self.next_network_check = recovery_now + Duration::from_millis(500);
-            let current_signature = local_ipv4_signature();
+            let current_signature = local_ip_signature();
             let network_changed =
                 !current_signature.is_empty() && current_signature != self.local_ip_sig;
             if !current_signature.is_empty() {
@@ -2157,7 +2358,7 @@ impl ReceiveWorker {
             if network_changed {
                 if let Some(params) = params_now.as_ref() {
                     crate::zcall_log!(
-                        "[zcall-rust] local IPv4 changed ({}); stopping P2P and sending ChangeAddress",
+                        "[zcall-rust] local IP changed ({}); stopping P2P and sending ChangeAddress",
                         self.local_ip_sig
                     );
                     stop_p2p_path(
@@ -2184,6 +2385,7 @@ impl ReceiveWorker {
                         "local-ip-change retry 2",
                     ));
                     self.last_recovery = recovery_now;
+                    self.set_network_notice("switching");
                 }
             } else if self.rx_p2p_path.lock().is_ok_and(|path| path.is_some())
                 && self.last_p2p_rx.is_some_and(|last| {
@@ -2211,6 +2413,7 @@ impl ReceiveWorker {
                     self.change_addr_seq = self.change_addr_seq.wrapping_add(1);
                     self.relay_audio_streak = 0;
                     self.last_recovery = recovery_now;
+                    self.set_network_notice("switching");
                 }
             } else if !params_now
                 .as_ref()
@@ -2240,10 +2443,18 @@ impl ReceiveWorker {
                     self.change_addr_seq = self.change_addr_seq.wrapping_add(1);
                     self.relay_audio_streak = 0;
                     self.last_recovery = recovery_now;
+                    self.set_network_notice("unstable");
                 }
             }
         }
+        if self.network_notice == Some("unstable")
+            && !self.rtcp_loss_high
+            && recovery_now.duration_since(self.last_audio_rx) < Duration::from_secs(1)
+        {
+            self.set_network_notice("stable");
+        }
     }
+
     fn expire_member_speaking(&mut self) {
         let speaking_now = Instant::now();
         for (uid, tracker) in &mut self.member_speaking {
@@ -2468,6 +2679,8 @@ impl ReceiveWorker {
                 None
             }
             p2p::KEEPALIVE => {
+                self.rx_last_media_rx_ms
+                    .store(unix_now_ms(), Ordering::Release);
                 if matches!(body.first(), Some(1 | 2)) {
                     // Publish the path before replying so TX can route duplicates immediately.
                     if let Ok(mut path) = self.rx_p2p_path.lock() {
@@ -2582,7 +2795,44 @@ impl ReceiveWorker {
         }
     }
 
+    fn acknowledge_tmmbr(&mut self, tmmbr: Tmmbr, local_uid: u32, msg_type: u8) {
+        let target = tmmbr.target_ssrc();
+        if target != 0 && target != local_uid {
+            return;
+        }
+        let acknowledgement = build_tmmbn(
+            local_uid,
+            tmmbr.media_ssrc,
+            tmmbr.fci_ssrc,
+            tmmbr.target_bitrate_bps,
+            tmmbr.overhead_bps,
+        );
+        if let Some((relay, token)) = *self.rx_selected.lock().unwrap() {
+            let packet = wrap_media_packet(msg_type, token, &acknowledgement);
+            let _ = self.rx_socket.send_to(&packet, relay);
+        }
+        if let Some(peer) = self.rx_p2p_path.lock().ok().and_then(|path| *path) {
+            if let Some(params) = self.rx_params.lock().ok().and_then(|params| params.clone()) {
+                let direct = p2p::wrap(
+                    params.role == MediaRole::Callee,
+                    params.call_id,
+                    if msg_type == msg_types::VIDEO_FEC {
+                        p2p::VIDEO_RTCP
+                    } else {
+                        p2p::AUDIO_RTCP
+                    },
+                    &acknowledgement,
+                );
+                let _ = self.rx_socket.send_to(&direct, peer);
+            }
+        }
+    }
+
     fn handle_rtcp_feedback(&mut self, msg_type: u8, payload: &[u8]) {
+        // A muted peer still sends RTCP; its reports keep the call from
+        // looking like a media outage.
+        self.rx_last_media_rx_ms
+            .store(unix_now_ms(), Ordering::Release);
         let is_video = msg_type == msg_types::VIDEO_FEC;
         let now_ms = unix_now_ms();
         let targets = self
@@ -2595,18 +2845,40 @@ impl ReceiveWorker {
                     .map(|feedback| feedback.on_rtcp(is_video, payload, now_ms))
             })
             .unwrap_or_default();
-        if let Ok(mut controller) = self.rx_send_rate.lock() {
-            if let Some(controller) = controller.as_mut() {
-                controller.on_feedback(&targets.twcc_feedback, &targets.report_blocks, now_ms);
-            }
-        }
         let local_uid = self
             .rx_params
             .lock()
             .ok()
             .and_then(|params| params.as_ref().map(|params| params.uid));
+        let applies_to_us = |ssrc: u32| ssrc == 0 || local_uid == Some(ssrc);
+        if let Ok(mut controller) = self.rx_send_rate.lock() {
+            if let Some(controller) = controller.as_mut() {
+                if let Some(bitrate) = targets.remote_bitrate_bps {
+                    controller.on_remote_bitrate(bitrate);
+                }
+                if let Some(tmmbr) = targets
+                    .tmmbr
+                    .filter(|tmmbr| applies_to_us(tmmbr.media_ssrc))
+                {
+                    controller.on_tmmbr(tmmbr.target_bitrate_bps);
+                }
+                controller.on_feedback(&targets.twcc_feedback, &targets.report_blocks, now_ms);
+            }
+        }
+        if let Some(loss) = local_uid.and_then(|uid| max_reported_loss(&targets.report_blocks, uid))
+        {
+            if loss >= 0.10 {
+                self.rtcp_loss_high = true;
+                self.set_network_notice("unstable");
+            } else if loss <= 0.02 {
+                self.rtcp_loss_high = false;
+            }
+        }
         if local_uid.is_some_and(|uid| targets.keyframe_targets.contains(&uid)) {
             self.rx_keyframe_request.store(true, Ordering::Relaxed);
+        }
+        if let (Some(tmmbr), Some(uid)) = (targets.tmmbr, local_uid) {
+            self.acknowledge_tmmbr(tmmbr, uid, msg_type);
         }
         if is_video {
             let params = self.rx_params.lock().ok().and_then(|params| params.clone());
@@ -2661,6 +2933,10 @@ impl ReceiveWorker {
                     .map(|p| p.uid)
             });
             if selected_from == Some(from) || group_uid.is_some() {
+                // A muted group member may produce no RTP, but valid SFU
+                // state/ping replies still prove the transport is alive.
+                self.rx_last_media_rx_ms
+                    .store(unix_now_ms(), Ordering::Release);
                 if let Some(local_uid) = group_uid {
                     if let Some(event) = group_event_from_reply(&reply, local_uid) {
                         if let Ok(mut events) = self.rx_group_events.lock() {
@@ -3530,7 +3806,6 @@ struct GroupSharePeer {
     sess_id: Vec<u8>,
     keys: Option<SrtpKeys>,
     no_seq: bool,
-    call_id: u32,
     active: Arc<AtomicBool>,
     seq: u16,
     twcc_seq: u16,
@@ -3553,6 +3828,7 @@ pub struct ZrtcMediaBackend {
     socket: Arc<UdpSocket>,
     running: Arc<AtomicBool>,
     audio_enabled: Arc<AtomicBool>,
+    group_camera: Arc<AtomicBool>,
     selected_server: Arc<Mutex<Option<(SocketAddr, u32)>>>,
     ring_servers: Arc<Mutex<Vec<(SocketAddr, u32)>>>,
     keys: Arc<Mutex<Option<SrtpKeys>>>,
@@ -3642,8 +3918,7 @@ fn build_video_rtp_header(
 
 impl ZrtcMediaBackend {
     pub fn new() -> Result<Self, String> {
-        let socket =
-            UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("Failed to bind UDP socket: {e}"))?;
+        let socket = bind_media_udp().map_err(|e| format!("Failed to bind UDP socket: {e}"))?;
         socket
             .set_read_timeout(Some(Duration::from_millis(20)))
             .map_err(|e| format!("Failed to set socket read timeout: {e}"))?;
@@ -3652,6 +3927,7 @@ impl ZrtcMediaBackend {
             socket: Arc::new(socket),
             running: Arc::new(AtomicBool::new(false)),
             audio_enabled: Arc::new(AtomicBool::new(false)),
+            group_camera: Arc::new(AtomicBool::new(false)),
             selected_server: Arc::new(Mutex::new(None)),
             ring_servers: Arc::new(Mutex::new(Vec::new())),
             keys: Arc::new(Mutex::new(None)),
@@ -3737,6 +4013,10 @@ impl ZrtcMediaBackend {
 
     fn reset_media_session(&self, params: &MediaSessionParams) -> Result<(), String> {
         self.audio_enabled.store(false, Ordering::Release);
+        self.group_camera.store(
+            params.kind == MediaKind::Group && params.video_enabled,
+            Ordering::Release,
+        );
         self.tx_audio_packets.store(0, Ordering::Relaxed);
         self.rx_audio_packets.store(0, Ordering::Relaxed);
         self.tx_video_packets.store(0, Ordering::Relaxed);
@@ -3850,7 +4130,7 @@ impl ZrtcMediaBackend {
                 next_retry = Duration::from_millis(1000 * u64::from(attempt));
             }
 
-            match self.socket.recv_from(&mut buf) {
+            match recv_from_normalized(&self.socket, &mut buf) {
                 Ok((len, from)) => {
                     // Do not let an unrelated datagram select or poison the relay session.
                     if !allowed.contains(&from) || responded.contains(&from) {
@@ -4135,7 +4415,7 @@ impl ZrtcMediaBackend {
                 retry += 1;
                 next_retry = Duration::from_millis(1000 * u64::from(retry));
             }
-            match self.socket.recv_from(&mut buf) {
+            match recv_from_normalized(&self.socket, &mut buf) {
                 Ok((len, from)) => {
                     if !allowed.contains(&from) || attempt.responded.contains(&from) {
                         continue;
@@ -4174,6 +4454,39 @@ impl ZrtcMediaBackend {
             return false;
         }
         media_receive_timed_out(self.last_media_rx_ms.load(Ordering::Acquire), unix_now_ms())
+    }
+
+    /// The caller opens a receive-only transport as soon as the relay answers;
+    /// the callee can then ring for most of a minute. Restart the silence
+    /// timer when the call really connects, or that pre-answer time would look
+    /// like a 20-second media outage and hang up the new call immediately.
+    pub fn mark_media_connected(&self) {
+        self.last_media_rx_ms
+            .store(unix_now_ms(), Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub fn force_media_timeout_for_test(&self) {
+        self.running.store(true, Ordering::Release);
+        if let Ok(mut params) = self.params.lock() {
+            *params = Some(MediaSessionParams {
+                call_id: 1,
+                host_call: 0,
+                uid: 1,
+                peer_uid: 2,
+                sess_id: vec![0; 30],
+                role: MediaRole::Caller,
+                kind: MediaKind::OneToOne,
+                send_udp: true,
+                video_enabled: false,
+                video_config: Value::Null,
+                p2p_candidates: Vec::new(),
+            });
+        }
+        self.last_media_rx_ms.store(
+            unix_now_ms().saturating_sub(MEDIA_TIMEOUT_MS + 1_000),
+            Ordering::Release,
+        );
     }
 
     pub fn start(&self) {
@@ -4369,6 +4682,10 @@ impl ZrtcMediaBackend {
         (jitter_buffer, group_audio)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The receive worker keeps one explicit table of shared session state."
+    )]
     fn spawn_receive_worker(&self, setup: ReceiveWorkerSetup) {
         let ReceiveWorkerSetup {
             running,
@@ -4442,7 +4759,7 @@ impl ZrtcMediaBackend {
                 last_audio_rx: Instant::now(),
                 last_p2p_rx: None,
                 last_recovery: Instant::now().checked_sub(Duration::from_secs(3)).unwrap(),
-                local_ip_sig: local_ipv4_signature(),
+                local_ip_sig: local_ip_signature(),
                 next_network_check: Instant::now() + Duration::from_millis(250),
                 change_address_retries: VecDeque::new(),
                 change_addr_seq: 0,
@@ -4470,6 +4787,8 @@ impl ZrtcMediaBackend {
                 group_video_srtp_profile_discovery_attempts: 0,
                 audio_auth: AudioAuthDiagnostics::default(),
                 video_auth: VideoAuthDiagnostics::default(),
+                rtcp_loss_high: false,
+                network_notice: None,
             };
             worker.run();
         });
@@ -4694,7 +5013,14 @@ impl ZrtcMediaBackend {
         }
         let params_guard = self.params.lock().map_err(|e| e.to_string())?;
         let params = params_guard.as_ref().ok_or("no active media session")?;
-        if !params.video_enabled {
+        if params.kind == MediaKind::Group {
+            if !self.group_camera.load(Ordering::Acquire) {
+                if key {
+                    media_debug("group video keyframe dropped: camera is off");
+                }
+                return Ok(0);
+            }
+        } else if !params.video_enabled {
             if key {
                 media_debug("video keyframe dropped: media session video_enabled=false");
             }
@@ -4707,9 +5033,6 @@ impl ZrtcMediaBackend {
             .ok_or("no selected media relay")?;
         let keys_guard = self.keys.lock().map_err(|e| e.to_string())?;
         let keys = keys_guard.as_ref();
-        if params.kind == MediaKind::Group && !params.video_enabled {
-            return Ok(0);
-        }
         let group_plain = params.kind == MediaKind::Group
             && keys.is_none()
             && !std::env::var("ZCALL_GROUP_CAMERA").is_ok_and(|value| value == "0");
@@ -4774,6 +5097,7 @@ impl ZrtcMediaBackend {
 
     /// Update the local group-camera bit carried in InitZRTP/ZaviPing.
     pub fn set_group_camera(&self, on: bool) -> Result<(), String> {
+        self.group_camera.store(on, Ordering::Release);
         let changed = {
             let mut params = self.params.lock().map_err(|e| e.to_string())?;
             let Some(params) = params.as_mut() else {
@@ -4787,6 +5111,22 @@ impl ZrtcMediaBackend {
             }
         };
         if changed {
+            if on {
+                // An audio group call has no video rate controller when the
+                // user turns the camera on later. Start pacing/adaptation now.
+                let rate_params = self
+                    .params
+                    .lock()
+                    .map_err(|e| e.to_string())?
+                    .as_ref()
+                    .map(|params| (params.video_config.clone(), params.uid));
+                if let Some((config, uid)) = rate_params {
+                    let mut controller = self.send_rate.lock().map_err(|e| e.to_string())?;
+                    if controller.is_none() {
+                        *controller = Some(SendRateController::new(&config, uid));
+                    }
+                }
+            }
             // The periodic ZaviPing is up to six seconds away. Tell the SFU
             // immediately when the group camera bit changes, especially when
             // returning from screen share or joining with the camera live.
@@ -4930,7 +5270,7 @@ impl ZrtcMediaBackend {
     /// Open the dedicated SFU peer used by group screen sharing.
     #[expect(
         clippy::too_many_lines,
-        reason = "Group share peer negotiation and worker initialization must stay coordinated."
+        reason = "Share socket, key/plan capture, peer state and worker startup form one setup transaction."
     )]
     pub fn start_group_share(&self, share_uid: u32) -> Result<(), String> {
         if share_uid == 0 {
@@ -4956,8 +5296,7 @@ impl ZrtcMediaBackend {
         self.stop_group_share();
 
         let socket = Arc::new(
-            UdpSocket::bind("0.0.0.0:0")
-                .map_err(|error| format!("bind group share UDP socket: {error}"))?,
+            bind_media_udp().map_err(|error| format!("bind group share UDP socket: {error}"))?,
         );
         socket
             .set_nonblocking(true)
@@ -4983,6 +5322,9 @@ impl ZrtcMediaBackend {
         socket
             .send_to(&init, server)
             .map_err(|error| format!("send group share InitZRTP: {error}"))?;
+        media_debug(&format!(
+            "group share InitZRTP sent uid={share_uid} server={server}"
+        ));
 
         let peer = GroupSharePeer {
             socket: socket.clone(),
@@ -4992,7 +5334,6 @@ impl ZrtcMediaBackend {
             sess_id: params.sess_id.clone(),
             keys: share_keys,
             no_seq: params.group_video_no_seq(),
-            call_id: params.call_id,
             active: active.clone(),
             seq: (unix_now_ms() as u16) & 0x7fff,
             twcc_seq: 1,
@@ -5040,16 +5381,15 @@ impl ZrtcMediaBackend {
     }
 
     /// Stop only the share peer; the group camera/audio peer remains active.
+    ///
+    /// The share is a stream inside the group call, not a call of its own.
+    /// Sending `END_CALL` here made the SFU close the member's media session,
+    /// which also stopped camera forwarding after the first share stop.
     pub fn stop_group_share(&self) {
         let peer = self.share_peer.lock().ok().and_then(|mut peer| peer.take());
         if let Some(mut peer) = peer {
             peer.active.store(false, Ordering::Release);
             peer.queue.clear();
-            if peer.token != 0 {
-                let end =
-                    build_end_call_packet(peer.uid, peer.token, peer.control_seq, peer.call_id);
-                let _ = peer.socket.send_to(&end, peer.server);
-            }
         }
     }
 
@@ -5151,6 +5491,14 @@ impl ZrtcMediaBackend {
             peer.queue.pop_front();
         }
         Ok(chunks.len())
+    }
+
+    /// Forget a previously requested subscriber so a restarted share with the
+    /// same UID sends a fresh `VidQualReq`.
+    pub fn forget_group_video(&self, uid: u32) {
+        if let Ok(mut wanted) = self.group_video_wanted.lock() {
+            wanted.remove(&uid);
+        }
     }
 
     /// Re-evaluate a member's requested quality after its UI tile is resized.
@@ -5289,8 +5637,9 @@ impl ZrtcMediaBackend {
     pub fn p2p_candidates(&self, include_local: bool) -> Vec<serde_json::Value> {
         let mut candidates = Vec::new();
         if let Some(public) = self.public_address() {
-            if let Some((ip, port)) = public.split_once('|') {
-                if let Ok(port) = port.parse::<u16>() {
+            if let Some((ip, port)) = public.rsplit_once('|') {
+                let ip = ip.trim_matches(['[', ']']);
+                if port.parse::<u16>().is_ok() && ip.parse::<IpAddr>().is_ok() {
                     candidates.push(serde_json::json!({"ip":ip,"port":port,"type":1}));
                 }
             }
@@ -5309,6 +5658,11 @@ impl ZrtcMediaBackend {
         local_ipv4_addresses()
             .into_iter()
             .map(|ip| serde_json::json!({"ip":ip.to_string(),"port":port,"type":0}))
+            .chain(
+                local_ipv6_addresses()
+                    .into_iter()
+                    .map(|ip| serde_json::json!({"ip":ip.to_string(),"port":port,"type":0})),
+            )
             .collect()
     }
 
@@ -5455,3 +5809,7 @@ mod roc_recovery_tests;
 #[cfg(test)]
 #[path = "../tests/media/video_transport.rs"]
 mod video_transport_tests;
+
+#[cfg(test)]
+#[path = "../tests/media/rx_timeout.rs"]
+mod rx_timeout_tests;

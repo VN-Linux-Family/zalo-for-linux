@@ -909,11 +909,11 @@ fn group_status_folds_a_placeholder_that_a_late_update_resurrected() {
 }
 
 #[test]
-fn group_calls_start_with_camera_enabled_and_keep_the_video_bit_during_share() {
+fn group_video_calls_start_with_camera_enabled_and_keep_camera_state_during_share() {
     let mut engine = group_engine();
     engine.media = None;
     engine.group_outgoing(&json!({
-        "type":5,
+        "type":6,
         "groupInfo":{"name":"Camera default"},
         "partner":[{"id":"222","name":"Alice"}]
     }));
@@ -921,7 +921,7 @@ fn group_calls_start_with_camera_enabled_and_keep_the_video_bit_during_share() {
         let group = engine.group.as_ref().unwrap();
         assert!(
             group.camera.on,
-            "group calls should start with the camera on"
+            "video group calls should start with the camera on"
         );
     }
     {
@@ -931,9 +931,30 @@ fn group_calls_start_with_camera_enabled_and_keep_the_video_bit_during_share() {
     }
     assert_eq!(
         engine.group_state_payload()["videoState"],
-        0,
-        "a share keeps the peer camera bit on instead of showing an avatar"
+        1,
+        "the camera bit must reflect the camera, not the separate share stream"
     );
+}
+
+#[test]
+fn group_member_tiles_follow_the_invite_order_not_hashmap_order() {
+    let mut engine = group_engine();
+    engine.media = None;
+    engine.group_outgoing(&json!({
+        "groupInfo":{"name":"Stable order"},
+        "partner":[
+            {"id":"444","name":"D"},
+            {"id":"111","name":"A"},
+            {"id":"333","name":"C"},
+            {"id":"222","name":"B"}
+        ]
+    }));
+    let ids = engine
+        .group_members_ui()
+        .into_iter()
+        .map(|member| member["src"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["444", "111", "333", "222"]);
 }
 
 #[test]
@@ -1695,10 +1716,9 @@ fn group_screen_share_uses_12044_to_allocate_and_release_share_uid() {
     let group = engine.group.as_ref().unwrap();
     assert_eq!(group.share_screen_id, 777);
     assert!(!group.members.contains_key("777"));
-    assert!(!engine
-        .group_members_ui()
-        .iter()
-        .any(|member| member["src"] == "777"));
+    assert!(engine.group_members_ui().iter().any(|member| {
+        member["src"] == "777" && member["screen"] == true && member["state"] == "incall"
+    }));
     let allocated = engine.poll_outgoing_frames();
     assert!(allocated.iter().any(|event| {
         event["type"] == "sendSignal"
@@ -1751,6 +1771,81 @@ fn group_screen_share_restores_an_initially_off_camera_bit() {
 }
 
 #[test]
+fn ipv6_relay_and_p2p_candidates_are_parsed() {
+    let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 9000));
+    assert_eq!(
+        parse_server_addresses(&[json!({"rtpIPv6":"[::1]:9000"})]),
+        vec![v6]
+    );
+    assert_eq!(
+        parse_server_addresses(&[json!({
+            "rtpaddr":"127.0.0.1:9000",
+            "rtpIPv6":"[::1]:9000"
+        })]),
+        vec![SocketAddr::from(([127, 0, 0, 1], 9000))]
+    );
+    assert_eq!(
+        parse_p2p_candidates(Some(&json!([{"ip":"::1","port":9300}]))),
+        vec![SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 9300))]
+    );
+}
+
+#[test]
+fn long_group_ids_stay_text_in_room_signal_payloads() {
+    let mut engine = group_engine();
+    let group_id = "12345678901234567890";
+    engine.on_zalo_frame(&json!({
+        "type":"update","command":"init","data":{"local":{"id":111}}
+    }));
+    engine.group_outgoing(&json!({
+        "type":6,
+        "groupInfo":{"id":group_id,"name":"Long id"},
+        "partner":[{"id":"222","name":"Member"}]
+    }));
+    let initial = engine.poll_outgoing_frames();
+    assert_eq!(
+        command(&initial, "sendSignal", 12433)["data"]["groupId"],
+        group_id
+    );
+
+    engine.on_zalo_frame(&json!({
+        "type":"recvSignal","command":12433,"data":{
+            "callId":123_456,"hostCall":111,
+            "data":{
+                "status":0,"callId":123_456,"groupId":group_id,"interval":10,
+                "callSetting":{
+                    "session":"012345678901234567890123456789",
+                    "servers":[{"rtpaddr":"127.0.0.1:9100","rtcpaddr":"127.0.0.1:9101"}],
+                    "zrtcConfig":{}
+                },
+                "toId":[222],"noise":["222"]
+            }
+        }
+    }));
+    let joined = engine.poll_outgoing_frames();
+    assert_eq!(
+        command(&joined, "sendSignal", 12434)["data"]["groupId"],
+        group_id
+    );
+    let join = command(&joined, "sendSignal", 12043);
+    let data: Value = serde_json::from_str(join["data"]["data"].as_str().unwrap()).unwrap();
+    assert_eq!(data["groupId"], group_id);
+}
+
+#[test]
+fn outgoing_group_audio_call_starts_with_the_camera_off() {
+    let mut engine = group_engine();
+    engine.group_outgoing(&json!({
+        "type":5,
+        "groupInfo":{"name":"Audio Group"},
+        "partner":[{"id":"222","name":"Member"}]
+    }));
+    let group = engine.group.as_ref().unwrap();
+    assert_eq!(group.call_type, 0);
+    assert!(!group.camera.on);
+}
+
+#[test]
 fn outgoing_group_video_call_preserves_camera_intent() {
     let mut engine = group_engine();
     engine.group_outgoing(&json!({
@@ -1769,7 +1864,7 @@ fn outgoing_group_call_negotiates_sfu_and_sends_group_join_signal() {
     engine.on_zalo_frame(&json!({
         "type":"request","command":"makeCall",
         "data":{
-            "type":5,
+            "type":6,
             "groupInfo":{"id":"group-9","name":"Group Nine","avatar":"group.png","maxUsers":8},
             "partner":[{"id":"zalo-2","name":"Member Two","avatar":"member.png"}]
         }
@@ -1880,7 +1975,10 @@ fn incoming_group_call_can_be_accepted_or_rejected_through_ui_actions() {
         }
     }));
     let incoming = engine.poll_outgoing_frames();
-    assert_eq!(command(&incoming, "sendSignal", 12439)["data"]["status"], 1);
+    let ring = command(&incoming, "sendSignal", 12439);
+    assert_eq!(ring["data"]["status"], 1);
+    assert_eq!(ring["data"]["calleeId"], 111);
+    assert_eq!(ring["data"]["callType"], 1);
     assert_eq!(engine.group.as_ref().unwrap().phase, GroupPhase::Incoming);
     assert_eq!(engine.group.as_ref().unwrap().members["222"].name, "Host");
 
@@ -1890,7 +1988,10 @@ fn incoming_group_call_can_be_accepted_or_rejected_through_ui_actions() {
     .unwrap();
     engine.on_ui_action(&accept);
     let accepted = engine.poll_outgoing_frames();
-    assert_eq!(command(&accepted, "sendSignal", 12436)["data"]["status"], 0);
+    let answer = command(&accepted, "sendSignal", 12436);
+    assert_eq!(answer["data"]["status"], 0);
+    assert_eq!(answer["data"]["calleeId"], 111);
+    assert_eq!(answer["data"]["callType"], 1);
     assert!(accepted
         .iter()
         .any(|frame| frame["type"] == "sendSignal" && frame["command"] == 12098));
@@ -1961,7 +2062,7 @@ impl UiTransport for CapturingUi {
         self.0.lock().unwrap().push(message.clone());
     }
     fn send_video_frame(&self, _key: bool, _codec: &str, _data: &[u8], _src: Option<u32>) {}
-    fn send_local_video_frame(&self, _key: bool, _codec: &str, _data: &[u8]) {}
+    fn send_local_video_frame(&self, _key: bool, _codec: &str, _data: &[u8], _src: Option<u32>) {}
 }
 
 fn connected_group_engine_with_ui(call_type: u8, ui: Option<Box<dyn UiTransport>>) -> EngineCore {
@@ -2020,6 +2121,11 @@ fn connected_group_engine_with_ui(call_type: u8, ui: Option<Box<dyn UiTransport>
             share_signal_pending: false,
         },
         share_screen_id: 0,
+        share_owner: 0,
+        share_name: String::new(),
+        share_avatar: String::new(),
+        share_last_frame_at: None,
+        disconnected_since: HashMap::new(),
     });
     engine
 }
@@ -2506,4 +2612,1054 @@ fn aliased_invite_placeholder_is_folded_into_the_sfu_member() {
     assert!(!group.members.contains_key("zalo-2"));
     assert_eq!(group.members["222"].state, "ringing");
     assert_eq!(group.members["222"].name, "Member Two");
+}
+
+#[test]
+fn audio_device_faults_surface_one_ui_notice_that_recovery_clears() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    engine.call = Some(test_call(CallPhase::InCall));
+    engine.phase = CallPhase::InCall;
+
+    let notice = |ui: &std::sync::Arc<std::sync::Mutex<Vec<Value>>>| {
+        let messages = ui.lock().unwrap();
+        messages
+            .iter()
+            .rev()
+            .find(|message| message["type"] == "state")
+            .and_then(|message| message["noticeCode"].as_str().map(str::to_owned))
+    };
+
+    engine.on_group_media_event(GroupMediaEvent::AudioFault("mic".into()));
+    assert_eq!(notice(&ui).as_deref(), Some("audioMicFailed"));
+    engine.on_group_media_event(GroupMediaEvent::AudioFault("speaker".into()));
+    assert_eq!(notice(&ui).as_deref(), Some("audioMicSpeakerFailed"));
+    engine.on_group_media_event(GroupMediaEvent::AudioRecovered("mic".into()));
+    assert_eq!(notice(&ui).as_deref(), Some("audioSpeakerFailed"));
+    engine.on_group_media_event(GroupMediaEvent::AudioRecovered("speaker".into()));
+    assert_eq!(notice(&ui), None);
+}
+
+#[test]
+fn init_language_reaches_the_call_window_before_update_lang() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    engine.on_zalo_frame(&json!({
+        "type":"update","command":"init","data":{"language":"en-US"}
+    }));
+    let messages = ui.lock().unwrap();
+    assert!(messages
+        .iter()
+        .any(|message| message["type"] == "language" && message["locale"] == "en"));
+}
+
+#[test]
+fn update_lang_accepts_tagged_and_uppercase_locales() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    engine.on_zalo_frame(&json!({
+        "type":"update","command":"updateLang","data":{"language":"VI"}
+    }));
+    engine.on_zalo_frame(&json!({
+        "type":"update","command":"updateLang","data":{"language":"en_GB"}
+    }));
+    engine.on_zalo_frame(&json!({
+        "type":"update","command":"updateLang","data":{"language":"fr"}
+    }));
+    let messages = ui.lock().unwrap();
+    let locales = messages
+        .iter()
+        .filter(|message| message["type"] == "language")
+        .map(|message| message["locale"].as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert_eq!(locales, ["vi", "en"]);
+}
+
+#[test]
+fn device_notice_clears_when_the_call_ends() {
+    let mut engine = engine();
+    engine.call = Some(test_call(CallPhase::InCall));
+    engine.phase = CallPhase::InCall;
+    engine.on_group_media_event(GroupMediaEvent::AudioFault("speaker".into()));
+    assert_eq!(engine.audio_notice_code(), Some("audioSpeakerFailed"));
+    engine.hangup("local");
+    assert_eq!(engine.audio_notice_code(), None);
+}
+
+#[test]
+fn screen_share_in_an_audio_only_call_asks_for_a_video_call() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    let mut call = test_call(CallPhase::InCall);
+    call.kind = 1;
+    call.camera.on = false;
+    engine.call = Some(call);
+    engine.phase = CallPhase::InCall;
+    let action: UiAction =
+        serde_json::from_value(json!({"action":"screen","on":true,"requestId":"share-1"}))
+            .expect("screen action");
+    engine.on_ui_screen_action(&action);
+    let messages = ui.lock().unwrap();
+    assert!(messages.iter().any(|message| {
+        message["type"] == "screenError"
+            && message["message"] == "Screen sharing requires a video call"
+            && message["requestId"] == "share-1"
+    }));
+}
+
+#[test]
+fn network_quality_events_reach_the_call_window() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    engine.on_group_media_event(GroupMediaEvent::NetworkStatus("unstable"));
+    engine.on_group_media_event(GroupMediaEvent::NetworkStatus("stable"));
+    let messages = ui.lock().unwrap();
+    let notices = messages
+        .iter()
+        .filter(|message| message["type"] == "networkNotice")
+        .map(|message| message["state"].as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert_eq!(notices, ["unstable", "stable"]);
+}
+
+#[test]
+fn media_timeout_closes_with_the_lost_connection_notice() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    engine.call = Some(test_call(CallPhase::InCall));
+    engine.phase = CallPhase::InCall;
+    engine.hangup("media-timeout");
+    let messages = ui.lock().unwrap();
+    assert!(messages
+        .iter()
+        .any(|message| message["type"] == "close" && message["statusCode"] == "poorConnection"));
+}
+
+#[test]
+fn group_media_timeout_leaves_the_room_with_the_lost_connection_notice() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = connected_group_engine_with_ui(1, Some(Box::new(CapturingUi(ui.clone()))));
+    let media = engine.media.as_ref().expect("group engine media backend");
+    media.force_media_timeout_for_test();
+    engine.tick();
+    assert!(engine.group.is_none(), "a group with no RTP must time out");
+    let messages = ui.lock().unwrap();
+    assert!(messages
+        .iter()
+        .any(|message| message["type"] == "close" && message["statusCode"] == "poorConnection"));
+}
+
+#[test]
+fn zalo_end_call_request_ends_an_active_group_room() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = connected_group_engine_with_ui(1, Some(Box::new(CapturingUi(ui.clone()))));
+    engine.on_zalo_frame(&json!({"type":"request","command":"endCall","data":null}));
+    assert!(engine.group.is_none());
+    let messages = ui.lock().unwrap();
+    assert!(messages
+        .iter()
+        .any(|message| message["type"] == "close" && message["statusCode"] == "endedWithDuration"));
+}
+
+#[test]
+fn stale_end_call_request_does_not_end_a_newer_call() {
+    let mut engine = engine();
+    engine.call = Some(test_call(CallPhase::InCall));
+    engine.phase = CallPhase::InCall;
+    engine.on_zalo_frame(&json!({
+        "type":"request","command":"endCall","data":{"callId":2}
+    }));
+    assert!(
+        engine.call.is_some(),
+        "a stale endCall ended the active call"
+    );
+    engine.on_zalo_frame(&json!({
+        "type":"request","command":"endCall","data":{"callId":1}
+    }));
+    assert!(engine.call.is_none());
+
+    engine.call = Some(test_call(CallPhase::InCall));
+    engine.phase = CallPhase::InCall;
+    engine.on_zalo_frame(&json!({
+        "type":"request","command":"endCall","data":{"callId":0}
+    }));
+    assert!(engine.call.is_none(), "callId 0 means the current call");
+}
+
+#[test]
+fn stale_end_call_request_does_not_end_a_newer_group_room() {
+    let mut engine = connected_group_engine(1);
+    let call_id = engine.group.as_ref().unwrap().call_id;
+    engine.on_zalo_frame(&json!({
+        "type":"request","command":"endCall","data":{"callId":call_id + 1}
+    }));
+    assert!(
+        engine.group.is_some(),
+        "a stale endCall ended the active room"
+    );
+    engine.on_zalo_frame(&json!({
+        "type":"request","command":"endCall","data":{"callId":call_id}
+    }));
+    assert!(engine.group.is_none());
+}
+
+#[test]
+fn late_group_invite_for_an_ended_room_is_ignored() {
+    let mut engine = connected_group_engine(1);
+    let call_id = engine.group.as_ref().unwrap().call_id;
+    engine.hangup("zalo");
+    assert!(engine.group.is_none());
+    engine.on_zalo_frame(&json!({
+        "type":"control","data":{
+            "act":"group_request",
+            "data":{
+                "id":call_id,"hostCall":222,"receiverId":111,"groupId":987,
+                "callType":0,
+                "callSetting":{
+                    "session":"012345678901234567890123456789",
+                    "servers":[],"zrtcConfig":{}
+                },
+                "partnerInfo":[]
+            }
+        }
+    }));
+    assert!(
+        engine.group.is_none(),
+        "a retransmitted invite re-opened the room after it ended"
+    );
+}
+
+#[test]
+fn room_ending_the_share_stops_the_local_capture() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = connected_group_engine_with_ui(1, Some(Box::new(CapturingUi(ui.clone()))));
+    {
+        let group = engine.group.as_mut().unwrap();
+        group.flags.sharing_screen = true;
+        group.share_screen_id = 777;
+        group.camera.was_on = false;
+    }
+    engine.on_zalo_frame(&json!({
+        "type":"recvSignal","command":12044,"data":{
+            "callId":7_777,"status":0,"userId":111,
+            "data":{"shareScreenId":777}
+        }
+    }));
+    let group = engine.group.as_ref().expect("room stays open");
+    assert!(!group.flags.sharing_screen);
+    assert_eq!(group.share_screen_id, 0);
+    let messages = ui.lock().unwrap();
+    assert!(messages
+        .iter()
+        .any(|message| message["type"] == "screenStopped"));
+}
+
+#[test]
+fn a_late_device_fault_from_the_previous_call_does_not_leak_into_the_next() {
+    let mut engine = engine();
+    engine.call = Some(test_call(CallPhase::InCall));
+    engine.phase = CallPhase::InCall;
+    engine.hangup("local");
+    assert!(engine.call.is_none());
+    engine.on_group_media_event(GroupMediaEvent::AudioFault("mic".into()));
+    assert_eq!(engine.audio_notice_code(), None);
+    engine.on_zalo_frame(&json!({
+        "type":"request","command":"makeCall",
+        "data":{"type":1,"partner":[{"id":"peer-next"}]}
+    }));
+    assert_eq!(engine.audio_notice_code(), None);
+}
+
+#[test]
+fn callee_cancel_during_group_join_declines_the_room() {
+    let mut engine = connected_group_engine(1);
+    {
+        let group = engine.group.as_mut().unwrap();
+        group.role = GroupRole::Callee;
+        group.phase = GroupPhase::Connecting;
+        group.flags.answered = false;
+        group.local_uid = 222;
+        group.host_call = 111;
+    }
+    engine.hangup("local");
+    assert!(engine.group.is_none());
+    let frames = engine.poll_outgoing_frames();
+    assert!(frames.iter().any(|frame| {
+        frame["type"] == "sendSignal" && frame["command"] == 12436 && frame["data"]["status"] == 3
+    }));
+}
+
+#[test]
+fn incoming_call_keeps_every_advertised_relay_candidate() {
+    let mut engine = engine();
+    engine.on_zalo_frame(&json!({
+        "type":"control","data":{
+            "act":"request",
+            "data":{
+                "callId":555_001,"uidN":"caller","uidFrom":222,"uidTo":111,
+                "session":"012345678901234567890123456789",
+                "params":{
+                    "Dname":"Caller",
+                    "extendData":"{\"callType\":0,\"serverAddr\":[{\"rtp\":\"127.0.0.1:9300\",\"rtcp\":\"127.0.0.1:9301\"},{\"rtp\":\"127.0.0.1:9400\",\"rtcp\":\"127.0.0.1:9401\"}]}",
+                    "zrtc_config":{}
+                }
+            }
+        }
+    }));
+    assert_eq!(engine.call.as_ref().unwrap().servers.len(), 2);
+    engine.answer_call(false);
+    let answered = engine.poll_outgoing_frames();
+    let response = command(&answered, "sendSignal", 402);
+    assert_eq!(response["data"]["rtpAddress"], "127.0.0.1:9300");
+}
+
+#[test]
+fn another_share_start_while_sharing_is_ignored() {
+    let mut engine = connected_group_engine(1);
+    {
+        let group = engine.group.as_mut().unwrap();
+        group.flags.sharing_screen = true;
+        group.share_screen_id = 777;
+    }
+    engine.on_zalo_frame(&json!({
+        "type":"recvSignal","command":12044,"data":{
+            "callId":7_777,"status":1,"userId":444,
+            "data":{"shareScreenId":888}
+        }
+    }));
+    let group = engine.group.as_ref().unwrap();
+    assert!(group.flags.sharing_screen);
+    assert_eq!(group.share_screen_id, 777);
+    assert!(!engine
+        .poll_outgoing_frames()
+        .iter()
+        .any(|frame| frame["command"] == 12044));
+}
+
+#[test]
+fn host_ends_the_room_when_sfu_setup_fails_after_12433() {
+    let mut engine = group_engine();
+    engine.media = None;
+    engine.group_outgoing(&json!({
+        "type":5,
+        "groupInfo":{"name":"Fail"},
+        "partner":[{"id":"222","name":"Member"}]
+    }));
+    engine.poll_outgoing_frames();
+    engine.on_zalo_frame(&json!({
+        "type":"recvSignal","command":12433,"data":{
+            "callId":123_456,"hostCall":111,
+            "data":{
+                "status":0,"callId":123_456,"groupId":789,"interval":10,
+                "callSetting":{
+                    "session":"012345678901234567890123456789",
+                    "servers":[{"rtpaddr":"127.0.0.1:9100"}],
+                    "zrtcConfig":{}
+                },
+                "toId":[222],"noise":["222"]
+            }
+        }
+    }));
+    let frames = engine.poll_outgoing_frames();
+    assert!(frames.iter().any(|frame| {
+        frame["type"] == "sendSignal"
+            && frame["command"] == 12438
+            && frame["data"]["hostCall"] == 111
+    }));
+}
+
+#[test]
+fn incoming_ring_timeout_answers_status_six_instead_of_declining() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    let mut call = test_call(CallPhase::Incoming);
+    call.role = CallRole::Callee;
+    call.started_at = None;
+    call.deadline = Some(
+        Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap(),
+    );
+    engine.call = Some(call);
+    engine.phase = CallPhase::Incoming;
+    engine.tick();
+    let frames = engine.poll_outgoing_frames();
+    let answer = command(&frames, "sendSignal", 402);
+    assert_eq!(answer["data"]["status"], 6);
+    let messages = ui.lock().unwrap();
+    assert!(messages
+        .iter()
+        .any(|message| message["type"] == "close" && message["statusCode"] == "ended"));
+}
+
+#[test]
+fn one_to_one_state_carries_the_local_avatar() {
+    let mut engine = engine();
+    engine.on_zalo_frame(&json!({
+        "type":"update","command":"init",
+        "data":{"local":{"id":111,"avatar":"me.png"}}
+    }));
+    engine.call = Some(test_call(CallPhase::InCall));
+    engine.phase = CallPhase::InCall;
+    let state = engine.ui_state_value("connected", "connected", engine.call.as_ref().unwrap());
+    assert_eq!(state["selfAvatar"], "me.png");
+}
+
+#[test]
+fn update_local_republishes_the_active_call_state_immediately() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    engine.call = Some(test_call(CallPhase::InCall));
+    engine.phase = CallPhase::InCall;
+    engine.on_zalo_frame(&json!({
+        "type":"update","command":"updateLocal",
+        "data":{"local":{"avatar":"new-avatar.png"}}
+    }));
+    let messages = ui.lock().unwrap();
+    let state = messages
+        .iter()
+        .rev()
+        .find(|message| message["type"] == "state")
+        .expect("updateLocal republishes call state");
+    assert_eq!(state["selfAvatar"], "new-avatar.png");
+}
+
+#[test]
+fn group_status_updates_keep_share_and_camera_state_for_reconnect() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = connected_group_engine_with_ui(1, Some(Box::new(CapturingUi(ui.clone()))));
+    {
+        let group = engine.group.as_mut().unwrap();
+        group.flags.sharing_screen = true;
+        group.camera.on = true;
+        group.camera.was_on = false;
+    }
+    engine.group_update_status();
+    let messages = ui.lock().unwrap();
+    let state = messages
+        .iter()
+        .rev()
+        .find(|message| message["type"] == "state")
+        .expect("group state");
+    assert_eq!(state["sharing"], true);
+    assert_eq!(state["cameraOn"], true);
+}
+
+#[test]
+fn incoming_video_state_keeps_the_video_status_after_a_state_refresh() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    let mut call = test_call(CallPhase::Incoming);
+    call.role = CallRole::Callee;
+    call.kind = 3;
+    engine.call = Some(call);
+    engine.phase = CallPhase::Incoming;
+    engine.sync_ui_state();
+    let messages = ui.lock().unwrap();
+    let state = messages
+        .iter()
+        .rev()
+        .find(|message| message["type"] == "state")
+        .expect("incoming state");
+    assert_eq!(state["statusCode"], "incomingVideo");
+}
+
+#[test]
+fn camera_enabled_during_a_group_share_stays_on_after_it_ends() {
+    let mut engine = connected_group_engine(1);
+    {
+        let group = engine.group.as_mut().unwrap();
+        group.flags.sharing_screen = true;
+        group.camera.was_on = false;
+        group.camera.on = false;
+    }
+    // The user turns the camera on while the screen share is running.
+    engine.group.as_mut().unwrap().camera.on = true;
+    engine.stop_group_screen_share();
+    assert!(engine.group.as_ref().unwrap().camera.on);
+}
+
+#[test]
+fn incoming_call_fills_an_empty_first_relay_from_the_call_request() {
+    let mut engine = engine();
+    engine.on_zalo_frame(&json!({
+        "type":"control","data":{
+            "act":"request",
+            "data":{
+                "callId":555_002,"uidN":"caller","uidFrom":222,"uidTo":111,
+                "session":"012345678901234567890123456789",
+                "rtpAddress":"127.0.0.1:9500","rtcpAddress":"127.0.0.1:9501",
+                "params":{
+                    "Dname":"Caller",
+                    "extendData":"{\"callType\":0,\"serverAddr\":[{\"rtp\":\"\",\"rtcp\":\"\"}]}",
+                    "zrtc_config":{}
+                }
+            }
+        }
+    }));
+    engine.answer_call(false);
+    let answered = engine.poll_outgoing_frames();
+    let response = command(&answered, "sendSignal", 402);
+    assert_eq!(response["data"]["rtpAddress"], "127.0.0.1:9500");
+}
+
+#[test]
+fn incoming_group_call_without_receiver_or_host_ids_is_ignored() {
+    let mut engine = group_engine();
+    for (receiver, host) in [(111, 0), (0, 222)] {
+        engine.on_zalo_frame(&json!({
+            "type":"control","data":{
+                "act":"group_request",
+                "data":{
+                    "id":654_322,"hostCall":host,"receiverId":receiver,"groupId":987,
+                    "callType":1,
+                    "callSetting":{
+                        "session":"012345678901234567890123456789",
+                        "servers":[],"zrtcConfig":{}
+                    },
+                    "partnerInfo":[]
+                }
+            }
+        }));
+        assert!(engine.group.is_none());
+    }
+    assert!(!engine
+        .poll_outgoing_frames()
+        .iter()
+        .any(|frame| frame["command"] == 12439));
+}
+
+#[test]
+fn outgoing_group_call_opens_the_window_before_the_room_answer() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = EngineCore::new(false, true, Some(Box::new(CapturingUi(ui.clone()))));
+    engine.group_outgoing(&json!({
+        "type":5,
+        "groupInfo":{"name":"Early UI"},
+        "partner":[{"id":"222","name":"Member"}]
+    }));
+    let messages = ui.lock().unwrap();
+    let state = messages
+        .iter()
+        .find(|message| message["type"] == "state")
+        .expect("group call window state");
+    assert_eq!(state["phase"], "outgoing");
+    assert_eq!(state["statusCode"], "groupCalling");
+}
+
+#[test]
+fn mute_chosen_while_ringing_reaches_the_peer_on_connect() {
+    let mut engine = engine();
+    engine.on_zalo_frame(&json!({
+        "type":"update","command":"init","data":{"local":{"id":111}}
+    }));
+    engine.on_zalo_frame(&json!({
+        "type":"request","command":"makeCall",
+        "data":{"type":1,"partner":[{"id":"peer-voice","name":"Peer"}]}
+    }));
+    let initial = engine.poll_outgoing_frames();
+    let call_id = command(&initial, "sendSignal", 401)["data"]["callId"]
+        .as_u64()
+        .unwrap();
+    engine.call.as_mut().unwrap().audio.muted = true;
+    engine.on_zalo_frame(&json!({
+        "type":"recvSignal","command":401,"data":{
+            "status":0,"sessId":"012345678901234567890123456789",
+            "fromId":111,"toId":222,
+            "servers":[{"rtpaddr":"127.0.0.1:9000","rtcpaddr":"127.0.0.1:9001"}]
+        }
+    }));
+    engine.poll_outgoing_frames();
+    engine.on_zalo_frame(&json!({
+        "type":"control","data":{"act":"answer","data":{
+            "callId":call_id,"params":{"status":0}
+        }}
+    }));
+    let connected = engine.poll_outgoing_frames();
+    assert!(connected.iter().any(|frame| {
+        frame["type"] == "sendSignal"
+            && frame["command"] == 12006
+            && frame["data"]["isOnMic"] == 1
+            && frame["data"]["isOnCam"] == -1
+    }));
+}
+
+#[test]
+fn joined_group_asks_zalo_for_the_room_roster() {
+    let mut engine = connected_group_engine(1);
+    engine.group_request_state();
+    let frames = engine.poll_outgoing_frames();
+    let state = command(&frames, "sendSignal", 12445);
+    assert_eq!(state["data"]["callId"], 7_777);
+    assert_eq!(state["data"]["hostCall"], 111);
+    assert_eq!(state["data"]["callType"], 1);
+}
+
+#[test]
+fn zalo_busy_state_rejects_a_new_one_to_one_offer() {
+    let mut engine = engine();
+    engine.on_zalo_frame(&json!({
+        "type":"control","data":{
+            "act":"request","inCallStatus":"zalo",
+            "data":{
+                "callId":123_999,"uidN":"caller","uidFrom":222,"uidTo":111,
+                "session":"012345678901234567890123456789",
+                "rtpAddress":"127.0.0.1:9100","rtcpAddress":"127.0.0.1:9101",
+                "params":{"Dname":"Caller","extendData":"{\"callType\":0}"}
+            }
+        }
+    }));
+    assert!(engine.call.is_none());
+    let frames = engine.poll_outgoing_frames();
+    let busy = command(&frames, "sendSignal", 402);
+    assert_eq!(busy["data"]["status"], 2);
+    assert_eq!(busy["data"]["callId"], 123_999);
+}
+
+#[test]
+fn zalo_busy_state_rejects_a_new_group_offer() {
+    let mut engine = group_engine();
+    engine.on_zalo_frame(&json!({
+        "type":"control","data":{
+            "act":"group_request","inCallStatus":"zalo",
+            "data":{
+                "id":654_000,"hostCall":222,"receiverId":111,"groupId":987,
+                "callType":0,
+                "callSetting":{
+                    "session":"012345678901234567890123456789",
+                    "servers":[],"zrtcConfig":{}
+                },
+                "partnerInfo":[]
+            }
+        }
+    }));
+    assert!(engine.group.is_none());
+    let frames = engine.poll_outgoing_frames();
+    let busy = command(&frames, "sendSignal", 12436);
+    assert_eq!(busy["data"]["status"], 2);
+}
+
+#[test]
+fn host_no_answer_after_room_join_reports_zero_duration() {
+    let mut engine = connected_group_engine(1);
+    {
+        let group = engine.group.as_mut().unwrap();
+        group.flags.answered = false;
+        group.started_at = Some(Instant::now().checked_sub(Duration::from_secs(10)).unwrap());
+    }
+    engine.group_cancel("no-answer");
+    let frames = engine.poll_outgoing_frames();
+    let end = command(&frames, "sendSignal", 12446);
+    assert_eq!(end["data"]["duration"], 0);
+    assert_eq!(end["data"]["status"], 0);
+    assert!(engine.group.is_none());
+}
+
+#[test]
+fn empty_outgoing_room_before_answer_closes_as_no_answer() {
+    let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine =
+        connected_group_engine_with_ui(1, Some(Box::new(CapturingUi(messages.clone()))));
+    {
+        let group = engine.group.as_mut().unwrap();
+        group.flags.answered = false;
+        for member in group.members.values_mut() {
+            member.state = "left".into();
+        }
+    }
+    engine.group_check_empty();
+    assert!(engine.group.is_none());
+    let frames = engine.poll_outgoing_frames();
+    assert_eq!(command(&frames, "sendSignal", 12446)["data"]["duration"], 0);
+    assert!(messages
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|message| message["type"] == "close" && message["statusCode"] == "groupNoAnswer"));
+}
+
+#[test]
+fn group_state_update_removing_the_last_member_ends_the_room() {
+    let mut engine = connected_group_engine(1);
+    engine.group.as_mut().unwrap().members.remove("zalo-2");
+    engine.on_recv_signal(
+        &json!(12445),
+        &json!({"callId":7_777,"partners":[{"userId":222,"callState":4}]}),
+    );
+    assert!(engine.group.is_none());
+}
+
+#[test]
+fn late_member_media_does_not_revive_a_failed_group() {
+    let mut engine = connected_group_engine(1);
+    {
+        let group = engine.group.as_mut().unwrap();
+        group.phase = GroupPhase::Failed;
+        group.flags.answered = false;
+        group.deadline = Some(Instant::now() + Duration::from_secs(3));
+    }
+    engine.group_member_update_from_media(
+        "222",
+        GroupMember {
+            name: "Late".into(),
+            avatar: String::new(),
+            state: "incall".into(),
+            muted: false,
+            cam_off: false,
+        },
+    );
+    let group = engine.group.as_ref().expect("failed group still pending");
+    assert_eq!(group.phase, GroupPhase::Failed);
+    assert!(group.deadline.is_some());
+    assert!(!group.flags.answered);
+}
+
+#[test]
+fn hanging_up_a_failed_group_does_not_send_a_second_cancel() {
+    let mut engine = connected_group_engine(1);
+    engine.group.as_mut().unwrap().phase = GroupPhase::Failed;
+    engine.group_hangup("local");
+    assert!(engine.group.is_none());
+    let frames = engine.poll_outgoing_frames();
+    assert!(!frames
+        .iter()
+        .any(|frame| frame["type"] == "sendSignal" && frame["command"] == 12437));
+}
+
+#[test]
+fn repeated_ready_does_not_restart_1to1_screen_share() {
+    let mut engine = engine();
+    engine.on_zalo_frame(&json!({
+        "type":"control","data":{
+            "act":"request","data":{
+                "callId":123_456,"uidN":"caller-zalo","uidFrom":222,"uidTo":111,
+                "session":"012345678901234567890123456789",
+                "rtpAddress":"127.0.0.1:9100","rtcpAddress":"127.0.0.1:9101",
+                "params":{"Dname":"Caller","extendData":"{}", "zrtc_config":{}}
+            }
+        }
+    }));
+    engine.poll_outgoing_frames();
+    engine.answer_call(false);
+    engine.poll_outgoing_frames();
+    {
+        let call = engine.call.as_mut().unwrap();
+        call.phase = CallPhase::InCall;
+        call.kind = 3;
+        call.camera.on = true;
+        engine.phase = CallPhase::InCall;
+    }
+    engine.activate_screen_share();
+    engine.poll_outgoing_frames();
+    engine.activate_screen_share();
+    let frames = engine.poll_outgoing_frames();
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| frame["type"] == "sendSignal" && frame["command"] == 12064)
+            .count(),
+        0
+    );
+    let call = engine.call.as_ref().unwrap();
+    assert!(call.camera.sharing_screen);
+    assert!(call.camera.was_on);
+    assert!(!call.camera.on);
+}
+
+#[test]
+fn group_share_status_zero_with_new_uid_starts_the_local_share_peer() {
+    let mut engine = group_engine();
+    engine.media = None;
+    engine.on_zalo_frame(&json!({
+        "type":"update","command":"init","data":{"local":{"id":111}}
+    }));
+    engine.group_outgoing(&json!({
+        "groupInfo":{"name":"Share Test"},
+        "partner":[{"id":"222","name":"Member 222"}]
+    }));
+    {
+        let group = engine.group.as_mut().unwrap();
+        group.phase = GroupPhase::Connected;
+        group.local_uid = 111;
+        group.host_call = 111;
+        group.call_id = 1234;
+        group.flags.sharing_screen = true;
+        group.flags.share_signal_pending = false;
+    }
+    engine.group_share_response(&json!({
+        "status":0,
+        "data":json_cpp(&json!({"shareScreenId":95}))
+    }));
+    let group = engine.group.as_ref().expect("share stays active");
+    assert!(group.flags.sharing_screen);
+    assert_eq!(group.share_screen_id, 95);
+    let frames = engine.poll_outgoing_frames();
+    assert!(frames.iter().any(|frame| {
+        frame["type"] == "sendSignal"
+            && frame["command"] == 12044
+            && frame["data"]["status"] == 1
+            && frame["data"]["data"]
+                .as_str()
+                .is_some_and(|value| value.contains("\"shareScreenId\":95"))
+    }));
+}
+
+#[test]
+fn group_camera_can_toggle_while_screen_share_stays_active() {
+    let mut engine = connected_group_engine(1);
+    {
+        let group = engine.group.as_mut().unwrap();
+        group.flags.sharing_screen = true;
+        group.share_screen_id = 95;
+        group.camera.on = true;
+    }
+    let off: UiAction = serde_json::from_value(json!({"action":"camera","on":false})).unwrap();
+    engine.on_ui_action(&off);
+    {
+        let group = engine.group.as_ref().unwrap();
+        assert!(!group.camera.on);
+        assert!(group.flags.sharing_screen);
+    }
+    let on: UiAction = serde_json::from_value(json!({"action":"camera","on":true})).unwrap();
+    engine.on_ui_action(&on);
+    let group = engine.group.as_ref().unwrap();
+    assert!(group.camera.on);
+    assert!(group.flags.sharing_screen);
+}
+
+#[test]
+fn a_second_remote_share_start_does_not_replace_the_current_sharer() {
+    let mut engine = connected_group_engine(1);
+    {
+        let group = engine.group.as_mut().unwrap();
+        group.flags.sharing_screen = false;
+        group.share_screen_id = 777;
+        group.share_name = "Alice".into();
+    }
+    engine.group_share_response(&json!({
+        "status":1,
+        "data":json_cpp(&json!({"shareScreenId":888}))
+    }));
+    let group = engine.group.as_ref().unwrap();
+    assert_eq!(group.share_screen_id, 777);
+    assert_eq!(group.share_name, "Alice");
+    assert!(group.members.contains_key("222"));
+}
+
+#[test]
+fn group_add_users_enforces_room_capacity() {
+    let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine =
+        connected_group_engine_with_ui(1, Some(Box::new(CapturingUi(messages.clone()))));
+    engine.group.as_mut().unwrap().max_users = 2;
+    engine.group_add_users(&json!({"calleeIds":["333"]}));
+    assert!(!engine.group.as_ref().unwrap().members.contains_key("333"));
+    assert!(messages
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|message| message["type"] == "notice" && message["code"] == "groupFull"));
+}
+
+#[test]
+fn remote_sharer_leaving_clears_the_share() {
+    let mut engine = connected_group_engine(1);
+    {
+        let group = engine.group.as_mut().unwrap();
+        group.share_screen_id = 95;
+        group.share_owner = 222;
+        group.share_name = "Alice".into();
+        group.members.insert(
+            "333".into(),
+            GroupMember {
+                name: "Bob".into(),
+                avatar: String::new(),
+                state: "incall".into(),
+                muted: false,
+                cam_off: false,
+            },
+        );
+    }
+    engine.on_zalo_frame(&json!({
+        "type":"control","data":{
+            "act":"group_leave",
+            "data":{"id":7_777,"userId":222}
+        }
+    }));
+    let group = engine.group.as_ref().unwrap();
+    assert_eq!(group.share_screen_id, 0);
+    assert_eq!(group.share_owner, 0);
+    assert!(engine
+        .group_members_ui()
+        .iter()
+        .all(|member| member["screen"] != true));
+}
+
+#[test]
+fn host_stops_a_remote_share_without_removing_the_member() {
+    let mut engine = connected_group_engine(1);
+    {
+        let group = engine.group.as_mut().unwrap();
+        group.share_screen_id = 95;
+        group.share_owner = 222;
+        group.share_name = "Alice".into();
+    }
+    engine.group_moderate("222", "stop_share");
+    let group = engine.group.as_ref().unwrap();
+    assert_eq!(group.share_screen_id, 0);
+    assert_eq!(group.share_owner, 0);
+    assert!(group.members.contains_key("222"));
+    let frames = engine.poll_outgoing_frames();
+    assert!(frames.iter().any(|frame| {
+        frame["type"] == "sendSignal"
+            && frame["command"] == 12044
+            && frame["data"]["status"] == 0
+            && frame["data"]["userId"] == 222
+    }));
+}
+
+#[test]
+fn group_disconnect_timeout_removes_member_after_thirty_seconds() {
+    let mut engine = connected_group_engine(1);
+    {
+        let group = engine.group.as_mut().unwrap();
+        group.members.insert(
+            "333".into(),
+            GroupMember {
+                name: "Bob".into(),
+                avatar: String::new(),
+                state: "incall".into(),
+                muted: false,
+                cam_off: false,
+            },
+        );
+        for key in ["222", "zalo-2"] {
+            if let Some(member) = group.members.get_mut(key) {
+                member.state = "disconnected".into();
+            }
+            group.disconnected_since.insert(
+                key.into(),
+                Instant::now().checked_sub(Duration::from_secs(31)).unwrap(),
+            );
+        }
+    }
+    engine.tick_group_disconnects();
+    let group = engine.group.as_ref().expect("group still has Bob");
+    assert_eq!(
+        group.members.get("222").map(|m| m.state.as_str()),
+        Some("left")
+    );
+    assert!(!group.disconnected_since.contains_key("222"));
+}
+
+#[test]
+fn group_state_refresh_marks_absent_incall_member_left() {
+    let mut engine = connected_group_engine(1);
+    engine.group.as_mut().unwrap().members.insert(
+        "333".into(),
+        GroupMember {
+            name: "Bob".into(),
+            avatar: String::new(),
+            state: "incall".into(),
+            muted: false,
+            cam_off: false,
+        },
+    );
+    engine.group_state_updated(&json!({
+        "partners":[{"userId":333,"callState":1}]
+    }));
+    let group = engine.group.as_ref().unwrap();
+    assert_eq!(
+        group.members.get("222").map(|m| m.state.as_str()),
+        Some("left")
+    );
+    assert_eq!(
+        group.members.get("333").map(|m| m.state.as_str()),
+        Some("ringing")
+    );
+}
+
+#[test]
+fn remote_share_without_frames_times_out() {
+    let mut engine = connected_group_engine(1);
+    {
+        let group = engine.group.as_mut().unwrap();
+        group.share_screen_id = 95;
+        group.share_owner = 222;
+        group.share_name = "Alice".into();
+        group.share_last_frame_at =
+            Some(Instant::now().checked_sub(Duration::from_secs(11)).unwrap());
+    }
+    engine.tick_group_share_timeout();
+    let group = engine.group.as_ref().unwrap();
+    assert_eq!(group.share_screen_id, 0);
+    assert_eq!(group.share_owner, 0);
+    assert!(group.members.contains_key("222"));
+}
+
+#[test]
+fn incoming_group_call_rejects_when_room_is_full() {
+    let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine =
+        connected_group_engine_with_ui(1, Some(Box::new(CapturingUi(messages.clone()))));
+    engine.group = None;
+    engine.phase = CallPhase::Idle;
+    engine.on_zalo_frame(&json!({
+        "type":"control","data":{
+            "act":"group_request",
+            "data":{
+                "id":654_321,"hostCall":222,"receiverId":111,"groupId":987,
+                "callType":1,"maxUsers":1,
+                "callSetting":{
+                    "session":"012345678901234567890123456789",
+                    "servers":[],"zrtcConfig":{}
+                },
+                "partnerInfo":[{"userId":222,"name":"Host","callState":3}]
+            }
+        }
+    }));
+    let frames = engine.poll_outgoing_frames();
+    let rejected = command(&frames, "sendSignal", 12436);
+    assert_eq!(rejected["data"]["status"], 3);
+    assert!(messages
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|message| message["type"] == "notice" && message["code"] == "groupFull"));
+    assert!(engine.group.is_none());
+}
+
+#[test]
+fn setup_failure_reports_unsupported_group_as_its_own_status() {
+    let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine =
+        connected_group_engine_with_ui(1, Some(Box::new(CapturingUi(messages.clone()))));
+    engine.group_setup_failed("groupCallFailed", "unsupported client version");
+    assert!(messages
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|message| message["type"] == "state" && message["statusCode"] == "groupUnsupported"));
+}
+
+#[test]
+fn remote_share_tile_carries_its_owner_for_host_moderation() {
+    let mut engine = connected_group_engine(1);
+    engine.on_zalo_frame(&json!({
+        "type":"recvSignal","command":12044,"data":{
+            "callId":7_777,"status":1,"userId":222,
+            "data":{"shareScreenId":95}
+        }
+    }));
+    let group = engine.group.as_ref().unwrap();
+    assert_eq!(group.share_screen_id, 95);
+    assert_eq!(group.share_owner, 222);
+    let screen = engine
+        .group_members_ui()
+        .into_iter()
+        .find(|member| member["screen"] == true)
+        .expect("screen tile");
+    assert_eq!(screen["ownerUid"], 222);
+    engine.group_moderate("222", "stop_share");
+    assert_eq!(engine.group.as_ref().unwrap().share_screen_id, 0);
 }
