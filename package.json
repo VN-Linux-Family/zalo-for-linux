@@ -17,7 +17,6 @@
     "prepare-app": "node scripts/prepare-app.js",
     "integrate-zadark": "node scripts/integrate-zadark.js",
     "apply-patches": "node scripts/apply-patches.js",
-    "extract-screenshot-assets": "node scripts/extract-screenshot-assets.js",
     "clean-unused": "node scripts/clean-unused.js",
     "build": "node scripts/build.js",
     "build:native": "node scripts/build-native.js",
@@ -100,8 +99,7 @@
       }
     ],
     "asarUnpack": [
-      "**/*.node",
-      "plugins/screenshot/portal.py"
+      "**/*.node"
     ],
     "buildDependenciesFromSource": false,
     "nodeGypRebuild": false,

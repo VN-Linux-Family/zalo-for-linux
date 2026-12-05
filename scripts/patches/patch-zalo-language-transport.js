@@ -49,35 +49,21 @@ function patchContent(content) {
   }
 }
 
-function patchPreloadContent(content, name, { batchFlatpak = false, batchXdg = false } = {}) {
+function patchPreloadContent(content) {
   const language = patchContent(content);
-  if (language.status === 'parse-error' || !batchFlatpak) {
-    return { ...language, languageStatus: language.status };
-  }
-  const patchFlatpakFileTransfer = require('./patch-flatpak-file-transfer');
-  const flatpak = patchFlatpakFileTransfer.patchBundleContent(language.content, name, {
-    batchXdg: batchXdg && name === 'compact-app-preload.js',
-  });
-  return {
-    ...language,
-    content: flatpak.content,
-    status: flatpak.content === content ? 'already' : 'patched',
-    languageStatus: language.status,
-    flatpakStatus: flatpak.flatpakStatus,
-    xdgStatus: flatpak.xdgStatus,
-  };
+  return { ...language, languageStatus: language.status };
 }
 
-function patchFile(filePath, options = {}) {
+function patchFile(filePath) {
   if (!fs.existsSync(filePath)) throw new Error('Zalo renderer preload not found: ' + filePath);
   const original = fs.readFileSync(filePath, 'utf8');
-  const result = patchPreloadContent(original, path.basename(filePath), options);
+  const result = patchPreloadContent(original);
   if (result.status === 'parse-error') throw result.error;
   if (result.content !== original) fs.writeFileSync(filePath, result.content, 'utf8');
   return result.status;
 }
 
-async function main(appMainDist = APP_MAIN_DIST, { batchFlatpak = false, batchXdg = false } = {}) {
+async function main(appMainDist = APP_MAIN_DIST) {
   logger.info('Patching Zalo language transport...');
   try {
     // Zalo's primary windows use preload-render.js, while Compact App (where
@@ -88,8 +74,8 @@ async function main(appMainDist = APP_MAIN_DIST, { batchFlatpak = false, batchXd
     for (let index = 0; index < files.length; index++) {
       const name = files[index];
       const filePath = path.join(appMainDist, name);
-      const runner = 'const status = require(process.argv[1]).patchFile(process.argv[2], JSON.parse(process.argv[3] || "{}")); process.exitCode = status === "patched" ? 10 : 0;';
-      const result = spawnSync(process.execPath, ['-e', runner, __filename, filePath, JSON.stringify({ batchFlatpak, batchXdg })], {
+      const runner = 'const status = require(process.argv[1]).patchFile(process.argv[2]); process.exitCode = status === "patched" ? 10 : 0;';
+      const result = spawnSync(process.execPath, ['-e', runner, __filename, filePath], {
         stdio: 'inherit',
         env: process.env,
       });

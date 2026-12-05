@@ -231,7 +231,6 @@ app.on('browser-window-created', (_evt, win) => {
     // Track the main Zalo window for tray menu
     if (!mainWindow && !BACKGROUND_WINDOW_TITLES.includes(win.getTitle())) {
       mainWindow = win;
-      plugins.onMainWindowCreated(win);
 
       if (!windowState) {
         windowState = require('./plugins/window-state').createWindowStateController({

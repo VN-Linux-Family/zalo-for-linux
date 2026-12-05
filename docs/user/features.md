@@ -49,7 +49,7 @@ Customize call ringtones and audio playback without modifying application assets
 Set a capture delay to avoid screenshots taken during Zalo window or desktop transitions.
 
 - **How to access**: Open **Settings → Advanced Settings → Screenshot**.
-- **Separate modes**: **Screenshot with Zalo window** (100 ms) and **Screenshot WITHOUT Zalo window** (500 ms).
+- **Separate modes**: **Screenshot with Zalo window** (0 ms) and **Screenshot WITHOUT Zalo window** (0 ms).
 - **How to use**: Enter 0–10,000 ms → saved automatically. **Default** resets that row only.
 
 ---

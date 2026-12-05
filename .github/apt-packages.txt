@@ -23,3 +23,8 @@ zlib1g-dev
 zsync
 libopus-dev
 libpulse-dev
+libegl-dev
+libgles-dev
+libfontconfig1-dev
+libxkbcommon-dev
+libxkbcommon-x11-dev

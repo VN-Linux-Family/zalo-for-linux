@@ -163,7 +163,7 @@ test('native Settings RPC attaches to the Zalo window after DOM ready', async ()
   const response = calls.find((source) => source.startsWith('window.__zaloAdvancedReceive &&'));
   assert.ok(response, 'main process should return the RPC result to the renderer');
   assert.match(response, /"id":"1"/);
-  assert.match(response, /"screenshotDelayWithZalo":100/);
+  assert.match(response, /"zcapDelayWithZalo":0/);
   assert.match(response, /"keepRecalled":false/);
 
   assert.equal(managerWindows.length, 0, 'Userscripts opens as an embedded Settings subpage without a separate window');
@@ -330,7 +330,7 @@ test('native Settings RPC attaches to the Zalo window after DOM ready', async ()
     /Settings request was rejected/
   );
   const mainSettings = await getSettings({ sender: webContents, senderFrame: webContents.mainFrame });
-  assert.equal(mainSettings.screenshotDelayWithZalo, 100);
+  assert.equal(mainSettings.zcapDelayWithZalo, 0);
 
   plugin.setKeepRecalledHandler((enabled) => plugin.store.setKeepRecalled(enabled));
   for (const enabled of [true, false]) {
@@ -652,7 +652,7 @@ test('native component discovery unwraps Zalo forwardRef controls and preserves 
   assert.match(source, /action\(tr\('browse'\), \(\) => browseSound\(kind\), 'medium', !!pending\['browse-' \+ kind\],/,
     'Browse must remain enabled while blur-triggered autosave is pending; its RPC is serialized behind the save');
   assert.match(source, /setSettings\(\(old\) => \(\{ \.\.\.old, \[kind\]: saved\[kind\] \}\)\)/);
-  assert.match(source, /const key = kind === 'withZalo' \? 'screenshotDelayWithZalo' : 'screenshotDelayWithoutZalo';[\s\S]*?setSettings\(\(old\) => \(\{ \.\.\.old, \[key\]: saved\[key\] \}\)\)/);
+  assert.match(source, /const key = kind === 'withZalo' \? 'zcapDelayWithZalo' : 'zcapDelayWithoutZalo';[\s\S]*?setSettings\(\(old\) => \(\{ \.\.\.old, \[key\]: saved\[key\] \}\)\)/);
   assert.match(source, /saveDelay\(kind, '', statusKey\)/, 'reset must retain the backend default sentinel');
   assert.match(source, /setting-section-content__item single/);
   assert.match(source, /fa fa-Chevron_Right_24_Line f24 undefined/);
