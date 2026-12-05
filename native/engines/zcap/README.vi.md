@@ -18,7 +18,7 @@ Không có bước nào được giao cho chương trình bên ngoài: không d�
 | Chụp trên Wayland | `wl_output` + `org.freedesktop.portal.Screenshot` |
 | Clipboard | `arboard` (data-control trên Wayland, selection trên X11) |
 | Clipboard / chuyển file trong Flatpak | `org.freedesktop.portal.FileTransfer` |
-| Backend OCR | `zocr-host`, được tìm cạnh binary |
+| Backend OCR | `zocr-host`, nạp từ `../ocr/zocr-host` cạnh helper |
 | Định dạng đầu ra | PNG |
 
 ## Vai trò trong zalo-for-linux
@@ -255,12 +255,7 @@ Lần đọc hết hạn sau 500 ms và trả danh sách rỗng.
 
 ## OCR
 
-`zocr-host` được tìm ở các vị trí sau, theo thứ tự:
-
-1. `$ZCAP_OCR_DIR`
-2. `<thư mục binary>/../ocr`
-3. `<thư mục binary>/ocr`
-4. `<gốc tài nguyên>/ocr` và `ocr` của thư mục cha, với mọi gốc tài nguyên
+`zocr-host` được nạp từ một đường dẫn duy nhất: `<thư mục binary>/../ocr/zocr-host` (với helper đã triển khai: `app/native/ocr/zocr-host`).
 
 Một yêu cầu ghi vùng chọn đã cắt ra PNG tạm, chạy `zocr-host` với thư mục đó làm thư mục làm việc và một `ZOCR_AUTH_TOKEN` mới, ghi độ dài token và token, rồi gửi một khung nhận dạng file chứa đường dẫn PNG và định dạng. Phản hồi là khung JSON có các giá trị `result.lines[].text` được nối bằng xuống dòng. Host bị kill và file tạm bị xóa sau đó; yêu cầu hết hạn sau 30 giây.
 
@@ -293,17 +288,11 @@ Chỉ các lần chuyển trạng thái được gửi. Nếu logind hoặc prox
 
 ## Tài nguyên, font và theme
 
-Các gốc tài nguyên được tìm theo thứ tự:
+Tài nguyên nằm trong một thư mục duy nhất: `<thư mục binary>/assets`.
 
-1. `$ZCAP_ASSETS_DIR`, `$ZCAP_ASSET_DIR` (có và không có hậu tố `assets/`)
-2. `<thư mục binary>/assets`, `<thư mục binary>/../assets`, `<thư mục binary>/../screenshot-assets`, `<thư mục binary>/../../screenshot-assets`, `<thư mục binary>/../../assets`
-3. `/usr/share/zcap`, `/usr/local/share/zcap`, `/opt/zcap`
-4. `$XDG_DATA_HOME/zcap`, hoặc `~/.local/share/zcap`
-5. Thư mục `assets/` của crate và `screenshot-assets/` của workspace khi phát triển
+Icon được đọc từ `assets/icons` theo đúng tên file mà lớp phủ dùng: bộ icon của helper macOS `light-*-icon.svg`, `ocr.svg`, `zoom-in.svg`, `Close.svg` và `zalo.ico`.
 
-Icon được tìm trong `icons/` của mỗi gốc và có thể ghi đè bằng `$ZCAP_ICON_DIR`. Helper tìm bộ icon của helper Windows, gồm `light-*-icon.svg`, `ocr.svg`, `zoom-in.svg` và `Close.svg`.
-
-Font được đọc từ `fonts/` và `ui/fonts/` của mỗi gốc (ghi đè: `$ZCAP_FONT_DIR`). Lớp phủ dùng các mặt Segoe UI Variable đi kèm; chú thích dùng `Segoe-UI-Variable-Static-Text.ttf` và lùi về font sans-serif của hệ thống. Bộ trích lúc build yêu cầu `fonts/Segoe-UI-Variable-Static-Small.ttf`, `icons/ocr.svg` và `msc_icons/crop-icon.svg`, và báo lỗi nếu helper của Zalo không còn cung cấp chúng.
+Font được đọc từ `assets/fonts`: hai mặt Segoe UI Text cho giao diện lớp phủ; chú thích dùng `Segoe-UI-Variable-Static-Text.ttf` và lùi về font sans-serif của hệ thống. Bộ trích lúc build yêu cầu `fonts/Segoe-UI-Variable-Static-Small.ttf`, `icons/ocr.svg` và `msc_icons/crop-icon.svg`, và báo lỗi nếu helper của Zalo không còn cung cấp chúng.
 
 ## Ghi log
 
@@ -321,30 +310,24 @@ Khởi động ghi tham số; chụp, clipboard, OCR, lưu, giới hạn cuộn,
 
 | Biến | Mục đích |
 |---|---|
-| `ZCAP_ASSETS_DIR`, `ZCAP_ASSET_DIR` | Gốc tài nguyên bổ sung. |
-| `ZCAP_ICON_DIR` | Ghi đè thư mục icon. |
-| `ZCAP_FONT_DIR` | Ghi đè thư mục font. |
-| `ZCAP_OCR_DIR` | Thư mục chứa `zocr-host`. |
-| `ZCAP_GPU_GL` | `1` giữ backend OpenGL thay vì tắt nó trên các driver Vulkan được bảo trì. |
-| `ZCAP_GPU_PREF` | `default` bỏ qua hoàn toàn bộ lọc GPU của compositor. |
-| `ZCAP_GPU_PREPARED` | Dấu nội bộ đặt khi re-exec vì GPU; ngăn lặp. |
+| `ZCAP_GPU_PREF` | `default` bỏ qua bước re-exec OpenGL, nên Vulkan vẫn khả dụng. |
+| `ZCAP_GPU_PREPARED` | Dấu nội bộ đặt khi re-exec OpenGL; ngăn lặp. |
 | `ZCAP_FLATPAK` | `1` buộc dùng đường clipboard/portal của Flatpak. |
 | `ZCAP_PARENT_PID` | `--overlay` thoát khi tiến trình này biến mất. |
 | `MALLOC_TRIM_THRESHOLD_` | Đặt thành `65536` khi re-exec nếu chưa có, để bộ đệm tải lên được trả về kernel sớm hơn. |
-| `ZED_DEVICE_ID`, `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `__EGL_VENDOR_LIBRARY_FILENAMES` | Được đặt nội bộ khi re-exec vì GPU; không phải thiết lập người dùng. |
+| `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `__EGL_VENDOR_LIBRARY_FILENAMES` | Được đặt nội bộ khi re-exec OpenGL; không phải thiết lập người dùng. |
 
 ## Chọn GPU
 
-Trước khi GPUI tạo instance wgpu, helper hỏi compositor Wayland `main_device` của linux-dmabuf, ánh xạ thiết bị DRM vào `/sys`, đọc vendor, device ID và driver, rồi re-exec chính nó với:
+OpenGL là backend duy nhất được dùng. Trước khi GPUI tạo instance wgpu, helper re-exec chính nó với:
 
-- `VK_ICD_FILENAMES` / `VK_DRIVER_FILES` cho driver đó,
-- `ZED_DEVICE_ID` cho thiết bị,
-- file EGL vendor tương ứng,
+- `VK_ICD_FILENAMES` / `VK_DRIVER_FILES` trỏ tới một file không tồn tại, nên loader Vulkan không tìm thấy driver và wgpu không liệt kê adapter Vulkan nào,
+- `__EGL_VENDOR_LIBRARY_FILENAMES` với Mesa đứng đầu, nên GPU tích hợp Intel/AMD được liệt kê trước GPU rời NVIDIA và thiết bị llvmpipe của Mesa vẫn có mặt. Danh sách có sẵn, ví dụ danh sách Flatpak cung cấp cho extension GL của host, được giữ lại và sắp xếp lại; nếu không có thì dùng `/usr/share/glvnd/egl_vendor.d`,
 - `MALLOC_TRIM_THRESHOLD_=65536` khi chưa được đặt.
 
-Trên các driver Vulkan được bảo trì (`i915`/`xe`, `amdgpu`/`radeon`, `nvidia`/`nvidia-drm`), một tiến trình con `--gpu-check` thử tạo Vulkan instance và device chỉ với ICD của GPU đó. Nếu thành công, backend GL dư thừa bị tắt bằng cách trỏ EGL tới một file vendor không tồn tại, nên trình biên dịch LLVM của Mesa và driver của GPU kia không bao giờ được map; helper đang render giữ dưới 50 MB. Nếu Vulkan không tạo được device, bước re-exec giữ GL bật và thêm ICD lavapipe khi đã cài, để wgpu lần lượt fallback sang OpenGL rồi software render (lavapipe hoặc llvmpipe). Các driver khác (Panfrost/Panthor, msm/freedreno, v3d/vc4, etnaviv, lima, PowerVR và phương án dự phòng theo vendor) giữ GL mà không dò.
+GPUI thử adapter theo thứ tự (rời, tích hợp, khác, rồi CPU). Nếu thiết bị GL phần cứng không tạo được surface hoặc device, nó chọn adapter phần mềm llvmpipe, nên lớp phủ vẫn render khi driver GL phần cứng lỗi. Hệ thống không có thư mục EGL vendor giữ đường tìm EGL mặc định.
 
-Việc dò dựa trên số thiết bị DRM và sysfs, không dựa trên kiến trúc, nên cũng hoạt động trên aarch64. Nếu không dò được, helper khởi động bình thường.
+Bước re-exec chỉ chạy cho chế độ helper và `--overlay`, và không chạy khi `ZCAP_GPU_PREPARED` đã được đặt. `ZCAP_GPU_PREF=default` bỏ qua hoàn toàn.
 
 ## Bố cục mã nguồn
 
@@ -355,16 +338,16 @@ Việc dò dựa trên số thiết bị DRM và sysfs, không dựa trên kiế
 | `session/` | Vòng lặp stdin, điều phối lệnh, worker chụp, phiên cuộn. |
 | `session/scroll.rs` | Giới hạn trang, phát hiện chồng lấn và ghép dọc. |
 | `capture/` | Dò màn hình (XRandR/`wl_output`), chụp qua portal, chia tỉ lệ và cắt vùng. |
-| `gpu.rs` | Dò GPU của compositor và re-exec với bộ lọc driver. |
+| `gpu.rs` | Re-exec OpenGL và danh sách EGL vendor. |
 | `ui/` | Trạng thái lớp phủ, tích hợp cửa sổ, theme, icon, chuỗi, tooltip, kính lúp, thanh công cụ, thanh thao tác, phím tắt. |
 | `ui/overlay.rs` | Máy trạng thái tương tác, vẽ trực tiếp, sửa văn bản, xuất ảnh. |
 | `annotate/` | Mô hình chú thích, cắt ảnh, vẽ trên CPU và mosaic. |
 | `clipboard/` | Thread clipboard, thao tác ảnh/văn bản/file, đường token Flatpak. |
 | `save/` | Phân giải thư mục Pictures XDG, hộp thoại lưu portal, đường dẫn tạm chuyển tiếp, ghi PNG. |
-| `ocr/` | Dò `zocr-host` và client có khung. |
+| `ocr/` | Đường dẫn `zocr-host` và client có khung. |
 | `filetransfer/` | Phân giải token FileTransfer của portal. |
 | `os_events/` | Bộ theo dõi khóa/ngủ của logind. |
-| `assets.rs` | Tìm gốc tài nguyên. |
+| `assets.rs` | Đường dẫn tài nguyên đã triển khai. |
 | `font/` | Nạp font UI/chú thích đi kèm và lùi về font hệ thống. |
 | `log/` | Logger ghi mốc thời gian, mức và thông điệp ra file và stderr. |
 
@@ -400,7 +383,7 @@ cargo test -p zcap
 app/native/zcap/zcap --selftest
 ```
 
-Unit test bao phủ đóng khung và phân tích giao thức, ánh xạ tùy chọn chụp, giải mã số thiết bị GPU và phân loại driver, giải mã URI clipboard, giải mã URI lưu, chồng lấn và giới hạn cuộn, vẽ chú thích và bảng phím tắt. Selftest kiểm tra tài nguyên đã triển khai, các dấu khung phản hồi, phép cắt ảnh chú thích và giá trị mặc định của tùy chọn.
+Unit test bao phủ đóng khung và phân tích giao thức, ánh xạ tùy chọn chụp, giải mã URI clipboard, giải mã URI lưu, chồng lấn và giới hạn cuộn, vẽ chú thích và bảng phím tắt. Selftest kiểm tra tài nguyên đã triển khai, các dấu khung phản hồi, phép cắt ảnh chú thích và giá trị mặc định của tùy chọn.
 
 ## Giới hạn và lưu ý hành vi
 
@@ -409,5 +392,5 @@ Unit test bao phủ đóng khung và phân tích giao thức, ánh xạ tùy ch�
 - Yêu cầu chụp khi lớp phủ đang mở bị bỏ qua.
 - Chụp cuộn giới hạn 200 trang / 60.000 px.
 - Enter ở numpad hành xử như Return vì GPUI không phân biệt được.
-- OCR cần `zocr-host` cạnh helper hoặc trong một thư mục OCR được tìm; nếu không, thao tác OCR không khả dụng.
-- Icon và font không nhúng trong binary; chúng phải được triển khai cạnh binary hoặc cung cấp qua các biến môi trường tài nguyên.
+- OCR cần `zocr-host` tại `<thư mục binary>/../ocr/zocr-host`; nếu không, thao tác OCR không khả dụng.
+- Icon và font không nhúng trong binary; triển khai chúng cạnh binary trong `<thư mục binary>/assets`.

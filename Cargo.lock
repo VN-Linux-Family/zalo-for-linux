@@ -8188,7 +8188,6 @@ dependencies = [
  "smallvec",
  "wayland-client",
  "wayland-protocols",
- "wgpu",
  "wl-clipboard-rs",
  "x11rb",
 ]

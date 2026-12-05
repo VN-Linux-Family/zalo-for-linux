@@ -17,7 +17,6 @@ const FILES: &[(&str, &str)] = &[
     ("line", "light-line-icon.svg"),
     ("blur", "light-blur-icon.svg"),
     ("undo", "light-undo-icon.svg"),
-    ("redo", "redo-icon.svg"),
     ("ocr", "ocr.svg"),
     ("cancel", "light-cancel-icon.svg"),
     ("forward", "light-forward-icon.svg"),
@@ -37,20 +36,11 @@ pub struct Icons {
 impl Icons {
     #[must_use]
     pub fn discover(exe_dir: &Path) -> Self {
-        let mut roots: Vec<PathBuf> = crate::assets::roots(exe_dir)
-            .into_iter()
-            .map(|root| root.join("icons"))
-            .collect();
-        if let Some(dir) = crate::assets::env_dir("ZCAP_ICON_DIR") {
-            roots.insert(0, dir);
-        }
+        let dir = crate::assets::root(exe_dir).join("icons");
         let mut paths = HashMap::new();
         for (name, file) in FILES {
-            if let Some(path) = roots
-                .iter()
-                .map(|root| root.join(file))
-                .find(|p| p.is_file())
-            {
+            let path = dir.join(file);
+            if path.is_file() {
                 paths.insert(*name, path);
             }
         }

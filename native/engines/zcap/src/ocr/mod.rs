@@ -19,24 +19,9 @@ pub struct OcrClient {
 impl OcrClient {
     #[must_use]
     pub fn discover(exe_dir: &Path) -> Option<Self> {
-        let mut dirs = Vec::new();
-        if let Some(dir) = crate::assets::env_dir("ZCAP_OCR_DIR") {
-            dirs.push(dir);
-        }
-        if let Some(parent) = exe_dir.parent() {
-            dirs.push(parent.join("ocr"));
-        }
-        dirs.push(exe_dir.join("ocr"));
-        for root in crate::assets::roots(exe_dir) {
-            dirs.push(root.join("ocr"));
-            if let Some(parent) = root.parent() {
-                dirs.push(parent.join("ocr"));
-            }
-        }
-        dirs.into_iter().find_map(|dir| {
-            let host = dir.join("zocr-host");
-            host.is_file().then_some(Self { host, dir })
-        })
+        let dir = exe_dir.parent()?.join("ocr");
+        let host = dir.join("zocr-host");
+        host.is_file().then_some(Self { host, dir })
     }
 
     pub fn recognize(&self, image: &image::RgbaImage) -> Result<String> {

@@ -79,11 +79,7 @@ fn run() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    if args.iter().any(|arg| arg == "--gpu-check") {
-        std::process::exit(i32::from(!gpu::vulkan_available()));
-    }
-
-    gpu::prefer_compositor_gpu(&args);
+    gpu::prefer_opengl(&args);
     let log_dir = (args.first().is_some_and(|arg| arg == "zalo2017"))
         .then(|| args.get(1).cloned())
         .flatten()
@@ -192,6 +188,7 @@ struct Preloaded {
     ui_font: String,
     text_font: Option<Arc<FontArc>>,
     ocr_client: Option<ocr::OcrClient>,
+    window_icon: Option<Arc<RgbaImage>>,
     theme: ui::theme::Theme,
 }
 
@@ -201,6 +198,7 @@ fn preload_assets(exe_dir: &Path) -> Preloaded {
     let ui_font = font::ui_family(&fonts).unwrap_or_else(|| "sans-serif".to_owned());
     let text_font = font::load_text_font(exe_dir);
     let ocr_client = ocr::OcrClient::discover(exe_dir);
+    let window_icon = load_window_icon(exe_dir);
     let theme = ui::theme::Theme::dark();
     Preloaded {
         icons,
@@ -208,6 +206,7 @@ fn preload_assets(exe_dir: &Path) -> Preloaded {
         ui_font,
         text_font,
         ocr_client,
+        window_icon,
         theme,
     }
 }
@@ -224,7 +223,6 @@ fn run_ui(
     first: UiCommand,
 ) {
     os_events::spawn(writer.clone());
-    let window_icon = load_window_icon(exe_dir);
     let preload_dir = exe_dir.to_path_buf();
     let preload = std::thread::Builder::new()
         .name("zcap-preload".into())
@@ -241,6 +239,7 @@ fn run_ui(
                 ui_font,
                 text_font,
                 ocr_client,
+                window_icon,
                 theme,
             } = preload
                 .and_then(|handle| handle.join().ok())
@@ -294,7 +293,7 @@ fn run_ui(
                                 ocr: ocr_client.clone(),
                                 theme,
                             };
-                            match open_overlay(cx, &monitor, window_icon.as_ref(), &base, &config) {
+                            match open_overlay(cx, &monitor, window_icon.as_ref(), base, config) {
                                 Ok(handle) => {
                                     window = Some(handle);
                                     cx.update(|cx| cx.activate(true));
@@ -319,26 +318,26 @@ fn run_ui(
 fn open_overlay_window(
     cx: &gpui::AsyncApp,
     options: WindowOptions,
-    base: &RgbaImage,
-    config: &dyn Fn(RgbaImage) -> Config,
+    base: RgbaImage,
+    config: impl FnOnce(RgbaImage) -> Config,
 ) -> anyhow::Result<WindowHandle<Overlay>> {
     cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| Overlay::new(cx, config(base.clone())));
+        let view = cx.new(|cx| Overlay::new(cx, config(base)));
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
         view
     })
 }
 
-/// Open the overlay window. Hardware Vulkan is selected by the GPU re-exec
-/// when it works; otherwise that re-exec already enabled OpenGL and the
-/// software drivers before this process started.
+/// Open the overlay window. The GPU re-exec already removed Vulkan and enabled
+/// every EGL vendor, so this process renders through OpenGL with llvmpipe as
+/// the software fallback.
 fn open_overlay(
     cx: &gpui::AsyncApp,
     monitor: &MonitorInfo,
     icon: Option<&Arc<RgbaImage>>,
-    base: &RgbaImage,
-    config: &dyn Fn(RgbaImage) -> Config,
+    base: RgbaImage,
+    config: impl FnOnce(RgbaImage) -> Config,
 ) -> anyhow::Result<WindowHandle<Overlay>> {
     let opened_at = std::time::Instant::now();
     let handle = open_overlay_window(cx, overlay_options(monitor, icon), base, config)?;
@@ -410,7 +409,7 @@ fn run_overlay(dir: &Path) -> anyhow::Result<()> {
                     ocr: ocr.clone(),
                     theme,
                 };
-                match open_overlay(cx, &monitor, window_icon.as_ref(), &base, &make_config) {
+                match open_overlay(cx, &monitor, window_icon.as_ref(), base, make_config) {
                     Ok(_) => cx.update(|cx| cx.activate(true)),
                     Err(error) => {
                         log::error(format!("open overlay failed: {error:#}"));
@@ -426,9 +425,6 @@ fn run_overlay(dir: &Path) -> anyhow::Result<()> {
 }
 
 fn load_window_icon(exe_dir: &Path) -> Option<Arc<RgbaImage>> {
-    if let Some(icon) = assets::parent_window_icon() {
-        return Some(Arc::new(icon));
-    }
     let path = assets::window_icon(exe_dir)?;
     match image::open(&path) {
         Ok(icon) => Some(Arc::new(icon.to_rgba8())),
@@ -454,6 +450,8 @@ fn overlay_options(monitor: &MonitorInfo, icon: Option<&Arc<RgbaImage>>) -> Wind
         ),
     );
     WindowOptions {
+        // On X11 the overlay requests fullscreen itself through EWMH. GPUI's
+        // toggle_fullscreen() disturbs the XIM focus, so keep it windowed here.
         window_bounds: Some(if capture::is_wayland() {
             WindowBounds::Fullscreen(bounds)
         } else {

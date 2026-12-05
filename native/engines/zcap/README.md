@@ -18,7 +18,7 @@ Nothing is delegated to external programs: no screenshot utility, no `xclip`/`wl
 | Wayland capture | `wl_output` + `org.freedesktop.portal.Screenshot` |
 | Clipboard | `arboard` (Wayland data-control, X11 selection) |
 | Clipboard / file transfer in Flatpak | `org.freedesktop.portal.FileTransfer` |
-| OCR backend | `zocr-host`, discovered beside the binary |
+| OCR backend | `zocr-host`, loaded from `../ocr/zocr-host` beside the helper |
 | Output format | PNG |
 
 ## Role in zalo-for-linux
@@ -255,12 +255,7 @@ The read times out after 500 ms and returns an empty list.
 
 ## OCR
 
-`zocr-host` is discovered in these locations, in order:
-
-1. `$ZCAP_OCR_DIR`
-2. `<binary dir>/../ocr`
-3. `<binary dir>/ocr`
-4. `<asset root>/ocr` and its parent's `ocr`, for every asset root
+`zocr-host` is loaded from one path: `<binary dir>/../ocr/zocr-host` (for the deployed helper, `app/native/ocr/zocr-host`).
 
 A request writes the cropped selection to a temporary PNG, starts `zocr-host` with that directory as its working directory and a fresh `ZOCR_AUTH_TOKEN`, writes the token length and token, then sends one file-recognition frame with the PNG path and format. The reply is a JSON frame whose `result.lines[].text` values are joined with newlines. The host is killed and the temporary file removed afterwards; the request times out after 30 seconds.
 
@@ -293,17 +288,11 @@ Only transitions are sent. If logind or its manager/session proxy is unavailable
 
 ## Assets, fonts and theme
 
-Asset roots are searched in this order:
+Assets live in one directory: `<binary dir>/assets`.
 
-1. `$ZCAP_ASSETS_DIR`, `$ZCAP_ASSET_DIR` (with and without an `assets/` suffix)
-2. `<binary dir>/assets`, `<binary dir>/../assets`, `<binary dir>/../screenshot-assets`, `<binary dir>/../../screenshot-assets`, `<binary dir>/../../assets`
-3. `/usr/share/zcap`, `/usr/local/share/zcap`, `/opt/zcap`
-4. `$XDG_DATA_HOME/zcap`, or `~/.local/share/zcap`
-5. The crate's own `assets/` and the workspace `screenshot-assets/` during development
+Icons are read from `assets/icons` by the exact filenames the overlay uses: the macOS helper set `light-*-icon.svg`, `ocr.svg`, `zoom-in.svg`, `Close.svg` and `zalo.ico`.
 
-Icons are looked up in each root's `icons/` and can be overridden with `$ZCAP_ICON_DIR`. The helper looks up the Windows helper icon set, including `light-*-icon.svg`, `ocr.svg`, `zoom-in.svg` and `Close.svg`.
-
-Fonts are read from each root's `fonts/` and `ui/fonts/` (override: `$ZCAP_FONT_DIR`). The overlay uses the bundled Segoe UI Variable faces; the annotation text uses `Segoe-UI-Variable-Static-Text.ttf` and falls back to the system sans-serif face. The build-time extractor requires `fonts/Segoe-UI-Variable-Static-Small.ttf`, `icons/ocr.svg` and `msc_icons/crop-icon.svg`, and fails if Zalo's helper no longer provides them.
+Fonts are read from `assets/fonts`: the two Segoe UI Text faces for the overlay UI; the annotation text uses `Segoe-UI-Variable-Static-Text.ttf` and falls back to the system sans-serif face. The build-time extractor requires `fonts/Segoe-UI-Variable-Static-Small.ttf`, `icons/ocr.svg` and `msc_icons/crop-icon.svg`, and fails if Zalo's helper no longer provides them.
 
 ## Logging
 
@@ -321,30 +310,24 @@ Startup logs the arguments; capture, clipboard, OCR, save, scroll limits, unknow
 
 | Variable | Purpose |
 |---|---|
-| `ZCAP_ASSETS_DIR`, `ZCAP_ASSET_DIR` | Extra asset roots. |
-| `ZCAP_ICON_DIR` | Icon directory override. |
-| `ZCAP_FONT_DIR` | Font directory override. |
-| `ZCAP_OCR_DIR` | Directory containing `zocr-host`. |
-| `ZCAP_GPU_GL` | `1` keeps the OpenGL backend instead of disabling it on maintained Vulkan drivers. |
-| `ZCAP_GPU_PREF` | `default` skips the compositor-GPU filter entirely. |
-| `ZCAP_GPU_PREPARED` | Internal marker set on the GPU re-exec; prevents a loop. |
+| `ZCAP_GPU_PREF` | `default` skips the OpenGL re-exec, leaving Vulkan available. |
+| `ZCAP_GPU_PREPARED` | Internal marker set on the OpenGL re-exec; prevents a loop. |
 | `ZCAP_FLATPAK` | `1` forces the Flatpak clipboard/portal path. |
 | `ZCAP_PARENT_PID` | `--overlay` exits when this process disappears. |
 | `MALLOC_TRIM_THRESHOLD_` | Set to `65536` on re-exec when unset, so freed upload buffers return to the kernel sooner. |
-| `ZED_DEVICE_ID`, `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `__EGL_VENDOR_LIBRARY_FILENAMES` | Set internally on the GPU re-exec; not user settings. |
+| `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `__EGL_VENDOR_LIBRARY_FILENAMES` | Set internally on the OpenGL re-exec; not user settings. |
 
 ## GPU selection
 
-Before GPUI creates its wgpu instance, the helper asks the Wayland compositor for the linux-dmabuf `main_device`, maps the DRM device to `/sys`, reads its vendor, device ID and driver, and re-executes itself with:
+OpenGL is the only backend used. Before GPUI creates its wgpu instance, the helper re-executes itself with:
 
-- `VK_ICD_FILENAMES` / `VK_DRIVER_FILES` for that driver,
-- `ZED_DEVICE_ID` for the device,
-- the matching EGL vendor file,
+- `VK_ICD_FILENAMES` / `VK_DRIVER_FILES` pointed at a missing file, so the Vulkan loader finds no driver and wgpu enumerates no Vulkan adapter,
+- `__EGL_VENDOR_LIBRARY_FILENAMES` with Mesa first, so Intel/AMD integrated GPUs are enumerated before a discrete NVIDIA device and Mesa's llvmpipe device stays available. An existing list, such as the one Flatpak provides for host GL extensions, is kept and reordered; otherwise `/usr/share/glvnd/egl_vendor.d` is used,
 - `MALLOC_TRIM_THRESHOLD_=65536` when it is not already set.
 
-On maintained Vulkan drivers (`i915`/`xe`, `amdgpu`/`radeon`, `nvidia`/`nvidia-drm`) a `--gpu-check` child process first tries a Vulkan instance and device with only that GPU's ICD. If it succeeds, the redundant GL backend is disabled by pointing EGL at a nonexistent vendor file, so Mesa's LLVM compiler and the other GPU's drivers are never mapped; this keeps the rendered helper under 50 MB. If Vulkan cannot create a device, the GPU re-exec keeps GL enabled and appends the lavapipe ICD when it is installed, so wgpu falls back to OpenGL and then to software rendering (lavapipe or llvmpipe). Other drivers (Panfrost/Panthor, msm/freedreno, v3d/vc4, etnaviv, lima, PowerVR and vendor fallbacks) keep GL enabled without probing.
+GPUI tests adapters in order (discrete, integrated, other, then CPU). If the hardware GL device cannot create a surface or device, it selects the llvmpipe software adapter instead, so the overlay still renders when the hardware GL driver fails. Systems without an EGL vendor directory keep the default EGL search path.
 
-Detection is based on DRM device numbers and sysfs, not on architecture, so it also works on aarch64. If probing fails, the helper starts normally.
+The re-exec runs only for helper and `--overlay` modes, and not when `ZCAP_GPU_PREPARED` is set. `ZCAP_GPU_PREF=default` skips it entirely.
 
 ## Source layout
 
@@ -355,16 +338,16 @@ Detection is based on DRM device numbers and sysfs, not on architecture, so it a
 | `session/` | stdin loop, command dispatch, capture worker, scrolling session. |
 | `session/scroll.rs` | Page limits, overlap detection and vertical stitching. |
 | `capture/` | Monitor discovery (XRandR/`wl_output`), portal screenshot, region scaling and cropping. |
-| `gpu.rs` | Compositor GPU probe and driver-filtered re-exec. |
+| `gpu.rs` | OpenGL re-exec and EGL vendor list. |
 | `ui/` | Overlay state, window integration, theme, icons, strings, tooltips, loupe, toolbar, action bar, shortcuts. |
 | `ui/overlay.rs` | Interaction state machine, live rendering, text editing, export. |
 | `annotate/` | Annotation model, crop, CPU rasterisation and mosaic. |
 | `clipboard/` | Clipboard thread, image/text/file operations, Flatpak token path. |
 | `save/` | XDG Pictures resolution, portal save dialog, temporary forward paths, PNG writing. |
-| `ocr/` | `zocr-host` discovery and framed client. |
+| `ocr/` | `zocr-host` path and framed client. |
 | `filetransfer/` | Portal FileTransfer token resolution. |
 | `os_events/` | logind lock/suspend watcher. |
-| `assets.rs` | Asset root search. |
+| `assets.rs` | Deployed asset paths. |
 | `font/` | Bundled UI/annotation font loading and system fallback. |
 | `log/` | timestamped level/message file and stderr logger. |
 
@@ -400,7 +383,7 @@ cargo test -p zcap
 app/native/zcap/zcap --selftest
 ```
 
-The unit tests cover protocol framing and request parsing, capture option mapping, GPU device-number decoding and driver classification, clipboard URI decoding, save URI decoding, scrolling overlap and limits, annotation rasterisation and the shortcut map. The selftest verifies the deployed assets, response markers, annotation cropping and option defaults.
+The unit tests cover protocol framing and request parsing, capture option mapping, clipboard URI decoding, save URI decoding, scrolling overlap and limits, annotation rasterisation and the shortcut map. The selftest verifies the deployed assets, response markers, annotation cropping and option defaults.
 
 ## Limits and behaviour notes
 
@@ -409,5 +392,5 @@ The unit tests cover protocol framing and request parsing, capture option mappin
 - A capture requested while the overlay is already open is ignored.
 - Scrolling is capped at 200 pages / 60,000 px.
 - Numpad Enter behaves like Return because GPUI does not distinguish it.
-- OCR needs `zocr-host` beside the helper or in one of the searched OCR directories; otherwise OCR actions are unavailable.
-- Icons and fonts are not embedded in the binary; they must be deployed beside it or supplied through the asset environment variables.
+- OCR needs `zocr-host` at `<binary dir>/../ocr/zocr-host`; otherwise OCR actions are unavailable.
+- Icons and fonts are not embedded in the binary; deploy them beside it in `<binary dir>/assets`.

@@ -1,61 +1,26 @@
 //! Fonts loaded from the deployment folder beside the binary.
 
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::Path, sync::Arc};
 
 use ab_glyph::FontArc;
 
-fn font_dirs(exe_dir: &Path) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(dir) = crate::assets::env_dir("ZCAP_FONT_DIR") {
-        dirs.push(dir);
-    }
-    for root in crate::assets::roots(exe_dir) {
-        dirs.push(root.join("fonts"));
-        dirs.push(root.join("ui/fonts"));
-    }
-    dirs
-}
+const UI_FACES: &[&str] = &[
+    "Segoe-UI-Variable-Static-Text.ttf",
+    "Segoe-UI-Variable-Static-Text-Semibold.ttf",
+];
+const TEXT_FACE: &str = "Segoe-UI-Variable-Static-Text.ttf";
 
-fn font_files(exe_dir: &Path) -> Vec<PathBuf> {
-    let mut files = BTreeMap::new();
-    for dir in font_dirs(exe_dir) {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|ext| ext == "ttf")
-                && let Some(name) = path.file_name()
-            {
-                files.entry(name.to_owned()).or_insert(path);
-            }
-        }
-    }
-    files.into_values().collect()
-}
-
-fn is_ui_face(path: &Path) -> bool {
-    let name = path
-        .file_name()
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    [
-        "Segoe-UI-Variable-Static-Text.ttf",
-        "Segoe-UI-Variable-Static-Text-Semibold.ttf",
-    ]
-    .contains(&name.as_str())
+fn font_path(exe_dir: &Path, name: &str) -> Option<std::path::PathBuf> {
+    let path = crate::assets::root(exe_dir).join("fonts").join(name);
+    path.is_file().then_some(path)
 }
 
 /// Register the bundled Segoe UI faces the overlay actually uses.
 #[must_use]
 pub fn load_ui_fonts(exe_dir: &Path) -> Vec<Vec<u8>> {
-    font_files(exe_dir)
-        .into_iter()
-        .filter(|path| is_ui_face(path))
-        .filter_map(|path| std::fs::read(path).ok())
+    UI_FACES
+        .iter()
+        .filter_map(|name| std::fs::read(font_path(exe_dir, name)?).ok())
         .collect()
 }
 
@@ -88,21 +53,7 @@ pub fn ui_family(fonts: &[Vec<u8>]) -> Option<String> {
 /// A normal text face for annotations. Zalo bundles Segoe UI; the system sans
 /// face is the fallback when assets are missing.
 pub fn load_text_font(exe_dir: &Path) -> Option<Arc<FontArc>> {
-    let files = font_files(exe_dir);
-    let preferred = files
-        .iter()
-        .find(|path| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy() == "Segoe-UI-Variable-Static-Text.ttf")
-        })
-        .or_else(|| {
-            files.iter().find(|path| {
-                path.file_name()
-                    .is_some_and(|name| name.to_string_lossy().contains("-Text"))
-            })
-        })
-        .cloned();
-    if let Some(path) = preferred
+    if let Some(path) = font_path(exe_dir, TEXT_FACE)
         && let Ok(bytes) = std::fs::read(path)
         && let Ok(font) = FontArc::try_from_vec(bytes)
     {
