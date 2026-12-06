@@ -71,14 +71,14 @@ File nhị phân sau khi biên dịch sẽ nằm tại:
 
 1. **Tạo cấu trúc thư mục** — sao chép một addon có sẵn làm mẫu:
 
-   ```bash
-   cp -r native/addons/db-cross-v4 native/addons/<new-addon>
-   ```
+    ```bash
+    cp -r native/addons/db-cross-v4 native/addons/<new-addon>
+    ```
 
 2. **Cập nhật các file tĩnh**:
-   - `binding.gyp` — đổi `target_name` và `sources`
-   - `package.json` — đổi `name` và `description`
-   - `src/main.cc` — thay bằng phần cài đặt C++ của bạn
+    - `binding.gyp` — đổi `target_name` và `sources`
+    - `package.json` — đổi `name` và `description`
+    - `src/main.cc` — thay bằng phần cài đặt C++ của bạn
 
 3. **Cập nhật `README.md`** — mô tả addon làm gì và các lưu ý riêng cho từng nền tảng (nếu có).
 
@@ -95,17 +95,17 @@ File nhị phân sau khi biên dịch sẽ nằm tại:
 - Header phát triển của LZMA (`liblzma-dev`) — cho các addon nén dữ liệu
 
 - **Debian / Ubuntu**:
-  ```bash
-  sudo apt install -y build-essential libssl-dev liblzma-dev clang libclang-dev llvm
-  ```
+    ```bash
+    sudo apt install -y build-essential libssl-dev liblzma-dev clang libclang-dev llvm
+    ```
 - **Arch Linux**:
-  ```bash
-  sudo pacman -S base-devel openssl xz clang llvm
-  ```
+    ```bash
+    sudo pacman -S base-devel openssl xz clang llvm
+    ```
 - **Fedora / RHEL**:
-  ```bash
-  sudo dnf install @development-tools openssl-devel xz-devel clang llvm
-  ```
+    ```bash
+    sudo dnf install @development-tools openssl-devel xz-devel clang llvm
+    ```
 
 ## Mã nguồn hay file nhị phân
 

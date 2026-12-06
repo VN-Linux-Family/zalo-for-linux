@@ -110,6 +110,7 @@ Checklist trước khi mở PR:
 ## Báo cáo lỗi
 
 Kèm theo:
+
 - Phiên bản và biến thể (Original hoặc ZaDark), cùng cách bạn cài (AppImage, am, Gear Lever, NixOS, AUR);
 - Distro và phiên bản kernel;
 - Desktop environment và display server (X11 hay Wayland);
@@ -131,13 +132,13 @@ Chúng mình hoan nghênh việc sử dụng các công cụ AI một cách có 
 
 Dự án này hoan nghênh các nỗ lực dịch ngược (RE) và Reverse Engineer Anything (REA) để giúp tích hợp lại các native addon hoặc khắc phục issue. Tuy nhiên, để bảo vệ dự án khỏi việc nhiễm mã độc quyền và các rủi ro pháp lý, các nguyên tắc nghiêm ngặt sau đây phải được tuân thủ:
 
-- **Môi trường phòng sạch (clean room):** 
-  - Các hoạt động RE và REA phải tuân thủ nghiêm ngặt các tiêu chuẩn clean room. Nếu dùng chung một mô hình AI, bạn **bắt buộc** phải bắt đầu một phiên trò chuyện hoàn toàn mới và xóa phiên cũ đi (*khuyến khích sử dụng hai mô hình AI khác nhau để tránh tình trạng nhiễm chéo kiến thức*).
-  - Bên trong thư mục làm việc của bạn, chỉ được phép tồn tại các tài liệu xuất phát từ phiên trò chuyện trước đó.
-  - Khi giai đoạn "bẩn" (code hoặc phân tích thô chưa qua làm sạch sau dịch ngược) kết thúc, toàn bộ các tệp nhị phân và mã nguồn liên quan phải được xóa sạch hoàn toàn để ngăn các mô hình AI xử lý nội dung độc quyền.
+- **Môi trường phòng sạch (clean room):**
+    - Các hoạt động RE và REA phải tuân thủ nghiêm ngặt các tiêu chuẩn clean room. Nếu dùng chung một mô hình AI, bạn **bắt buộc** phải bắt đầu một phiên trò chuyện hoàn toàn mới và xóa phiên cũ đi (_khuyến khích sử dụng hai mô hình AI khác nhau để tránh tình trạng nhiễm chéo kiến thức_).
+    - Bên trong thư mục làm việc của bạn, chỉ được phép tồn tại các tài liệu xuất phát từ phiên trò chuyện trước đó.
+    - Khi giai đoạn "bẩn" (code hoặc phân tích thô chưa qua làm sạch sau dịch ngược) kết thúc, toàn bộ các tệp nhị phân và mã nguồn liên quan phải được xóa sạch hoàn toàn để ngăn các mô hình AI xử lý nội dung độc quyền.
 - **Ghi nhận AI cho REA:** Nếu bất kỳ đoạn code hoặc bản vá nào được tạo ra thông qua REA, bạn phải nêu rõ rằng nó được tạo bởi AI (tham khảo phần [Sử dụng AI](#sử-dụng-ai) ở trên).
-- **Các điều cấm:** 
-  - **TUYỆT ĐỐI CẤM:** Thực hiện REA trong cùng một phiên trò chuyện/phiên chung; sử dụng binary hoặc mã nguồn độc quyền hoặc thuộc "All Rights Reserved" cho mã nguồn sau giai đoạn bẩn; hoặc thực hiện RE bằng cách sao chép trực tiếp mã nguồn. (Nếu mã nguồn gốc mở nhưng bị hạn chế, vui lòng tạo patch `.js` thay thế — xem [phần này](./docs/dev/development.vi.md#thêm-một-bản-vá-mới-adding-a-new-patch)).
+- **Các điều cấm:**
+    - **TUYỆT ĐỐI CẤM:** Thực hiện REA trong cùng một phiên trò chuyện/phiên chung; sử dụng binary hoặc mã nguồn độc quyền hoặc thuộc "All Rights Reserved" cho mã nguồn sau giai đoạn bẩn; hoặc thực hiện RE bằng cách sao chép trực tiếp mã nguồn. (Nếu mã nguồn gốc mở nhưng bị hạn chế, vui lòng tạo patch `.js` thay thế — xem [phần này](./docs/dev/development.vi.md#thêm-một-bản-vá-mới-adding-a-new-patch)).
 - **Thực thi:** Nếu các quy tắc này không được tuân thủ nghiêm ngặt, **Các bạn maintainer phía chúng mình có quyền đóng pull request của bạn ngay lập tức mà không cần thông báo trước.**
 
 ## Code từ các repo khác
@@ -146,33 +147,33 @@ Nếu bạn tích hợp mã nguồn từ một repo khác không sử dụng gi�
 
 - **Nếu là toàn bộ thư mục:** Thêm một file thông báo (vui lòng đặt tên là `LICENSE-<thư-mục>`) ở gốc của thư mục được mang sang:
 
-  ```text
-  This folder is licensed under the BSD 3-Clause LICENSE file at the project root.
+    ```text
+    This folder is licensed under the BSD 3-Clause LICENSE file at the project root.
 
-  --------------------------------------------------------------------------------
+    --------------------------------------------------------------------------------
 
-  ORIGINAL CODE & PORTIONS NOTICE (<giấy-phép-gốc>)
+    ORIGINAL CODE & PORTIONS NOTICE (<giấy-phép-gốc>)
 
-  The original code inside this directory was derived from:
-  <repo> (bạn có thể thêm "now deleted/hidden" nếu liên kết tới repo đã chết)
+    The original code inside this directory was derived from:
+    <repo> (bạn có thể thêm "now deleted/hidden" nếu liên kết tới repo đã chết)
 
-  Copyright (c) 2024-2026 <tên> <email (nếu có)>
+    Copyright (c) 2024-2026 <tên> <email (nếu có)>
 
-  <văn-bản-giấy-phép-gốc>
-  ```
+    <văn-bản-giấy-phép-gốc>
+    ```
 
 - **Nếu là từng file riêng lẻ**: Thêm phần chú thích (comment header) ở ngay đầu file:
 
-  ```text
-  Original copyright
-  This file is derived from: <repo-gốc>
-  Copyright (c) 2026 <tên> <email>
-  Licensed under the <giấy-phép-gốc> License.
-  ---------------------------------------------------------------------------
-  Integration copyright
-  Copyright (c) 2026 doandat943 and Việt Nam Linux Family
-  Licensed under the BSD 3-Clause License.
-  ```
+    ```text
+    Original copyright
+    This file is derived from: <repo-gốc>
+    Copyright (c) 2026 <tên> <email>
+    Licensed under the <giấy-phép-gốc> License.
+    ---------------------------------------------------------------------------
+    Integration copyright
+    Copyright (c) 2026 doandat943 and Việt Nam Linux Family
+    Licensed under the BSD 3-Clause License.
+    ```
 
 - **Kiểm thử & Tính tương thích**: Giống như các đoạn code hay patch có sự hỗ trợ của AI, bạn chịu hoàn toàn trách nhiệm kiểm thử code ngoài để đảm bảo chúng hoạt động trong hệ thống build của chúng mình mà không gây ra lỗi hồi quy hay rò rỉ bộ nhớ.
 - **Ghi rõ nguồn**: Nêu rõ repo nguồn và xuất xứ chính xác trong phần mô tả pull request và lịch sử commit của bạn.

@@ -22,12 +22,12 @@ The supported locales are exactly `vi` and `en`. Do not add another locale witho
 
 ### Responsibility boundaries
 
-| Component | Responsibility |
-|---|---|
-| Zalo | Chooses the active locale. |
-| Language Core | Reads the locale applied by Zalo, emits `LANGUAGE_UPDATE_REQUEST`, and manages registrations within a renderer. |
-| Plugin | Owns its dictionary, translates UI, re-renders on requests, and cleans up its registration. |
-| Main-process relay | Forwards an authenticated locale snapshot to separate plugin windows when required. |
+| Component          | Responsibility                                                                                                  |
+| ------------------ | --------------------------------------------------------------------------------------------------------------- |
+| Zalo               | Chooses the active locale.                                                                                      |
+| Language Core      | Reads the locale applied by Zalo, emits `LANGUAGE_UPDATE_REQUEST`, and manages registrations within a renderer. |
+| Plugin             | Owns its dictionary, translates UI, re-renders on requests, and cleans up its registration.                     |
+| Main-process relay | Forwards an authenticated locale snapshot to separate plugin windows when required.                             |
 
 Do not make Core read dictionaries or choose translated strings on behalf of plugins. Do not translate data that is not plugin UI, such as contact names, filenames, chat content, or verbatim operating-system messages.
 
@@ -35,12 +35,12 @@ Do not make Core read dictionaries or choose translated strings on behalf of plu
 
 `window.ZaloLanguage` is available only in renderers where Language Core has been injected. Identify the process/renderer before implementing integration:
 
-| Plugin surface | Locale source |
-|---|---|
-| UI inside a Zalo renderer with Core | Register directly through `window.ZaloLanguage`. |
-| A separate window created by a plugin | Use the application's existing main-process locale relay; do not assume the window has `window.ZaloLanguage`. |
-| Electron Tray/Menu or UI created in the main process | Use the main-process locale snapshot/callback; do not access `window`. |
-| A plugin with multiple renderers | Distribute the authenticated locale to each renderer; each renderer renders its own dictionary. |
+| Plugin surface                                       | Locale source                                                                                                 |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| UI inside a Zalo renderer with Core                  | Register directly through `window.ZaloLanguage`.                                                              |
+| A separate window created by a plugin                | Use the application's existing main-process locale relay; do not assume the window has `window.ZaloLanguage`. |
+| Electron Tray/Menu or UI created in the main process | Use the main-process locale snapshot/callback; do not access `window`.                                        |
+| A plugin with multiple renderers                     | Distribute the authenticated locale to each renderer; each renderer renders its own dictionary.               |
 
 Do not create another locale transport if the application already has a suitable relay. Before changing code, inspect `plugins/index.js`, `main.js`, the preload, and the relevant plugin lifecycle. Reuse the existing contract; do not copy an IPC channel without verifying its sender, frame, URL, and window ownership.
 
@@ -52,31 +52,31 @@ In a renderer where Core is present, the API is exposed as `window.ZaloLanguage`
 type Locale = 'vi' | 'en';
 
 type LanguageUpdateRequest = Readonly<{
-  type: 'LANGUAGE_UPDATE_REQUEST';
-  requestId: string;
-  locale: Locale;
-  previousLocale: Locale | null;
-  source: 'initial' | 'zalo';
+    type: 'LANGUAGE_UPDATE_REQUEST';
+    requestId: string;
+    locale: Locale;
+    previousLocale: Locale | null;
+    source: 'initial' | 'zalo';
 }>;
 
 type PluginRegistration = {
-  id: string;
-  onLanguageUpdateRequest(request: LanguageUpdateRequest): void | Promise<void>;
+    id: string;
+    onLanguageUpdateRequest(request: LanguageUpdateRequest): void | Promise<void>;
 };
 
 interface ZaloLanguageAPI {
-  getLocale(): Locale | null;
-  getStatus(): Readonly<{
-    ready: boolean;
-    locale: Locale | null;
-    source: string;
-    bridge: 'zalo-locale-bridge' | 'readonly-singleton' | 'unavailable';
-    registeredPlugins: number;
-    lastRequestId: string | null;
-    dispatchedRequests: number;
-    dispatchErrors: number;
-  }>;
-  registerPlugin(options: PluginRegistration): () => boolean;
+    getLocale(): Locale | null;
+    getStatus(): Readonly<{
+        ready: boolean;
+        locale: Locale | null;
+        source: string;
+        bridge: 'zalo-locale-bridge' | 'readonly-singleton' | 'unavailable';
+        registeredPlugins: number;
+        lastRequestId: string | null;
+        dispatchedRequests: number;
+        dispatchErrors: number;
+    }>;
+    registerPlugin(options: PluginRegistration): () => boolean;
 }
 ```
 
@@ -103,22 +103,22 @@ Each plugin owns its own `locale.json`. The canonical schema is `plugins/languag
 
 ```json
 {
-  "schemaVersion": 1,
-  "plugin": "my-plugin",
-  "messages": {
-    "my-plugin.panel.title": {
-      "vi": "Cài đặt của tôi",
-      "en": "My settings"
-    },
-    "my-plugin.action.save": {
-      "vi": "Lưu",
-      "en": "Save"
-    },
-    "my-plugin.status.items": {
-      "vi": "Có {count} mục",
-      "en": "{count} items"
+    "schemaVersion": 1,
+    "plugin": "my-plugin",
+    "messages": {
+        "my-plugin.panel.title": {
+            "vi": "Cài đặt của tôi",
+            "en": "My settings"
+        },
+        "my-plugin.action.save": {
+            "vi": "Lưu",
+            "en": "Save"
+        },
+        "my-plugin.status.items": {
+            "vi": "Có {count} mục",
+            "en": "{count} items"
+        }
     }
-  }
 }
 ```
 
@@ -142,55 +142,55 @@ let currentLocale = null;
 let unregisterLanguage = null;
 
 function t(key, params = {}) {
-  const entry = dictionary[`my-plugin.${key}`];
-  const template = entry && entry[currentLocale];
+    const entry = dictionary[`my-plugin.${key}`];
+    const template = entry && entry[currentLocale];
 
-  if (typeof template !== 'string') {
-    console.warn('[my-plugin] Missing translation:', key, currentLocale);
-    return `my-plugin.${key}`;
-  }
+    if (typeof template !== 'string') {
+        console.warn('[my-plugin] Missing translation:', key, currentLocale);
+        return `my-plugin.${key}`;
+    }
 
-  return template.replace(/\{([a-zA-Z][a-zA-Z0-9_]*)\}/g, (_match, name) => {
-    const value = params[name];
-    return value == null ? '' : String(value);
-  });
+    return template.replace(/\{([a-zA-Z][a-zA-Z0-9_]*)\}/g, (_match, name) => {
+        const value = params[name];
+        return value == null ? '' : String(value);
+    });
 }
 
 function render() {
-  const title = document.querySelector('[data-role="title"]');
-  const save = document.querySelector('[data-action="save"]');
-  if (title) title.textContent = t('panel.title');
-  if (save) save.textContent = t('action.save');
+    const title = document.querySelector('[data-role="title"]');
+    const save = document.querySelector('[data-action="save"]');
+    if (title) title.textContent = t('panel.title');
+    if (save) save.textContent = t('action.save');
 }
 
 function onLanguageUpdateRequest(request) {
-  if (request?.type !== 'LANGUAGE_UPDATE_REQUEST') return;
-  if (request.locale !== 'vi' && request.locale !== 'en') return;
+    if (request?.type !== 'LANGUAGE_UPDATE_REQUEST') return;
+    if (request.locale !== 'vi' && request.locale !== 'en') return;
 
-  currentLocale = request.locale;
-  render();
+    currentLocale = request.locale;
+    render();
 }
 
 function startLanguageSupport() {
-  const api = window.ZaloLanguage;
-  if (!api || typeof api.registerPlugin !== 'function') {
-    console.warn('[my-plugin] Language Core is unavailable in this renderer.');
-    return false;
-  }
+    const api = window.ZaloLanguage;
+    if (!api || typeof api.registerPlugin !== 'function') {
+        console.warn('[my-plugin] Language Core is unavailable in this renderer.');
+        return false;
+    }
 
-  unregisterLanguage = api.registerPlugin({
-    id: 'my-plugin',
-    onLanguageUpdateRequest
-  });
-  return true;
+    unregisterLanguage = api.registerPlugin({
+        id: 'my-plugin',
+        onLanguageUpdateRequest,
+    });
+    return true;
 }
 
 function stopLanguageSupport() {
-  if (typeof unregisterLanguage === 'function') {
-    unregisterLanguage();
-    unregisterLanguage = null;
-  }
-  currentLocale = null;
+    if (typeof unregisterLanguage === 'function') {
+        unregisterLanguage();
+        unregisterLanguage = null;
+    }
+    currentLocale = null;
 }
 
 startLanguageSupport();
@@ -233,9 +233,9 @@ Example locale receiver:
 
 ```js
 function onLocaleChanged(locale) {
-  if (locale !== 'vi' && locale !== 'en') return;
-  currentLocale = locale;
-  render();
+    if (locale !== 'vi' && locale !== 'en') return;
+    currentLocale = locale;
+    render();
 }
 ```
 
@@ -301,20 +301,21 @@ Integration flow for connecting a plugin UI to Language Core and the locale brid
 8. Review IPC boundaries if the plugin uses a separate window or the main process.
 9. Smoke-test both `vi` ↔ `en` directions while the UI is active.
 
-
 ## 10. Language Core runtime and Zalo Locale Bridge
 
 The build pipeline uses `scripts/patches/patch-zalo-language-bridge.js` to implement the **Zalo Locale Bridge** at the point where Zalo completes a locale update. The bridge publishes a snapshot and emits a page-level event:
 
 ```js
 window.__ZALO_LANGUAGE_BRIDGE__ = {
-  version: 1,
-  locale: 'vi', // or 'en'
-  timestamp: Date.now()
+    version: 1,
+    locale: 'vi', // or 'en'
+    timestamp: Date.now(),
 };
-window.dispatchEvent(new CustomEvent('zalo-language:changed', {
-  detail: window.__ZALO_LANGUAGE_BRIDGE__
-}));
+window.dispatchEvent(
+    new CustomEvent('zalo-language:changed', {
+        detail: window.__ZALO_LANGUAGE_BRIDGE__,
+    }),
+);
 ```
 
 Core registers the event listener before reading the snapshot so it cannot miss a locale change that happened before Core initialized. It accepts only version 1 snapshots with locale `vi`/`en` and a finite timestamp; stale snapshots and events that do not match the current state are ignored.
@@ -324,4 +325,3 @@ If the Zalo Locale Bridge event source is unavailable, Core may use a read-only 
 Core only reads the snapshot/event or subscribes to a read-only callback. An unknown locale remains `null`; Core does not choose a default, write storage, call language-changing APIs, or synchronize changes back to Zalo.
 
 In the main process, Language Core is registered before userscripts. Only the primary Zalo renderer (`index.html`/`login.html`) may send locale to Main; secondary renderers only receive relayed snapshots. The API and registry are isolated per renderer. Page exit and app disposal clean up the corresponding listeners, callbacks, and registry.
-

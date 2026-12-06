@@ -22,12 +22,12 @@ Hiện tại chỉ hỗ trợ chính xác hai locale: `vi` và `en`. Không tự
 
 ### Ranh giới trách nhiệm
 
-| Thành phần | Trách nhiệm |
-|---|---|
-| Zalo | Quyết định locale đang hoạt động. |
-| Language Core | Đọc locale đã được Zalo áp dụng; phát `LANGUAGE_UPDATE_REQUEST`; quản lý đăng ký trong renderer. |
-| Plugin | Sở hữu dictionary, dịch UI, render lại khi nhận request và dọn đăng ký khi kết thúc. |
-| Main-process relay | Chuyển snapshot locale đã xác thực tới cửa sổ/plugin riêng khi cần. |
+| Thành phần         | Trách nhiệm                                                                                      |
+| ------------------ | ------------------------------------------------------------------------------------------------ |
+| Zalo               | Quyết định locale đang hoạt động.                                                                |
+| Language Core      | Đọc locale đã được Zalo áp dụng; phát `LANGUAGE_UPDATE_REQUEST`; quản lý đăng ký trong renderer. |
+| Plugin             | Sở hữu dictionary, dịch UI, render lại khi nhận request và dọn đăng ký khi kết thúc.             |
+| Main-process relay | Chuyển snapshot locale đã xác thực tới cửa sổ/plugin riêng khi cần.                              |
 
 Không để Core đọc dictionary hoặc quyết định câu chữ thay plugin. Không dịch dữ liệu không thuộc UI plugin, chẳng hạn tên liên hệ, tên file, nội dung chat hoặc thông báo nguyên văn từ hệ điều hành.
 
@@ -35,12 +35,12 @@ Không để Core đọc dictionary hoặc quyết định câu chữ thay plugi
 
 `window.ZaloLanguage` chỉ có trong renderer đã được inject Language Core. Xác định đúng process/renderer trước khi viết tích hợp:
 
-| Bề mặt plugin | Cách nhận locale |
-|---|---|
-| UI chạy trong renderer Zalo có Core | Đăng ký trực tiếp qua `window.ZaloLanguage`. |
-| Cửa sổ riêng do plugin tạo | Dùng relay locale main-process hiện có; không giả định cửa sổ có `window.ZaloLanguage`. |
-| Electron Tray/Menu hoặc UI tạo từ main process | Dùng snapshot/callback locale ở main process; không truy cập `window`. |
-| Plugin có nhiều renderer | Phân phối locale đã xác thực tới từng renderer; mỗi renderer tự render dictionary của mình. |
+| Bề mặt plugin                                  | Cách nhận locale                                                                            |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| UI chạy trong renderer Zalo có Core            | Đăng ký trực tiếp qua `window.ZaloLanguage`.                                                |
+| Cửa sổ riêng do plugin tạo                     | Dùng relay locale main-process hiện có; không giả định cửa sổ có `window.ZaloLanguage`.     |
+| Electron Tray/Menu hoặc UI tạo từ main process | Dùng snapshot/callback locale ở main process; không truy cập `window`.                      |
+| Plugin có nhiều renderer                       | Phân phối locale đã xác thực tới từng renderer; mỗi renderer tự render dictionary của mình. |
 
 Không tạo đường truyền locale mới nếu ứng dụng đã có relay phù hợp. Trước khi sửa, kiểm tra `plugins/index.js`, `main.js`, preload và lifecycle của plugin liên quan. Tái sử dụng contract hiện có, không sao chép IPC channel mà chưa xác minh sender, frame, URL và quyền sở hữu cửa sổ.
 
@@ -52,31 +52,31 @@ Trong renderer có Core, API được expose dưới `window.ZaloLanguage`:
 type Locale = 'vi' | 'en';
 
 type LanguageUpdateRequest = Readonly<{
-  type: 'LANGUAGE_UPDATE_REQUEST';
-  requestId: string;
-  locale: Locale;
-  previousLocale: Locale | null;
-  source: 'initial' | 'zalo';
+    type: 'LANGUAGE_UPDATE_REQUEST';
+    requestId: string;
+    locale: Locale;
+    previousLocale: Locale | null;
+    source: 'initial' | 'zalo';
 }>;
 
 type PluginRegistration = {
-  id: string;
-  onLanguageUpdateRequest(request: LanguageUpdateRequest): void | Promise<void>;
+    id: string;
+    onLanguageUpdateRequest(request: LanguageUpdateRequest): void | Promise<void>;
 };
 
 interface ZaloLanguageAPI {
-  getLocale(): Locale | null;
-  getStatus(): Readonly<{
-    ready: boolean;
-    locale: Locale | null;
-    source: string;
-    bridge: 'zalo-locale-bridge' | 'readonly-singleton' | 'unavailable';
-    registeredPlugins: number;
-    lastRequestId: string | null;
-    dispatchedRequests: number;
-    dispatchErrors: number;
-  }>;
-  registerPlugin(options: PluginRegistration): () => boolean;
+    getLocale(): Locale | null;
+    getStatus(): Readonly<{
+        ready: boolean;
+        locale: Locale | null;
+        source: string;
+        bridge: 'zalo-locale-bridge' | 'readonly-singleton' | 'unavailable';
+        registeredPlugins: number;
+        lastRequestId: string | null;
+        dispatchedRequests: number;
+        dispatchErrors: number;
+    }>;
+    registerPlugin(options: PluginRegistration): () => boolean;
 }
 ```
 
@@ -103,22 +103,22 @@ Mỗi plugin sở hữu file `locale.json` của mình. Schema chuẩn: `plugins
 
 ```json
 {
-  "schemaVersion": 1,
-  "plugin": "my-plugin",
-  "messages": {
-    "my-plugin.panel.title": {
-      "vi": "Cài đặt của tôi",
-      "en": "My settings"
-    },
-    "my-plugin.action.save": {
-      "vi": "Lưu",
-      "en": "Save"
-    },
-    "my-plugin.status.items": {
-      "vi": "Có {count} mục",
-      "en": "{count} items"
+    "schemaVersion": 1,
+    "plugin": "my-plugin",
+    "messages": {
+        "my-plugin.panel.title": {
+            "vi": "Cài đặt của tôi",
+            "en": "My settings"
+        },
+        "my-plugin.action.save": {
+            "vi": "Lưu",
+            "en": "Save"
+        },
+        "my-plugin.status.items": {
+            "vi": "Có {count} mục",
+            "en": "{count} items"
+        }
     }
-  }
 }
 ```
 
@@ -142,55 +142,55 @@ let currentLocale = null;
 let unregisterLanguage = null;
 
 function t(key, params = {}) {
-  const entry = dictionary[`my-plugin.${key}`];
-  const template = entry && entry[currentLocale];
+    const entry = dictionary[`my-plugin.${key}`];
+    const template = entry && entry[currentLocale];
 
-  if (typeof template !== 'string') {
-    console.warn('[my-plugin] Missing translation:', key, currentLocale);
-    return `my-plugin.${key}`;
-  }
+    if (typeof template !== 'string') {
+        console.warn('[my-plugin] Missing translation:', key, currentLocale);
+        return `my-plugin.${key}`;
+    }
 
-  return template.replace(/\{([a-zA-Z][a-zA-Z0-9_]*)\}/g, (_match, name) => {
-    const value = params[name];
-    return value == null ? '' : String(value);
-  });
+    return template.replace(/\{([a-zA-Z][a-zA-Z0-9_]*)\}/g, (_match, name) => {
+        const value = params[name];
+        return value == null ? '' : String(value);
+    });
 }
 
 function render() {
-  const title = document.querySelector('[data-role="title"]');
-  const save = document.querySelector('[data-action="save"]');
-  if (title) title.textContent = t('panel.title');
-  if (save) save.textContent = t('action.save');
+    const title = document.querySelector('[data-role="title"]');
+    const save = document.querySelector('[data-action="save"]');
+    if (title) title.textContent = t('panel.title');
+    if (save) save.textContent = t('action.save');
 }
 
 function onLanguageUpdateRequest(request) {
-  if (request?.type !== 'LANGUAGE_UPDATE_REQUEST') return;
-  if (request.locale !== 'vi' && request.locale !== 'en') return;
+    if (request?.type !== 'LANGUAGE_UPDATE_REQUEST') return;
+    if (request.locale !== 'vi' && request.locale !== 'en') return;
 
-  currentLocale = request.locale;
-  render();
+    currentLocale = request.locale;
+    render();
 }
 
 function startLanguageSupport() {
-  const api = window.ZaloLanguage;
-  if (!api || typeof api.registerPlugin !== 'function') {
-    console.warn('[my-plugin] Language Core is unavailable in this renderer.');
-    return false;
-  }
+    const api = window.ZaloLanguage;
+    if (!api || typeof api.registerPlugin !== 'function') {
+        console.warn('[my-plugin] Language Core is unavailable in this renderer.');
+        return false;
+    }
 
-  unregisterLanguage = api.registerPlugin({
-    id: 'my-plugin',
-    onLanguageUpdateRequest
-  });
-  return true;
+    unregisterLanguage = api.registerPlugin({
+        id: 'my-plugin',
+        onLanguageUpdateRequest,
+    });
+    return true;
 }
 
 function stopLanguageSupport() {
-  if (typeof unregisterLanguage === 'function') {
-    unregisterLanguage();
-    unregisterLanguage = null;
-  }
-  currentLocale = null;
+    if (typeof unregisterLanguage === 'function') {
+        unregisterLanguage();
+        unregisterLanguage = null;
+    }
+    currentLocale = null;
 }
 
 startLanguageSupport();
@@ -233,9 +233,9 @@ Ví dụ phần render nhận locale từ relay:
 
 ```js
 function onLocaleChanged(locale) {
-  if (locale !== 'vi' && locale !== 'en') return;
-  currentLocale = locale;
-  render();
+    if (locale !== 'vi' && locale !== 'en') return;
+    currentLocale = locale;
+    render();
 }
 ```
 
@@ -301,20 +301,21 @@ Luồng tích hợp giao diện plugin với Language Core và locale bridge. Gi
 8. Kiểm tra ranh giới IPC nếu plugin có cửa sổ riêng/main process.
 9. Smoke-test hai chiều `vi` ↔ `en` khi UI đang hoạt động.
 
-
 ## 10. Runtime Language Core và Zalo Locale Bridge
 
 Build pipeline dùng `scripts/patches/patch-zalo-language-bridge.js` để triển khai **Zalo Locale Bridge** tại điểm Zalo hoàn tất cập nhật locale. Bridge công bố snapshot và phát event page-level:
 
 ```js
 window.__ZALO_LANGUAGE_BRIDGE__ = {
-  version: 1,
-  locale: 'vi', // hoặc 'en'
-  timestamp: Date.now()
+    version: 1,
+    locale: 'vi', // hoặc 'en'
+    timestamp: Date.now(),
 };
-window.dispatchEvent(new CustomEvent('zalo-language:changed', {
-  detail: window.__ZALO_LANGUAGE_BRIDGE__
-}));
+window.dispatchEvent(
+    new CustomEvent('zalo-language:changed', {
+        detail: window.__ZALO_LANGUAGE_BRIDGE__,
+    }),
+);
 ```
 
 Core đăng ký event listener trước khi đọc snapshot để không bỏ lỡ thay đổi xảy ra trước lúc Core khởi tạo. Chỉ chấp nhận snapshot version 1, locale `vi`/`en` và timestamp hữu hạn; snapshot cũ hoặc event không khớp trạng thái hiện tại bị bỏ qua.
@@ -324,4 +325,3 @@ Nếu nguồn event của Zalo Locale Bridge không khả dụng, Core chỉ dù
 Core chỉ đọc snapshot/event hoặc đăng ký callback chỉ đọc. Locale chưa xác định được giữ là `null`; Core không chọn mặc định, không ghi storage, không gọi API đổi ngôn ngữ và không đồng bộ ngược về Zalo.
 
 Trong main process, Language Core được đăng ký trước userscripts. Chỉ renderer Zalo chính (`index.html`/`login.html`) được gửi locale lên Main; renderer phụ chỉ nhận snapshot relay. API và registry tồn tại riêng trong từng renderer. Khi renderer rời trang hoặc app dispose, listener, callback và registry tương ứng được dọn.
-

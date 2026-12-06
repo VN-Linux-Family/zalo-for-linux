@@ -95,8 +95,8 @@ Sau khi giải nén `app.asar` của macOS, cần chỉnh sửa mã nguồn Java
 Ứng dụng Zalo sau khi giải nén là một ứng dụng Electron được thiết kế riêng cho macOS. Dự án:
 
 1. Cung cấp một file `main.js` tối giản để:
-   - Khởi tạo các plugin bổ sung.
-   - Nạp `app/main-dist/main.js` từ ứng dụng đã giải nén.
+    - Khởi tạo các plugin bổ sung.
+    - Nạp `app/main-dist/main.js` từ ứng dụng đã giải nén.
 2. Dùng file `package.json` riêng với cấu hình `electron-builder` chuẩn cho Linux.
 3. Đổi tên file `package.json` đã giải nén thành `package.json.bak` để tránh xung đột dependency.
 

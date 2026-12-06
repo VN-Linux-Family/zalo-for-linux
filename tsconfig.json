@@ -1,0 +1,27 @@
+{
+    "compilerOptions": {
+        "target": "es2022",
+        "module": "nodenext",
+        "moduleResolution": "nodenext",
+        "moduleDetection": "force",
+        "types": ["node"],
+        "noEmit": true,
+        "strict": false,
+        "erasableSyntaxOnly": true,
+        "skipLibCheck": true,
+        "allowJs": false,
+        "checkJs": false,
+        "forceConsistentCasingInFileNames": true
+    },
+    "include": [
+        "main.ts",
+        "plugins/**/*.ts",
+        "scripts/**/*.ts",
+        "native/**/*.ts",
+        "extensions/**/*.ts",
+        "benchmarks/**/*.ts",
+        "tests/**/*.ts",
+        "tools/**/*.ts"
+    ],
+    "exclude": ["node_modules", "build", "app", "dist", "temp", "target", "vendor", "**/target"]
+}

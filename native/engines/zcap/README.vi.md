@@ -8,18 +8,18 @@ Không có bước nào được giao cho chương trình bên ngoài: không d�
 
 ## Tổng quan
 
-| Hạng mục | Giá trị |
-|---|---|
-| Binary | `zcap` |
-| Ngôn ngữ / UI | Rust, GPUI (`gpui-ce`) |
-| Điểm vào từ Zalo | `zcap zalo2017 <log-dir>` |
-| IPC | JSON theo dòng trên stdin, JSON có khung trên stdout |
-| Chụp trên X11 | XRandR qua `x11rb` |
-| Chụp trên Wayland | `wl_output` + `org.freedesktop.portal.Screenshot` |
-| Clipboard | `arboard` (data-control trên Wayland, selection trên X11) |
-| Clipboard / chuyển file trong Flatpak | `org.freedesktop.portal.FileTransfer` |
-| Backend OCR | `zocr-host`, nạp từ `../ocr/zocr-host` cạnh helper |
-| Định dạng đầu ra | PNG |
+| Hạng mục                              | Giá trị                                                   |
+| ------------------------------------- | --------------------------------------------------------- |
+| Binary                                | `zcap`                                                    |
+| Ngôn ngữ / UI                         | Rust, GPUI (`gpui-ce`)                                    |
+| Điểm vào từ Zalo                      | `zcap zalo2017 <log-dir>`                                 |
+| IPC                                   | JSON theo dòng trên stdin, JSON có khung trên stdout      |
+| Chụp trên X11                         | XRandR qua `x11rb`                                        |
+| Chụp trên Wayland                     | `wl_output` + `org.freedesktop.portal.Screenshot`         |
+| Clipboard                             | `arboard` (data-control trên Wayland, selection trên X11) |
+| Clipboard / chuyển file trong Flatpak | `org.freedesktop.portal.FileTransfer`                     |
+| Backend OCR                           | `zocr-host`, nạp từ `../ocr/zocr-host` cạnh helper        |
+| Định dạng đầu ra                      | PNG                                                       |
 
 ## Vai trò trong zalo-for-linux
 
@@ -34,15 +34,15 @@ Bản patch chọn giữa hai đường dẫn:
 
 ## Các chế độ dòng lệnh
 
-| Chế độ | Hành vi |
-|---|---|
-| `zcap zalo2017 <log-dir>` | Chế độ helper. Phục vụ giao thức của Zalo trên stdin/stdout và ghi log vào `<log-dir>/scrshot.log`. |
-| `zcap --selftest` | Nạp icon và font chú thích, kiểm tra khung phản hồi và phép cắt ảnh chú thích, rồi in `zcap selftest OK`. |
-| `zcap --ocr <image>` | Chạy OCR trên một ảnh qua `zocr-host` và in văn bản nhận dạng được. |
-| `zcap --filetransfer <key>` | Phân giải token FileTransfer của portal và in danh sách đường dẫn được cấp quyền dưới dạng mảng JSON. |
-| `zcap --overlay <dir>` | Lớp phủ độc lập để kiểm thử thủ công. Đọc `<dir>/meta.json` (`monitor`, `options`) và `<dir>/base.png`, ghi phản hồi giao thức ra stdout. |
+| Chế độ                       | Hành vi                                                                                                                                              |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zcap zalo2017 <log-dir>`    | Chế độ helper. Phục vụ giao thức của Zalo trên stdin/stdout và ghi log vào `<log-dir>/scrshot.log`.                                                  |
+| `zcap --selftest`            | Nạp icon và font chú thích, kiểm tra khung phản hồi và phép cắt ảnh chú thích, rồi in `zcap selftest OK`.                                            |
+| `zcap --ocr <image>`         | Chạy OCR trên một ảnh qua `zocr-host` và in văn bản nhận dạng được.                                                                                  |
+| `zcap --filetransfer <key>`  | Phân giải token FileTransfer của portal và in danh sách đường dẫn được cấp quyền dưới dạng mảng JSON.                                                |
+| `zcap --overlay <dir>`       | Lớp phủ độc lập để kiểm thử thủ công. Đọc `<dir>/meta.json` (`monitor`, `options`) và `<dir>/base.png`, ghi phản hồi giao thức ra stdout.            |
 | `zcap --save-portal <image>` | Chế độ nội bộ của thao tác Lưu: mở hộp thoại lưu của desktop trong một tiến trình tách rời, sao chép ảnh tạm tới đường dẫn được chọn và gửi kết quả. |
-| `zcap --help`, `zcap -h` | In hướng dẫn dùng helper và selftest. |
+| `zcap --help`, `zcap -h`     | In hướng dẫn dùng helper và selftest.                                                                                                                |
 
 `zalo2017` là tag giao thức cố định Zalo luôn truyền làm đối số đầu tiên; nó không phải bộ chọn chế độ hay biến. `zcap` so khớp đúng chuỗi này và dùng đối số kế tiếp làm `<log-dir>`.
 
@@ -53,7 +53,7 @@ Bản patch chọn giữa hai đường dẫn:
 Yêu cầu là một đối tượng JSON trên mỗi dòng:
 
 ```json
-{"cmd":"zalo:capture","data":{"language":"_vn","enableAccept":1}}
+{ "cmd": "zalo:capture", "data": { "language": "_vn", "enableAccept": 1 } }
 ```
 
 `data` có thể là đối tượng, chuỗi chứa JSON hoặc giá trị thường. Dòng không phải JSON được ghi log và bỏ qua. Lệnh không xác định được ghi log và bỏ qua.
@@ -68,18 +68,18 @@ Các khung liên tiếp cách nhau ít nhất 8 ms vì Electron chỉ đọc khu
 
 ### Lệnh nhận vào
 
-| Lệnh | Dữ liệu | Tác dụng |
-|---|---|---|
-| `zalo:capture` | `language`, `enableAccept`, `enableSend2Me`, `viMyCloud`, `enMyCloud` | Chụp desktop và mở lớp phủ. Bị bỏ qua khi đang có một lần chụp khác mở. |
-| `zalo:editPhoto` | `localImg` / `filePath` / `path`, cùng các trường tùy chọn | Mở lớp phủ trên ảnh có sẵn thay vì chụp mới. |
-| `zalo:captureMultiStart` | `region` hoặc `x`/`y`/`w`/`h`, `idReq` / `id` / `sessionId`, các tùy chọn | Bắt đầu chụp cuộn và yêu cầu trang đầu tiên. |
-| `zalo:captureMultiDoneAPage` | `isLastPage` | Chụp trang cuộn tiếp theo; ghép ảnh và mở lớp phủ ở trang cuối. |
-| `zalo:getDataClipboard` | `idReq` / `requestId` / `id` | Đọc đường dẫn từ clipboard và trả lời bằng `cap:getClipboard`; helper sau đó thoát. |
-| `zalo:convertBitmap` | id yêu cầu | Xác nhận bằng `cap:convertBitmap`; helper thoát sau một khoảng chờ ngắn. |
-| `zalo:changeDataClipboard` | `text`, `urls` / `paths` / `files` | Ghi văn bản và/hoặc danh sách file vào clipboard. Helper thoát sau một khoảng chờ ngắn. |
-| `zalo:recvAck` | — | Mốc hoạt động dùng trong lúc chờ thoát; tự nó không kéo dài khoảng chờ. |
-| `zalo:ocrAvailability` | `enabled`, `canShareOCRContent` / `can_share_ocr_content` | Cập nhật khả dụng OCR cho lần chụp sau. |
-| `cap:quitAction`, `zalo:quit`, `zalo:quitAction` | — | Trả lời `cap:quitAction` và kết thúc. |
+| Lệnh                                             | Dữ liệu                                                                   | Tác dụng                                                                                |
+| ------------------------------------------------ | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `zalo:capture`                                   | `language`, `enableAccept`, `enableSend2Me`, `viMyCloud`, `enMyCloud`     | Chụp desktop và mở lớp phủ. Bị bỏ qua khi đang có một lần chụp khác mở.                 |
+| `zalo:editPhoto`                                 | `localImg` / `filePath` / `path`, cùng các trường tùy chọn                | Mở lớp phủ trên ảnh có sẵn thay vì chụp mới.                                            |
+| `zalo:captureMultiStart`                         | `region` hoặc `x`/`y`/`w`/`h`, `idReq` / `id` / `sessionId`, các tùy chọn | Bắt đầu chụp cuộn và yêu cầu trang đầu tiên.                                            |
+| `zalo:captureMultiDoneAPage`                     | `isLastPage`                                                              | Chụp trang cuộn tiếp theo; ghép ảnh và mở lớp phủ ở trang cuối.                         |
+| `zalo:getDataClipboard`                          | `idReq` / `requestId` / `id`                                              | Đọc đường dẫn từ clipboard và trả lời bằng `cap:getClipboard`; helper sau đó thoát.     |
+| `zalo:convertBitmap`                             | id yêu cầu                                                                | Xác nhận bằng `cap:convertBitmap`; helper thoát sau một khoảng chờ ngắn.                |
+| `zalo:changeDataClipboard`                       | `text`, `urls` / `paths` / `files`                                        | Ghi văn bản và/hoặc danh sách file vào clipboard. Helper thoát sau một khoảng chờ ngắn. |
+| `zalo:recvAck`                                   | —                                                                         | Mốc hoạt động dùng trong lúc chờ thoát; tự nó không kéo dài khoảng chờ.                 |
+| `zalo:ocrAvailability`                           | `enabled`, `canShareOCRContent` / `can_share_ocr_content`                 | Cập nhật khả dụng OCR cho lần chụp sau.                                                 |
+| `cap:quitAction`, `zalo:quit`, `zalo:quitAction` | —                                                                         | Trả lời `cap:quitAction` và kết thúc.                                                   |
 
 Tùy chọn chụp:
 
@@ -90,27 +90,27 @@ Tùy chọn chụp:
 
 ### Lệnh gửi ra
 
-| Lệnh | Dữ liệu | Ý nghĩa |
-|---|---|---|
-| `cap:initSuccess` | `{}` | Helper đã sẵn sàng. Gửi lúc khởi động. |
-| `cap:ocrRequest` | `{"idReq":"ocr-0"}` | Phép dò OCR gửi lúc khởi động. |
-| `cap:running` | `null` | Một lần chụp hoặc phiên cuộn đã bắt đầu. |
-| `cap:captureAPage` | `{"idReq": …}` | Yêu cầu trang cuộn tiếp theo. |
-| `cap:captureMultiDone` | `{"idReq", "w", "h"}` | Các trang cuộn đã được ghép và lớp phủ đã mở. |
-| `cap:cancelScrs` | `null` hoặc `{"reason": …}` | Hủy hoặc lỗi chụp/phiên cuộn. Lỗi chụp kèm lý do. |
-| `cap:noPermission` | `null` | Chụp thất bại do lỗi quyền hoặc bị từ chối. |
-| `cap:acceptScrs` | `"w=<rộng>#h=<cao>"` | **Xong**. |
-| `cap:copyScrs` | `"w=<rộng>#h=<cao>"` | **Sao chép**. Theo sau là `zalo:changeDataClipboard`. |
-| `cap:saveScrs` | đường dẫn đã chọn | Hộp thoại lưu đã xong và file đã được ghi. |
-| `cap:send2meScrs` | `"w=<rộng>#h=<cao>"` | **Gửi vào My Cloud**. |
-| `cap:forwardScrs` | đường dẫn tạm | **Chuyển tiếp**. Ảnh đã được ghi ra PNG tạm. |
-| `cap:forwardTextScrs` | `{"text": …}` | **Chia sẻ** từ bảng OCR. |
-| `cap:getClipboard` | chuỗi JSON `{idReq, requestId, urls, content}` | Đường dẫn từ clipboard; `content` nối chúng bằng ký tự gạch đứng. |
-| `cap:convertBitmap` | chuỗi JSON `{idReq, isSuccess}` | Xác nhận chuyển đổi bitmap. |
-| `cap:logActionOcr` | `{"action":"ocr","length": …}` | OCR đã tạo ra văn bản. |
-| `cap:osEvent` | `"0"`, `"1"`, `"4"` hoặc `"5"` | Khóa/mở khóa phiên hoặc ngủ/thức. |
-| `cap:quitAction` | `null` | Phản hồi yêu cầu thoát. |
-| `zalo:changeDataClipboard` | `{}` | Gửi sau `cap:copyScrs` để renderer làm mới trạng thái clipboard. |
+| Lệnh                       | Dữ liệu                                        | Ý nghĩa                                                           |
+| -------------------------- | ---------------------------------------------- | ----------------------------------------------------------------- |
+| `cap:initSuccess`          | `{}`                                           | Helper đã sẵn sàng. Gửi lúc khởi động.                            |
+| `cap:ocrRequest`           | `{"idReq":"ocr-0"}`                            | Phép dò OCR gửi lúc khởi động.                                    |
+| `cap:running`              | `null`                                         | Một lần chụp hoặc phiên cuộn đã bắt đầu.                          |
+| `cap:captureAPage`         | `{"idReq": …}`                                 | Yêu cầu trang cuộn tiếp theo.                                     |
+| `cap:captureMultiDone`     | `{"idReq", "w", "h"}`                          | Các trang cuộn đã được ghép và lớp phủ đã mở.                     |
+| `cap:cancelScrs`           | `null` hoặc `{"reason": …}`                    | Hủy hoặc lỗi chụp/phiên cuộn. Lỗi chụp kèm lý do.                 |
+| `cap:noPermission`         | `null`                                         | Chụp thất bại do lỗi quyền hoặc bị từ chối.                       |
+| `cap:acceptScrs`           | `"w=<rộng>#h=<cao>"`                           | **Xong**.                                                         |
+| `cap:copyScrs`             | `"w=<rộng>#h=<cao>"`                           | **Sao chép**. Theo sau là `zalo:changeDataClipboard`.             |
+| `cap:saveScrs`             | đường dẫn đã chọn                              | Hộp thoại lưu đã xong và file đã được ghi.                        |
+| `cap:send2meScrs`          | `"w=<rộng>#h=<cao>"`                           | **Gửi vào My Cloud**.                                             |
+| `cap:forwardScrs`          | đường dẫn tạm                                  | **Chuyển tiếp**. Ảnh đã được ghi ra PNG tạm.                      |
+| `cap:forwardTextScrs`      | `{"text": …}`                                  | **Chia sẻ** từ bảng OCR.                                          |
+| `cap:getClipboard`         | chuỗi JSON `{idReq, requestId, urls, content}` | Đường dẫn từ clipboard; `content` nối chúng bằng ký tự gạch đứng. |
+| `cap:convertBitmap`        | chuỗi JSON `{idReq, isSuccess}`                | Xác nhận chuyển đổi bitmap.                                       |
+| `cap:logActionOcr`         | `{"action":"ocr","length": …}`                 | OCR đã tạo ra văn bản.                                            |
+| `cap:osEvent`              | `"0"`, `"1"`, `"4"` hoặc `"5"`                 | Khóa/mở khóa phiên hoặc ngủ/thức.                                 |
+| `cap:quitAction`           | `null`                                         | Phản hồi yêu cầu thoát.                                           |
+| `zalo:changeDataClipboard` | `{}`                                           | Gửi sau `cap:copyScrs` để renderer làm mới trạng thái clipboard.  |
 
 ## Vòng đời helper
 
@@ -165,15 +165,15 @@ Lớp phủ theo bố cục helper trên Windows:
 
 ### Thanh công cụ
 
-| Nút | Hành vi |
-|---|---|
-| Văn bản | Công cụ chú thích văn bản; nhấp để đặt con trỏ và mở IME. |
-| Vẽ | Công cụ vẽ tự do. |
-| Hình | Giữ hình gần nhất (chữ nhật, ellipse, mũi tên hoặc đường) và mở menu hình. |
-| Làm mờ | Công cụ mosaic; kéo trên một vùng để làm điểm ảnh hóa. |
-| Màu | Ô màu hiện tại và cỡ bút; mở bảng chọn. |
-| Hoàn tác | Hoàn tác chú thích cuối; mờ đi khi lịch sử trống. |
-| OCR | Chỉ xuất hiện khi OCR được bật và đã tìm thấy `zocr-host`. |
+| Nút      | Hành vi                                                                    |
+| -------- | -------------------------------------------------------------------------- |
+| Văn bản  | Công cụ chú thích văn bản; nhấp để đặt con trỏ và mở IME.                  |
+| Vẽ       | Công cụ vẽ tự do.                                                          |
+| Hình     | Giữ hình gần nhất (chữ nhật, ellipse, mũi tên hoặc đường) và mở menu hình. |
+| Làm mờ   | Công cụ mosaic; kéo trên một vùng để làm điểm ảnh hóa.                     |
+| Màu      | Ô màu hiện tại và cỡ bút; mở bảng chọn.                                    |
+| Hoàn tác | Hoàn tác chú thích cuối; mờ đi khi lịch sử trống.                          |
+| OCR      | Chỉ xuất hiện khi OCR được bật và đã tìm thấy `zocr-host`.                 |
 
 Bảng màu có bốn màu (đỏ, xanh lá, xanh dương, đen) và thanh trượt cỡ bút dùng chung cho các công cụ vẽ. Cỡ chữ theo cỡ bút (14, 20 hoặc 28 px).
 
@@ -196,24 +196,24 @@ Các nút được tạo theo cờ của từng lần chụp:
 
 ### Phím tắt
 
-| Phím tắt | Thao tác |
-|---|---|
-| `Esc` | Hủy / gỡ trạng thái hiện tại |
-| `Enter` | Xong (chỉ khi được bật) |
-| `Ctrl+C` | Sao chép |
-| `Ctrl+S` | Lưu |
-| `Ctrl+Z` | Hoàn tác |
-| `Ctrl+Shift+Z`, `Ctrl+Y` | Làm lại |
-| `Ctrl++`, `Ctrl+=` | Phóng to |
-| `Ctrl+-` | Thu nhỏ |
-| `Alt+T` | Công cụ văn bản |
-| `Alt+D` | Công cụ vẽ |
-| `Alt+R` | Hình chữ nhật |
-| `Alt+C` | Ellipse |
-| `Alt+A` | Mũi tên |
-| `Alt+B` | Mosaic |
-| `Backspace`, `Delete` | Xóa chú thích cuối |
-| Phím mũi tên | Di chuyển vùng chọn (1 px, 10 px với `Shift`) |
+| Phím tắt                 | Thao tác                                      |
+| ------------------------ | --------------------------------------------- |
+| `Esc`                    | Hủy / gỡ trạng thái hiện tại                  |
+| `Enter`                  | Xong (chỉ khi được bật)                       |
+| `Ctrl+C`                 | Sao chép                                      |
+| `Ctrl+S`                 | Lưu                                           |
+| `Ctrl+Z`                 | Hoàn tác                                      |
+| `Ctrl+Shift+Z`, `Ctrl+Y` | Làm lại                                       |
+| `Ctrl++`, `Ctrl+=`       | Phóng to                                      |
+| `Ctrl+-`                 | Thu nhỏ                                       |
+| `Alt+T`                  | Công cụ văn bản                               |
+| `Alt+D`                  | Công cụ vẽ                                    |
+| `Alt+R`                  | Hình chữ nhật                                 |
+| `Alt+C`                  | Ellipse                                       |
+| `Alt+A`                  | Mũi tên                                       |
+| `Alt+B`                  | Mosaic                                        |
+| `Backspace`, `Delete`    | Xóa chú thích cuối                            |
+| Phím mũi tên             | Di chuyển vùng chọn (1 px, 10 px với `Shift`) |
 
 ### Tích hợp cửa sổ
 
@@ -277,12 +277,12 @@ Lệnh in ra mảng JSON các đường dẫn được cấp quyền.
 
 Sau khi UI khởi động, một bộ theo dõi hỏi logind mỗi giây và chuyển các thay đổi trạng thái qua giao thức:
 
-| Mã | Ý nghĩa |
-|---|---|
-| `0` | Phiên bị khóa (`LockedHint` chuyển sang đúng) |
-| `1` | Phiên được mở khóa |
+| Mã  | Ý nghĩa                                             |
+| --- | --------------------------------------------------- |
+| `0` | Phiên bị khóa (`LockedHint` chuyển sang đúng)       |
+| `1` | Phiên được mở khóa                                  |
 | `4` | Chuẩn bị ngủ (`PreparingForSleep` chuyển sang đúng) |
-| `5` | Thức dậy sau ngủ |
+| `5` | Thức dậy sau ngủ                                    |
 
 Chỉ các lần chuyển trạng thái được gửi. Nếu logind hoặc proxy manager/session không có, sự kiện OS bị tắt và một cảnh báo được ghi log.
 
@@ -308,14 +308,14 @@ Khởi động ghi tham số; chụp, clipboard, OCR, lưu, giới hạn cuộn,
 
 ## Biến môi trường
 
-| Biến | Mục đích |
-|---|---|
-| `ZCAP_GPU_PREF` | `default` bỏ qua bước re-exec OpenGL, nên Vulkan vẫn khả dụng. |
-| `ZCAP_GPU_PREPARED` | Dấu nội bộ đặt khi re-exec OpenGL; ngăn lặp. |
-| `ZCAP_FLATPAK` | `1` buộc dùng đường clipboard/portal của Flatpak. |
-| `ZCAP_PARENT_PID` | `--overlay` thoát khi tiến trình này biến mất. |
-| `MALLOC_TRIM_THRESHOLD_` | Đặt thành `65536` khi re-exec nếu chưa có, để bộ đệm tải lên được trả về kernel sớm hơn. |
-| `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `__EGL_VENDOR_LIBRARY_FILENAMES` | Được đặt nội bộ khi re-exec OpenGL; không phải thiết lập người dùng. |
+| Biến                                                                    | Mục đích                                                                                 |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `ZCAP_GPU_PREF`                                                         | `default` bỏ qua bước re-exec OpenGL, nên Vulkan vẫn khả dụng.                           |
+| `ZCAP_GPU_PREPARED`                                                     | Dấu nội bộ đặt khi re-exec OpenGL; ngăn lặp.                                             |
+| `ZCAP_FLATPAK`                                                          | `1` buộc dùng đường clipboard/portal của Flatpak.                                        |
+| `ZCAP_PARENT_PID`                                                       | `--overlay` thoát khi tiến trình này biến mất.                                           |
+| `MALLOC_TRIM_THRESHOLD_`                                                | Đặt thành `65536` khi re-exec nếu chưa có, để bộ đệm tải lên được trả về kernel sớm hơn. |
+| `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `__EGL_VENDOR_LIBRARY_FILENAMES` | Được đặt nội bộ khi re-exec OpenGL; không phải thiết lập người dùng.                     |
 
 ## Chọn GPU
 
@@ -331,25 +331,25 @@ Bước re-exec chỉ chạy cho chế độ helper và `--overlay`, và không 
 
 ## Bố cục mã nguồn
 
-| Module | Vai trò |
-|---|---|
-| `main.rs` | Các chế độ CLI, khởi động helper, vòng đời GPUI, tùy chọn cửa sổ lớp phủ, selftest. |
-| `protocol/` | Phân tích yêu cầu, đóng khung phản hồi, trợ giúp trường dữ liệu, writer stdout có nhịp. |
-| `session/` | Vòng lặp stdin, điều phối lệnh, worker chụp, phiên cuộn. |
-| `session/scroll.rs` | Giới hạn trang, phát hiện chồng lấn và ghép dọc. |
-| `capture/` | Dò màn hình (XRandR/`wl_output`), chụp qua portal, chia tỉ lệ và cắt vùng. |
-| `gpu.rs` | Re-exec OpenGL và danh sách EGL vendor. |
-| `ui/` | Trạng thái lớp phủ, tích hợp cửa sổ, theme, icon, chuỗi, tooltip, kính lúp, thanh công cụ, thanh thao tác, phím tắt. |
-| `ui/overlay.rs` | Máy trạng thái tương tác, vẽ trực tiếp, sửa văn bản, xuất ảnh. |
-| `annotate/` | Mô hình chú thích, cắt ảnh, vẽ trên CPU và mosaic. |
-| `clipboard/` | Thread clipboard, thao tác ảnh/văn bản/file, đường token Flatpak. |
-| `save/` | Phân giải thư mục Pictures XDG, hộp thoại lưu portal, đường dẫn tạm chuyển tiếp, ghi PNG. |
-| `ocr/` | Đường dẫn `zocr-host` và client có khung. |
-| `filetransfer/` | Phân giải token FileTransfer của portal. |
-| `os_events/` | Bộ theo dõi khóa/ngủ của logind. |
-| `assets.rs` | Đường dẫn tài nguyên đã triển khai. |
-| `font/` | Nạp font UI/chú thích đi kèm và lùi về font hệ thống. |
-| `log/` | Logger ghi mốc thời gian, mức và thông điệp ra file và stderr. |
+| Module              | Vai trò                                                                                                              |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `main.rs`           | Các chế độ CLI, khởi động helper, vòng đời GPUI, tùy chọn cửa sổ lớp phủ, selftest.                                  |
+| `protocol/`         | Phân tích yêu cầu, đóng khung phản hồi, trợ giúp trường dữ liệu, writer stdout có nhịp.                              |
+| `session/`          | Vòng lặp stdin, điều phối lệnh, worker chụp, phiên cuộn.                                                             |
+| `session/scroll.rs` | Giới hạn trang, phát hiện chồng lấn và ghép dọc.                                                                     |
+| `capture/`          | Dò màn hình (XRandR/`wl_output`), chụp qua portal, chia tỉ lệ và cắt vùng.                                           |
+| `gpu.rs`            | Re-exec OpenGL và danh sách EGL vendor.                                                                              |
+| `ui/`               | Trạng thái lớp phủ, tích hợp cửa sổ, theme, icon, chuỗi, tooltip, kính lúp, thanh công cụ, thanh thao tác, phím tắt. |
+| `ui/overlay.rs`     | Máy trạng thái tương tác, vẽ trực tiếp, sửa văn bản, xuất ảnh.                                                       |
+| `annotate/`         | Mô hình chú thích, cắt ảnh, vẽ trên CPU và mosaic.                                                                   |
+| `clipboard/`        | Thread clipboard, thao tác ảnh/văn bản/file, đường token Flatpak.                                                    |
+| `save/`             | Phân giải thư mục Pictures XDG, hộp thoại lưu portal, đường dẫn tạm chuyển tiếp, ghi PNG.                            |
+| `ocr/`              | Đường dẫn `zocr-host` và client có khung.                                                                            |
+| `filetransfer/`     | Phân giải token FileTransfer của portal.                                                                             |
+| `os_events/`        | Bộ theo dõi khóa/ngủ của logind.                                                                                     |
+| `assets.rs`         | Đường dẫn tài nguyên đã triển khai.                                                                                  |
+| `font/`             | Nạp font UI/chú thích đi kèm và lùi về font hệ thống.                                                                |
+| `log/`              | Logger ghi mốc thời gian, mức và thông điệp ra file và stderr.                                                       |
 
 ## Dịch ngược phòng sạch
 

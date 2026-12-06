@@ -19,20 +19,20 @@ Everything below was recovered from the shipped macOS artifacts:
   `once_cell 1.21.3`, `parking_lot 0.12.5`, `same-file 1.0.6`, plus transitive
   `aho-corasick`, `regex-automata/-syntax`, `memchr`, `crossbeam-*`, `smallvec`,
   `itoa`, `tokio 1.49` and `zmij 1.0.12`.
-  - `zmij` = dtolnay's Schubfach double→string crate (a `ryu` sibling); a **transitive**
-    float-formatting dep (via serde_json), irrelevant to GC behaviour. Not a Zalo module.
-  - `tokio` present because the mac build drives the exports through an async runtime.
-    We run synchronously — see "Divergences".
+    - `zmij` = dtolnay's Schubfach double→string crate (a `ryu` sibling); a **transitive**
+      float-formatting dep (via serde_json), irrelevant to GC behaviour. Not a Zalo module.
+    - `tokio` present because the mac build drives the exports through an async runtime.
+      We run synchronously — see "Divergences".
 
 ## Exported functions (napi auto-camelCases snake_case)
 
-| JS name | Rust fn | Args | Returns |
-|---|---|---|---|
-| `scanDirectory` | `scan_directory` | `(root, trackingFolderPaths[])` | `{fileNumber, size, trackingPath}` |
-| `updateReferenceMessageId` | `update_reference_message_id` | `(root, updates[])` | `{fileNumber}` |
-| `statUnmarkedFiles` | `stat_unmarked_files` | `(root, ignore[], tracking[], ageThresholds[])` | `{fileNumber, size, trackingPath, trackingATime}` |
-| `deleteHomelessFiles` | `delete_homeless_files` | `(root, ignore[], tracking[], delete?)` | `{fileNumber, size, failedFileNumber, failedSize, trackingPath}` |
-| `deleteEmptyFolders` | `delete_empty_folders` | `(root)` | `{deletedCount, deletedDirs[]}` |
+| JS name                    | Rust fn                       | Args                                            | Returns                                                          |
+| -------------------------- | ----------------------------- | ----------------------------------------------- | ---------------------------------------------------------------- |
+| `scanDirectory`            | `scan_directory`              | `(root, trackingFolderPaths[])`                 | `{fileNumber, size, trackingPath}`                               |
+| `updateReferenceMessageId` | `update_reference_message_id` | `(root, updates[])`                             | `{fileNumber}`                                                   |
+| `statUnmarkedFiles`        | `stat_unmarked_files`         | `(root, ignore[], tracking[], ageThresholds[])` | `{fileNumber, size, trackingPath, trackingATime}`                |
+| `deleteHomelessFiles`      | `delete_homeless_files`       | `(root, ignore[], tracking[], delete?)`         | `{fileNumber, size, failedFileNumber, failedSize, trackingPath}` |
+| `deleteEmptyFolders`       | `delete_empty_folders`        | `(root)`                                        | `{deletedCount, deletedDirs[]}`                                  |
 
 Argument order confirmed against the orchestrator's real calls, e.g.
 `deleteUnmarkedFiles(root, getIgnoreFolderPaths(root), getTrackingFolderPaths(root), e)`
@@ -69,7 +69,7 @@ Sizes are `i64` (JS reads them through `Number(...)`); counts are `u32`.
 
 ## Behaviour decisions
 
-- **Walk:** `ignore::WalkBuilder` with *all* standard filters OFF (`.standard_filters(false)`,
+- **Walk:** `ignore::WalkBuilder` with _all_ standard filters OFF (`.standard_filters(false)`,
   hidden/ignore/git/parents off). This is a media cache, not a repo — gitignore/hidden
   rules must not hide files (that would under-count and under-delete).
 - **atime:** `Metadata::accessed()` (mac `st_atime`), fallback mtime → 0.
@@ -87,7 +87,7 @@ Sizes are `i64` (JS reads them through `Number(...)`); counts are `u32`.
   so `deleteHomelessFiles` is only ever called when the app already wants to delete (gated
   by `enable_del`), and the read-only path is the separate `statUnmarkedFiles`. Therefore
   **`deleteHomelessFiles` ALWAYS deletes the homeless files when called**; the 4th boolean
-  only concerns clearing the persisted *stat cache* (a no-op in our RAM-only model). An
+  only concerns clearing the persisted _stat cache_ (a no-op in our RAM-only model). An
   earlier reconstruction misread this arg as "should delete" and gated the unlink on it —
   which only worked because `del_stat_cache` defaults to 1; it would have silently skipped
   the whole cleanup under a server config of `enable_del:1 + del_stat_cache:0`. Fixed:
@@ -99,7 +99,7 @@ Sizes are `i64` (JS reads them through `Number(...)`); counts are `u32`.
   facade `await`s the result either way, so the caller-visible return shape is identical —
   only the threading differs (the `shared-worker` may block briefly during a GC pass).
 - **Flat list vs literal tree:** we compute the same aggregates from a flat `Vec<FileInfo>`
-  + path index instead of a recursive `NodeData`. Outputs are identical; internals differ.
+    - path index instead of a recursive `NodeData`. Outputs are identical; internals differ.
 - **No byte-identical oracle:** unlike `file-utils`/`file-utilities` (numeric outputs vs
   `du`/`stat`) or `mp4thumb` (JPEG bytes), a stateful file-deleting GC has no external
   oracle. Fidelity is anchored on the RE'd contract + a full-lifecycle fixture test.

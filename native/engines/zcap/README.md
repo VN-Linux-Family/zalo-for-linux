@@ -8,18 +8,18 @@ Nothing is delegated to external programs: no screenshot utility, no `xclip`/`wl
 
 ## At a glance
 
-| Item | Value |
-|---|---|
-| Binary | `zcap` |
-| Language / UI | Rust, GPUI (`gpui-ce`) |
-| Zalo entry point | `zcap zalo2017 <log-dir>` |
-| IPC | newline JSON on stdin, framed JSON on stdout |
-| X11 capture | XRandR through `x11rb` |
-| Wayland capture | `wl_output` + `org.freedesktop.portal.Screenshot` |
-| Clipboard | `arboard` (Wayland data-control, X11 selection) |
-| Clipboard / file transfer in Flatpak | `org.freedesktop.portal.FileTransfer` |
-| OCR backend | `zocr-host`, loaded from `../ocr/zocr-host` beside the helper |
-| Output format | PNG |
+| Item                                 | Value                                                         |
+| ------------------------------------ | ------------------------------------------------------------- |
+| Binary                               | `zcap`                                                        |
+| Language / UI                        | Rust, GPUI (`gpui-ce`)                                        |
+| Zalo entry point                     | `zcap zalo2017 <log-dir>`                                     |
+| IPC                                  | newline JSON on stdin, framed JSON on stdout                  |
+| X11 capture                          | XRandR through `x11rb`                                        |
+| Wayland capture                      | `wl_output` + `org.freedesktop.portal.Screenshot`             |
+| Clipboard                            | `arboard` (Wayland data-control, X11 selection)               |
+| Clipboard / file transfer in Flatpak | `org.freedesktop.portal.FileTransfer`                         |
+| OCR backend                          | `zocr-host`, loaded from `../ocr/zocr-host` beside the helper |
+| Output format                        | PNG                                                           |
 
 ## Role in zalo-for-linux
 
@@ -34,15 +34,15 @@ The development path is used when it exists; otherwise the packaged path is retu
 
 ## Command-line modes
 
-| Mode | Behaviour |
-|---|---|
-| `zcap zalo2017 <log-dir>` | Helper mode. Serves Zalo's protocol on stdin/stdout and logs to `<log-dir>/scrshot.log`. |
-| `zcap --selftest` | Loads icons and the annotation font, checks the response framing and the annotation crop, then prints `zcap selftest OK`. |
-| `zcap --ocr <image>` | Runs OCR on an image through `zocr-host` and prints the recognised text. |
-| `zcap --filetransfer <key>` | Resolves a portal FileTransfer token and prints the authorised paths as a JSON array. |
-| `zcap --overlay <dir>` | Standalone overlay for manual testing. Reads `<dir>/meta.json` (`monitor`, `options`) and `<dir>/base.png`, and writes protocol replies to stdout. |
+| Mode                         | Behaviour                                                                                                                                                       |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zcap zalo2017 <log-dir>`    | Helper mode. Serves Zalo's protocol on stdin/stdout and logs to `<log-dir>/scrshot.log`.                                                                        |
+| `zcap --selftest`            | Loads icons and the annotation font, checks the response framing and the annotation crop, then prints `zcap selftest OK`.                                       |
+| `zcap --ocr <image>`         | Runs OCR on an image through `zocr-host` and prints the recognised text.                                                                                        |
+| `zcap --filetransfer <key>`  | Resolves a portal FileTransfer token and prints the authorised paths as a JSON array.                                                                           |
+| `zcap --overlay <dir>`       | Standalone overlay for manual testing. Reads `<dir>/meta.json` (`monitor`, `options`) and `<dir>/base.png`, and writes protocol replies to stdout.              |
 | `zcap --save-portal <image>` | Internal mode used by the Save action: opens the desktop save dialog in a detached process, copies the temporary image to the chosen path and sends the result. |
-| `zcap --help`, `zcap -h` | Prints the helper and selftest usage. |
+| `zcap --help`, `zcap -h`     | Prints the helper and selftest usage.                                                                                                                           |
 
 `zalo2017` is a fixed protocol tag that Zalo always passes as the first argument; it is not a mode selector or a variable. `zcap` matches the exact string and uses the next argument as `<log-dir>`.
 
@@ -53,7 +53,7 @@ In `--overlay` mode, `ZCAP_PARENT_PID` makes the overlay exit when that process 
 Requests are one JSON object per line:
 
 ```json
-{"cmd":"zalo:capture","data":{"language":"_vn","enableAccept":1}}
+{ "cmd": "zalo:capture", "data": { "language": "_vn", "enableAccept": 1 } }
 ```
 
 `data` may be an object, a JSON string or a plain value. Non-JSON lines are logged and ignored. Unknown commands are logged and ignored.
@@ -68,18 +68,18 @@ Consecutive frames are separated by at least 8 ms because Electron reads only th
 
 ### Inbound commands
 
-| Command | Data | Effect |
-|---|---|---|
-| `zalo:capture` | `language`, `enableAccept`, `enableSend2Me`, `viMyCloud`, `enMyCloud` | Captures the desktop and opens the overlay. Ignored while another capture is open. |
-| `zalo:editPhoto` | `localImg` / `filePath` / `path`, same option fields | Opens the overlay on an existing image instead of a fresh capture. |
-| `zalo:captureMultiStart` | `region` or `x`/`y`/`w`/`h`, `idReq` / `id` / `sessionId`, options | Starts a scrolling capture and asks for the first page. |
-| `zalo:captureMultiDoneAPage` | `isLastPage` | Captures the next scrolling page; stitches and opens the overlay on the last page. |
-| `zalo:getDataClipboard` | `idReq` / `requestId` / `id` | Reads clipboard paths and answers with `cap:getClipboard`; the helper then exits. |
-| `zalo:convertBitmap` | request id | Acknowledges with `cap:convertBitmap`; the helper exits after a short idle grace. |
-| `zalo:changeDataClipboard` | `text`, `urls` / `paths` / `files` | Writes text and/or a file list to the clipboard. The helper exits after a short idle grace. |
-| `zalo:recvAck` | — | Activity marker used while waiting to exit; does not extend the grace by itself. |
-| `zalo:ocrAvailability` | `enabled`, `canShareOCRContent` / `can_share_ocr_content` | Updates OCR availability for the next capture. |
-| `cap:quitAction`, `zalo:quit`, `zalo:quitAction` | — | Answers `cap:quitAction` and terminates. |
+| Command                                          | Data                                                                  | Effect                                                                                      |
+| ------------------------------------------------ | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `zalo:capture`                                   | `language`, `enableAccept`, `enableSend2Me`, `viMyCloud`, `enMyCloud` | Captures the desktop and opens the overlay. Ignored while another capture is open.          |
+| `zalo:editPhoto`                                 | `localImg` / `filePath` / `path`, same option fields                  | Opens the overlay on an existing image instead of a fresh capture.                          |
+| `zalo:captureMultiStart`                         | `region` or `x`/`y`/`w`/`h`, `idReq` / `id` / `sessionId`, options    | Starts a scrolling capture and asks for the first page.                                     |
+| `zalo:captureMultiDoneAPage`                     | `isLastPage`                                                          | Captures the next scrolling page; stitches and opens the overlay on the last page.          |
+| `zalo:getDataClipboard`                          | `idReq` / `requestId` / `id`                                          | Reads clipboard paths and answers with `cap:getClipboard`; the helper then exits.           |
+| `zalo:convertBitmap`                             | request id                                                            | Acknowledges with `cap:convertBitmap`; the helper exits after a short idle grace.           |
+| `zalo:changeDataClipboard`                       | `text`, `urls` / `paths` / `files`                                    | Writes text and/or a file list to the clipboard. The helper exits after a short idle grace. |
+| `zalo:recvAck`                                   | —                                                                     | Activity marker used while waiting to exit; does not extend the grace by itself.            |
+| `zalo:ocrAvailability`                           | `enabled`, `canShareOCRContent` / `can_share_ocr_content`             | Updates OCR availability for the next capture.                                              |
+| `cap:quitAction`, `zalo:quit`, `zalo:quitAction` | —                                                                     | Answers `cap:quitAction` and terminates.                                                    |
 
 Capture options:
 
@@ -90,27 +90,27 @@ Capture options:
 
 ### Outbound commands
 
-| Command | Data | Meaning |
-|---|---|---|
-| `cap:initSuccess` | `{}` | Helper is ready. Sent at startup. |
-| `cap:ocrRequest` | `{"idReq":"ocr-0"}` | OCR probe sent at startup. |
-| `cap:running` | `null` | A capture or scrolling session started. |
-| `cap:captureAPage` | `{"idReq": …}` | Requests the next scrolling page. |
-| `cap:captureMultiDone` | `{"idReq", "w", "h"}` | Scrolling pages were stitched and the overlay is open. |
-| `cap:cancelScrs` | `null` or `{"reason": …}` | Capture or scrolling cancelled or failed. A capture error carries the reason. |
-| `cap:noPermission` | `null` | Capture failed with a permission/denied error. |
-| `cap:acceptScrs` | `"w=<width>#h=<height>"` | **Done**. |
-| `cap:copyScrs` | `"w=<width>#h=<height>"` | **Copy**. Followed by `zalo:changeDataClipboard`. |
-| `cap:saveScrs` | selected path | Save dialog finished and the file was written. |
-| `cap:send2meScrs` | `"w=<width>#h=<height>"` | **Send to My Cloud**. |
-| `cap:forwardScrs` | temporary path | **Forward**. The image was written to a temporary PNG. |
-| `cap:forwardTextScrs` | `{"text": …}` | **Share** from the OCR panel. |
-| `cap:getClipboard` | JSON string `{idReq, requestId, urls, content}` | Clipboard paths; `content` joins them with a vertical bar. |
-| `cap:convertBitmap` | JSON string `{idReq, isSuccess}` | Bitmap conversion acknowledgement. |
-| `cap:logActionOcr` | `{"action":"ocr","length": …}` | OCR produced text. |
-| `cap:osEvent` | `"0"`, `"1"`, `"4"` or `"5"` | Session lock/unlock or suspend/resume. |
-| `cap:quitAction` | `null` | Reply to a quit request. |
-| `zalo:changeDataClipboard` | `{}` | Sent after `cap:copyScrs` so the renderer refreshes its clipboard view. |
+| Command                    | Data                                            | Meaning                                                                       |
+| -------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------- |
+| `cap:initSuccess`          | `{}`                                            | Helper is ready. Sent at startup.                                             |
+| `cap:ocrRequest`           | `{"idReq":"ocr-0"}`                             | OCR probe sent at startup.                                                    |
+| `cap:running`              | `null`                                          | A capture or scrolling session started.                                       |
+| `cap:captureAPage`         | `{"idReq": …}`                                  | Requests the next scrolling page.                                             |
+| `cap:captureMultiDone`     | `{"idReq", "w", "h"}`                           | Scrolling pages were stitched and the overlay is open.                        |
+| `cap:cancelScrs`           | `null` or `{"reason": …}`                       | Capture or scrolling cancelled or failed. A capture error carries the reason. |
+| `cap:noPermission`         | `null`                                          | Capture failed with a permission/denied error.                                |
+| `cap:acceptScrs`           | `"w=<width>#h=<height>"`                        | **Done**.                                                                     |
+| `cap:copyScrs`             | `"w=<width>#h=<height>"`                        | **Copy**. Followed by `zalo:changeDataClipboard`.                             |
+| `cap:saveScrs`             | selected path                                   | Save dialog finished and the file was written.                                |
+| `cap:send2meScrs`          | `"w=<width>#h=<height>"`                        | **Send to My Cloud**.                                                         |
+| `cap:forwardScrs`          | temporary path                                  | **Forward**. The image was written to a temporary PNG.                        |
+| `cap:forwardTextScrs`      | `{"text": …}`                                   | **Share** from the OCR panel.                                                 |
+| `cap:getClipboard`         | JSON string `{idReq, requestId, urls, content}` | Clipboard paths; `content` joins them with a vertical bar.                    |
+| `cap:convertBitmap`        | JSON string `{idReq, isSuccess}`                | Bitmap conversion acknowledgement.                                            |
+| `cap:logActionOcr`         | `{"action":"ocr","length": …}`                  | OCR produced text.                                                            |
+| `cap:osEvent`              | `"0"`, `"1"`, `"4"` or `"5"`                    | Session lock/unlock or suspend/resume.                                        |
+| `cap:quitAction`           | `null`                                          | Reply to a quit request.                                                      |
+| `zalo:changeDataClipboard` | `{}`                                            | Sent after `cap:copyScrs` so the renderer refreshes its clipboard view.       |
 
 ## Helper lifecycle
 
@@ -165,15 +165,15 @@ The overlay follows the Windows helper's layout:
 
 ### Tool bar
 
-| Control | Behaviour |
-|---|---|
-| Text | Text annotation tool; click places a caret and opens the IME. |
-| Draw | Freehand doodle tool. |
-| Shape | Keeps the last shape (rectangle, ellipse, arrow or line) and opens the shape menu. |
-| Blur | Mosaic tool; drag over an area to pixelate it. |
-| Colour | Swatch for the current colour and pen size; opens the palette. |
-| Undo | Undoes the last annotation; dimmed when the history is empty. |
-| OCR | Present only when OCR is enabled and `zocr-host` was found. |
+| Control | Behaviour                                                                          |
+| ------- | ---------------------------------------------------------------------------------- |
+| Text    | Text annotation tool; click places a caret and opens the IME.                      |
+| Draw    | Freehand doodle tool.                                                              |
+| Shape   | Keeps the last shape (rectangle, ellipse, arrow or line) and opens the shape menu. |
+| Blur    | Mosaic tool; drag over an area to pixelate it.                                     |
+| Colour  | Swatch for the current colour and pen size; opens the palette.                     |
+| Undo    | Undoes the last annotation; dimmed when the history is empty.                      |
+| OCR     | Present only when OCR is enabled and `zocr-host` was found.                        |
 
 The palette has four colours (red, green, blue, black) and a pen-width slider shared by the drawing tools. Text size follows the pen width (14, 20 or 28 px).
 
@@ -196,24 +196,24 @@ The buttons are built from the host flags for each capture:
 
 ### Shortcuts
 
-| Shortcut | Action |
-|---|---|
-| `Esc` | Cancel / unwind the current state |
-| `Enter` | Done (only when enabled) |
-| `Ctrl+C` | Copy |
-| `Ctrl+S` | Save |
-| `Ctrl+Z` | Undo |
-| `Ctrl+Shift+Z`, `Ctrl+Y` | Redo |
-| `Ctrl++`, `Ctrl+=` | Zoom in |
-| `Ctrl+-` | Zoom out |
-| `Alt+T` | Text tool |
-| `Alt+D` | Draw tool |
-| `Alt+R` | Rectangle |
-| `Alt+C` | Ellipse |
-| `Alt+A` | Arrow |
-| `Alt+B` | Mosaic |
-| `Backspace`, `Delete` | Remove the last annotation |
-| Arrow keys | Move the selection (1 px, 10 px with `Shift`) |
+| Shortcut                 | Action                                        |
+| ------------------------ | --------------------------------------------- |
+| `Esc`                    | Cancel / unwind the current state             |
+| `Enter`                  | Done (only when enabled)                      |
+| `Ctrl+C`                 | Copy                                          |
+| `Ctrl+S`                 | Save                                          |
+| `Ctrl+Z`                 | Undo                                          |
+| `Ctrl+Shift+Z`, `Ctrl+Y` | Redo                                          |
+| `Ctrl++`, `Ctrl+=`       | Zoom in                                       |
+| `Ctrl+-`                 | Zoom out                                      |
+| `Alt+T`                  | Text tool                                     |
+| `Alt+D`                  | Draw tool                                     |
+| `Alt+R`                  | Rectangle                                     |
+| `Alt+C`                  | Ellipse                                       |
+| `Alt+A`                  | Arrow                                         |
+| `Alt+B`                  | Mosaic                                        |
+| `Backspace`, `Delete`    | Remove the last annotation                    |
+| Arrow keys               | Move the selection (1 px, 10 px with `Shift`) |
 
 ### Window integration
 
@@ -277,12 +277,12 @@ It prints a JSON array of authorised paths.
 
 Once the UI starts, a watcher polls logind every second and forwards state changes over the protocol:
 
-| Code | Meaning |
-|---|---|
-| `0` | Session locked (`LockedHint` turned true) |
-| `1` | Session unlocked |
-| `4` | Preparing for sleep (`PreparingForSleep` turned true) |
-| `5` | Resumed from sleep |
+| Code | Meaning                                               |
+| ---- | ----------------------------------------------------- |
+| `0`  | Session locked (`LockedHint` turned true)             |
+| `1`  | Session unlocked                                      |
+| `4`  | Preparing for sleep (`PreparingForSleep` turned true) |
+| `5`  | Resumed from sleep                                    |
 
 Only transitions are sent. If logind or its manager/session proxy is unavailable, OS events are disabled and a warning is logged.
 
@@ -308,14 +308,14 @@ Startup logs the arguments; capture, clipboard, OCR, save, scroll limits, unknow
 
 ## Environment variables
 
-| Variable | Purpose |
-|---|---|
-| `ZCAP_GPU_PREF` | `default` skips the OpenGL re-exec, leaving Vulkan available. |
-| `ZCAP_GPU_PREPARED` | Internal marker set on the OpenGL re-exec; prevents a loop. |
-| `ZCAP_FLATPAK` | `1` forces the Flatpak clipboard/portal path. |
-| `ZCAP_PARENT_PID` | `--overlay` exits when this process disappears. |
-| `MALLOC_TRIM_THRESHOLD_` | Set to `65536` on re-exec when unset, so freed upload buffers return to the kernel sooner. |
-| `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `__EGL_VENDOR_LIBRARY_FILENAMES` | Set internally on the OpenGL re-exec; not user settings. |
+| Variable                                                                | Purpose                                                                                    |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `ZCAP_GPU_PREF`                                                         | `default` skips the OpenGL re-exec, leaving Vulkan available.                              |
+| `ZCAP_GPU_PREPARED`                                                     | Internal marker set on the OpenGL re-exec; prevents a loop.                                |
+| `ZCAP_FLATPAK`                                                          | `1` forces the Flatpak clipboard/portal path.                                              |
+| `ZCAP_PARENT_PID`                                                       | `--overlay` exits when this process disappears.                                            |
+| `MALLOC_TRIM_THRESHOLD_`                                                | Set to `65536` on re-exec when unset, so freed upload buffers return to the kernel sooner. |
+| `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `__EGL_VENDOR_LIBRARY_FILENAMES` | Set internally on the OpenGL re-exec; not user settings.                                   |
 
 ## GPU selection
 
@@ -331,25 +331,25 @@ The re-exec runs only for helper and `--overlay` modes, and not when `ZCAP_GPU_P
 
 ## Source layout
 
-| Module | Role |
-|---|---|
-| `main.rs` | CLI modes, helper startup, GPUI lifecycle, overlay window options, selftest. |
-| `protocol/` | Request parsing, response framing, field helpers, paced stdout writer. |
-| `session/` | stdin loop, command dispatch, capture worker, scrolling session. |
-| `session/scroll.rs` | Page limits, overlap detection and vertical stitching. |
-| `capture/` | Monitor discovery (XRandR/`wl_output`), portal screenshot, region scaling and cropping. |
-| `gpu.rs` | OpenGL re-exec and EGL vendor list. |
-| `ui/` | Overlay state, window integration, theme, icons, strings, tooltips, loupe, toolbar, action bar, shortcuts. |
-| `ui/overlay.rs` | Interaction state machine, live rendering, text editing, export. |
-| `annotate/` | Annotation model, crop, CPU rasterisation and mosaic. |
-| `clipboard/` | Clipboard thread, image/text/file operations, Flatpak token path. |
-| `save/` | XDG Pictures resolution, portal save dialog, temporary forward paths, PNG writing. |
-| `ocr/` | `zocr-host` path and framed client. |
-| `filetransfer/` | Portal FileTransfer token resolution. |
-| `os_events/` | logind lock/suspend watcher. |
-| `assets.rs` | Deployed asset paths. |
-| `font/` | Bundled UI/annotation font loading and system fallback. |
-| `log/` | timestamped level/message file and stderr logger. |
+| Module              | Role                                                                                                       |
+| ------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `main.rs`           | CLI modes, helper startup, GPUI lifecycle, overlay window options, selftest.                               |
+| `protocol/`         | Request parsing, response framing, field helpers, paced stdout writer.                                     |
+| `session/`          | stdin loop, command dispatch, capture worker, scrolling session.                                           |
+| `session/scroll.rs` | Page limits, overlap detection and vertical stitching.                                                     |
+| `capture/`          | Monitor discovery (XRandR/`wl_output`), portal screenshot, region scaling and cropping.                    |
+| `gpu.rs`            | OpenGL re-exec and EGL vendor list.                                                                        |
+| `ui/`               | Overlay state, window integration, theme, icons, strings, tooltips, loupe, toolbar, action bar, shortcuts. |
+| `ui/overlay.rs`     | Interaction state machine, live rendering, text editing, export.                                           |
+| `annotate/`         | Annotation model, crop, CPU rasterisation and mosaic.                                                      |
+| `clipboard/`        | Clipboard thread, image/text/file operations, Flatpak token path.                                          |
+| `save/`             | XDG Pictures resolution, portal save dialog, temporary forward paths, PNG writing.                         |
+| `ocr/`              | `zocr-host` path and framed client.                                                                        |
+| `filetransfer/`     | Portal FileTransfer token resolution.                                                                      |
+| `os_events/`        | logind lock/suspend watcher.                                                                               |
+| `assets.rs`         | Deployed asset paths.                                                                                      |
+| `font/`             | Bundled UI/annotation font loading and system fallback.                                                    |
+| `log/`              | timestamped level/message file and stderr logger.                                                          |
 
 ## Clean-room reverse engineering
 

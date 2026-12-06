@@ -2,27 +2,40 @@
   "name": "zalo-for-linux",
   "version": "1.0.0",
   "description": "Unofficial Zalo port for Linux with ZaDark integration",
-  "main": "main.js",
+  "main": "build/main.js",
   "scripts": {
-    "test": "node --test 'tests/**/*.test.js'",
-    "bench": "node benchmarks/bench-all.js",
-    "profile": "node --prof benchmarks/bench-all.js",
-    "bench:patches": "node benchmarks/bench-patches-real.js",
-    "bench:apply-patches": "node benchmarks/bench-patches-real.js --apply-patches",
+    "prepare": "npm run ts:build",
+    "typecheck": "tsc -p tsconfig.json",
+    "ts:build": "tsc -p tsconfig.tools.json && node build/tools/ts-build.js",
+    "lint": "oxlint",
+    "format": "oxfmt '**/*.{ts,tsx,js,jsx,mjs,cjs,md}'",
+    "format:check": "oxfmt --check '**/*.{ts,tsx,js,jsx,mjs,cjs,md}'",
+    "test": "node --test 'build/tests/**/*.test.js'",
+    "pretest": "npm run ts:build",
+    "bench": "node build/benchmarks/bench-all.js",
+    "prebench": "npm run ts:build",
+    "profile": "node --prof build/benchmarks/bench-all.js",
+    "bench:patches": "node build/benchmarks/bench-patches-real.js",
+    "prebench:patches": "npm run ts:build",
+    "bench:apply-patches": "node build/benchmarks/bench-patches-real.js --apply-patches",
     "start": "electron .",
-    "check-versions": "node scripts/check-versions.js",
-    "download": "node scripts/download.js",
-    "prepare-zadark": "node scripts/prepare-zadark.js",
-    "extract": "node scripts/extract.js",
-    "prepare-app": "node scripts/prepare-app.js",
-    "integrate-zadark": "node scripts/integrate-zadark.js",
-    "apply-patches": "node scripts/apply-patches.js",
-    "clean-unused": "node scripts/clean-unused.js",
-    "build": "node scripts/build.js",
-    "build:native": "node scripts/build-native.js",
-    "main": "SETUP=true BUILD=true node scripts/main.js",
-    "main:setup": "SETUP=true node scripts/main.js",
-    "main:build": "BUILD=true node scripts/main.js"
+    "prestart": "npm run ts:build && node build/scripts/preflight-app.js",
+    "check-versions": "node build/scripts/check-versions.js",
+    "download": "node build/scripts/download.js",
+    "prepare-zadark": "node build/scripts/prepare-zadark.js",
+    "extract": "node build/scripts/extract.js",
+    "prepare-app": "node build/scripts/prepare-app.js",
+    "integrate-zadark": "node build/scripts/integrate-zadark.js",
+    "apply-patches": "node build/scripts/apply-patches.js",
+    "clean-unused": "node build/scripts/clean-unused.js",
+    "build": "node build/scripts/build.js",
+    "prebuild": "npm run ts:build",
+    "build:native": "node build/scripts/build-native.js",
+    "prebuild:native": "npm run ts:build",
+    "main": "SETUP=true BUILD=true node build/scripts/main.js",
+    "premain": "npm run ts:build",
+    "main:setup": "SETUP=true node build/scripts/main.js",
+    "main:build": "BUILD=true node build/scripts/main.js"
   },
   "keywords": [
     "zalo",
@@ -44,12 +57,17 @@
   "devDependencies": {
     "@ast-grep/napi": "^0.51.1",
     "@electron/asar": "^4.0.1",
+    "@types/node": "^24.19.4",
     "electron": "^43.8.7",
     "electron-builder": "^26.0.12",
     "nan": "^2.18.0",
     "node-addon-api": "^8.9.2",
     "node-html-parser": "^7.0.1",
-    "sqlite3": "^6.0.1"
+    "oxc-transform": "^0.161.0",
+    "oxfmt": "^0.81.0",
+    "oxlint": "^1.96.0",
+    "sqlite3": "^6.0.1",
+    "typescript": "^7.0.2"
   },
   "build": {
     "appId": "net.vietnamlinuxfamily.zalo_for_linux",
@@ -66,9 +84,9 @@
       "output": "dist"
     },
     "files": [
-      "main.js",
+      "build/main.js",
       "package.json",
-      "plugins/**/*",
+      "build/plugins/**/*",
       "assets/**/*"
     ],
     "extraFiles": [
@@ -82,10 +100,11 @@
         ]
       },
       {
-        "from": "native/engines/zcall",
+        "from": "build/native/engines/zcall",
         "to": "zcall-native",
         "filter": [
           "**/*",
+          "!**/*.ts",
           "!**/__pycache__/**",
           "!**/*.pyc",
           "!audio/**",
@@ -98,9 +117,7 @@
         ]
       }
     ],
-    "asarUnpack": [
-      "**/*.node"
-    ],
+    "asarUnpack": ["**/*.node"],
     "buildDependenciesFromSource": false,
     "nodeGypRebuild": false,
     "npmRebuild": false,

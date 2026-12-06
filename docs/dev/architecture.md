@@ -62,7 +62,7 @@ zalo-for-linux/
 │   ├── zadark             # Dark mode, privacy features, and additional functionality extension
 │   └── zcall              # Engine launcher, call window (window.js + ui/call.*) and incoming notice (incoming.js + ui/incoming.*), laid out as Zalo for macOS
 ├── scripts
-│   ├── build.js 
+│   ├── build.js
 │   ├── build-stage2.sh
 │   ├── check-versions.js  # Check for newer Zalo versions
 │   ├── main.js            # Orchestrator (runs setup + build)
@@ -80,6 +80,7 @@ zalo-for-linux/
 ## Build Pipeline
 
 `npm run main` runs the full pipeline (for automated CI/CD and release details, see [ci-workflow.md](./ci-workflow.md)):
+
 1. **check-versions** — Compares local vs latest Zalo release
 2. **download** — Downloads `ZaloSetup-universal-<version>.dmg` and `ZaloSetup-<version>.exe` to `temp/`
 3. **prepare-zadark** — Builds ZaDark assets (cloned from submodule)
@@ -92,13 +93,14 @@ zalo-for-linux/
 When the macOS `app.asar` is extracted, certain modifications are needed for Linux compatibility. These are applied in `scripts/prepare-app.js`. For detailed instructions on writing and maintaining patches, see [patch-guide.md](./patch-guide.md).
 
 For more details on the native addons, see [native/addons/README.md](../../native/addons/README.md).
+
 ## Why an Electron shell?
 
 The extracted Zalo app is an Electron app designed for macOS. We:
 
 1. Provide a minimal `main.js` that:
-   - Imports the plugins
-   - Loads `app/main-dist/main.js` from the extracted app
+    - Imports the plugins
+    - Loads `app/main-dist/main.js` from the extracted app
 2. Use our own `package.json` with Linux-specific `electron-builder` config
 3. Rename the extracted `package.json` to `package.json.bak` to avoid conflicts
 

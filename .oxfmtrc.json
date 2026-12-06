@@ -1,0 +1,18 @@
+{
+    "$schema": "./node_modules/oxfmt/configuration_schema.json",
+    "tabWidth": 4,
+    "singleQuote": true,
+    "printWidth": 100,
+    "ignorePatterns": [
+        "build/**",
+        "app/**",
+        "dist/**",
+        "temp/**",
+        "vendor/**",
+        "target/**",
+        "**/target/**",
+        "node_modules/**",
+        "package.json",
+        "package-lock.json"
+    ]
+}

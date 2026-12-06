@@ -21,11 +21,11 @@ Read locally cached chats, contacts, and groups when working without an internet
 Launch Zalo hidden in the system tray on startup or from the command line.
 
 - **How to enable**:
-  - **In App**: Navigate to **Settings → General** and enable **"Launch Zalo on system startup"**.
-  - **CLI Command**: Launch directly with `--hidden` or `--start-hidden`:
-    ```bash
-    /path/to/zalo --hidden
-    ```
+    - **In App**: Navigate to **Settings → General** and enable **"Launch Zalo on system startup"**.
+    - **CLI Command**: Launch directly with `--hidden` or `--start-hidden`:
+        ```bash
+        /path/to/zalo --hidden
+        ```
 - **How to open window**: Click the tray icon, click an incoming notification, or launch Zalo again.
 - **Failsafe**: If no system tray is detected in your desktop environment, the flag is ignored so the window is never lost.
 
@@ -37,8 +37,8 @@ Customize call ringtones and audio playback without modifying application assets
 
 - **How to access**: **Settings → Advanced Settings**.
 - **Configurable sounds**:
-  - **Ringtone**: Custom audio file for incoming calls.
-  - **Ringback**: Custom audio file played while waiting for outgoing calls to connect.
+    - **Ringtone**: Custom audio file for incoming calls.
+    - **Ringback**: Custom audio file played while waiting for outgoing calls to connect.
 - **How to use**: Enter a path or **Browse** → **Preview**. Changes save automatically; **Default** restores the original sound.
 - **Formats**: MP3, WAV, OGG, M4A, AAC, FLAC, OPUS, WEBM.
 
@@ -61,10 +61,10 @@ Run custom Tampermonkey-compatible JavaScript extensions directly inside Zalo.
 
 - **How to access**: **Settings → Advanced Settings → Userscripts manager**.
 - **Supported features**:
-  - Search, **Create new**, or **Import file** (`.js`, `.user.js`).
-  - Edit a script's name, source, and **Enable** state. New scripts are enabled by default. Limits: 160-character names, 2 MB source.
-  - **Save** to apply edits; **Cancel** to discard unsaved content. **Delete** → confirm in Zalo's dialog to remove a script.
-  - Metadata: `@name`, `@description`, `@version`, `@match`, `@include`, `@exclude`, `@exclude-match`. GM APIs: `GM_info`, `GM_addStyle`, `GM_getValue`, `GM_setValue`, `GM_deleteValue`, `GM_listValues`, `unsafeWindow`.
+    - Search, **Create new**, or **Import file** (`.js`, `.user.js`).
+    - Edit a script's name, source, and **Enable** state. New scripts are enabled by default. Limits: 160-character names, 2 MB source.
+    - **Save** to apply edits; **Cancel** to discard unsaved content. **Delete** → confirm in Zalo's dialog to remove a script.
+    - Metadata: `@name`, `@description`, `@version`, `@match`, `@include`, `@exclude`, `@exclude-match`. GM APIs: `GM_info`, `GM_addStyle`, `GM_getValue`, `GM_setValue`, `GM_deleteValue`, `GM_listValues`, `unsafeWindow`.
 - **When changes apply**: Scripts use the new configuration on the next Zalo page load.
 - **Security**: Scripts can access the UI and messages. Only use trusted sources.
 
@@ -88,9 +88,9 @@ Keeps the content of messages that others recall, so you can read them later. Of
 - **How to enable**: **Settings → Advanced Settings → Advanced features** → enable **Keep recalled messages**. Applies immediately; no restart needed.
 - **How to view**: When a message is recalled, a **Recalled** button appears above the message composer. The list has two tabs: **This conversation** and **All**. Photos and videos show as thumbnails; click one to view the photo full size or play the video. The delete action follows the tab: **Clear conversation** or **Clear all**.
 - **Limitations**:
-  - Only messages recalled while Zalo is running on this computer are kept.
-  - Text, links, photos and videos are kept. For photos and videos only the link to Zalo's server is stored, so a file that Zalo deletes from its server can no longer be shown.
-  - Stored on this computer, up to 500 messages. Turning the feature off deletes everything it kept.
+    - Only messages recalled while Zalo is running on this computer are kept.
+    - Text, links, photos and videos are kept. For photos and videos only the link to Zalo's server is stored, so a file that Zalo deletes from its server can no longer be shown.
+    - Stored on this computer, up to 500 messages. Turning the feature off deletes everything it kept.
 
 ---
 
