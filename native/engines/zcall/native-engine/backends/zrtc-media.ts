@@ -354,15 +354,17 @@ class ZrtcMediaBackend extends EventEmitter {
         this.plainMedia = false;
         // Group: the SRTP key is zrtcConfig.srtpKey and nothing else
         // (GroupZRtcConfig +0x2a0 -> GroupCallPeer +0x340 -> createAndInitSRTP;
-        // no fallback to the session as in 1-1). Empty, createAndInitSRTP fails
-        // and GroupCallPeer sends and reads plain RTP (_processReceiveZRtcPacket
-        // skips SrtpTransport when there is none). Live test 2026-10-01: empty.
-        const groupKey = this.group ? String((this.params.config || {}).srtpKey || '') : '';
-        if (this.group && !groupKey) {
+        // no fallback to the session). Empty, createAndInitSRTP fails and
+        // GroupCallPeer sends and reads plain RTP (_processReceiveZRtcPacket
+        // skips SrtpTransport when there is none).
+        // Direct calls: use zrtcConfig.srtpKey when 30+ bytes, falling back to
+        // sessId when empty (matching ZaloCall parseCallConfig).
+        const cfgKey = String((this.params.config || {}).srtpKey || '');
+        if (this.group && !cfgKey) {
             this.plainMedia = true;
             this.log('media: group call without srtpKey: plain RTP, as ZaloCall does');
         }
-        const sess = this.group ? groupKey : this.params.sessId;
+        const sess = this.group ? cfgKey : cfgKey.length >= 30 ? cfgKey : this.params.sessId;
         if (sess && String(sess).length >= 30) {
             try {
                 this.srtpContext = sessionKeys(masterFromSessId(sess));
