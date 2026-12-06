@@ -13,11 +13,11 @@ pub fn spawn(writer: Writer) {
     std::thread::Builder::new()
         .name("zcap-os-events".into())
         .spawn(move || {
-            let Ok(connection) = pollster::block_on(Connection::system()) else {
+            let Ok(connection) = crate::runtime::block_on(Connection::system()) else {
                 log::warn("logind unavailable; OS events disabled");
                 return;
             };
-            let manager = match pollster::block_on(Proxy::new(
+            let manager = match crate::runtime::block_on(Proxy::new(
                 &connection,
                 "org.freedesktop.login1",
                 "/org/freedesktop/login1",
@@ -29,17 +29,18 @@ pub fn spawn(writer: Writer) {
                     return;
                 }
             };
-            let path: String = match pollster::block_on(manager.call("GetSession", &("auto",))) {
-                Ok((path,)) => {
-                    let path: ashpd::zbus::OwnedObjectPath = path;
-                    path.as_str().to_owned()
-                }
-                Err(error) => {
-                    log::warn(format!("logind session unavailable: {error}"));
-                    return;
-                }
-            };
-            let session = match pollster::block_on(Proxy::new(
+            let path: String =
+                match crate::runtime::block_on(manager.call("GetSession", &("auto",))) {
+                    Ok((path,)) => {
+                        let path: ashpd::zbus::OwnedObjectPath = path;
+                        path.as_str().to_owned()
+                    }
+                    Err(error) => {
+                        log::warn(format!("logind session unavailable: {error}"));
+                        return;
+                    }
+                };
+            let session = match crate::runtime::block_on(Proxy::new(
                 &connection,
                 "org.freedesktop.login1",
                 path.as_str(),
@@ -56,7 +57,7 @@ pub fn spawn(writer: Writer) {
             let mut sleeping = false;
             loop {
                 let next_locked: bool =
-                    pollster::block_on(session.get_property("LockedHint")).unwrap_or(locked);
+                    crate::runtime::block_on(session.get_property("LockedHint")).unwrap_or(locked);
                 if next_locked != locked {
                     locked = next_locked;
                     let code = if locked { "0" } else { "1" };
@@ -65,7 +66,7 @@ pub fn spawn(writer: Writer) {
                 }
 
                 let next_sleeping: bool =
-                    pollster::block_on(manager.get_property("PreparingForSleep"))
+                    crate::runtime::block_on(manager.get_property("PreparingForSleep"))
                         .unwrap_or(sleeping);
                 if next_sleeping != sleeping {
                     sleeping = next_sleeping;

@@ -180,7 +180,7 @@ fn wayland_monitors() -> Result<Vec<MonitorInfo>> {
 fn portal_screenshot() -> Result<RgbaImage> {
     use ashpd::desktop::screenshot::Screenshot;
 
-    let response = pollster::block_on(async {
+    let response = crate::runtime::block_on(async {
         Screenshot::request()
             .interactive(false)
             .send()

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 /// Read the paths the portal authorized for a drag/paste transfer token.
 pub fn retrieve(key: &str) -> Result<Vec<String>> {
-    pollster::block_on(async {
+    crate::runtime::block_on(async {
         let connection = Connection::session().await.context("connect session bus")?;
         let proxy = Proxy::new(
             &connection,

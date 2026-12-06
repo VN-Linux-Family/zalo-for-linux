@@ -22,14 +22,14 @@ aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 hex = "0.4"
 openh264 = "0.9.10"
-ashpd = { version = "0.14.1", default-features = false, features = ["async-io", "screencast", "camera"] }
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast", "camera"] }
 tokio = { version = "1", features = ["rt", "time"] }
 futures-util = { version = "0.3", features = ["io"] }
 pulseaudio = "0.3.2"
 
 v4l = "0.14"
 
-x11rb = { version = "0.14.0", default-features = false, features = ["composite", "shm", "xfixes"] }
+x11rb = { version = "0.13", default-features = false, features = ["composite", "shm", "xfixes"] }
 
 
 [lints]

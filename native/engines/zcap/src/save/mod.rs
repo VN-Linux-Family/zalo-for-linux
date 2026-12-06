@@ -77,7 +77,7 @@ pub fn ask_save_path(default: &Path) -> Result<Option<PathBuf>> {
         );
     let request = request.current_folder(xdg_pictures())?;
     let request = request.send();
-    let selected = pollster::block_on(async {
+    let selected = crate::runtime::block_on(async {
         let request = request.await.map_err(|error| anyhow::anyhow!(error))?;
         request.response().map_err(|error| anyhow::anyhow!(error))
     });
