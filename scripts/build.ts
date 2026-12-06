@@ -154,6 +154,8 @@ async function build(buildName = '', outputSuffix = '', options = {}) {
     const keepAppDir = Boolean(options.keepAppDir);
 
     try {
+        if (!reuseAppDir) await require('./preflight-app').ensurePatched();
+
         // Get git commit hash for filename
         const commitHash = buildCommit();
         const St2script = path.join(BASE_DIR, 'scripts', 'build-stage2.sh');

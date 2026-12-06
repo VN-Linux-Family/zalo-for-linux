@@ -25,6 +25,22 @@ const appDir = fs.existsSync(path.join(__dirname, '..', 'app'))
 
 const iconPath = path.join(appDir, 'pc-dist', 'favicon-512x512.png');
 
+const MAIN_BUNDLE = path.join(appDir, 'main-dist', 'main.js');
+const REQUIRED_APP_MARKERS = [
+    'if("darwin"!==process.platform){this.isAppSigned=!1;return!1;}',
+    'ZCALL_ENGINE_JS',
+];
+if (
+    fs.existsSync(MAIN_BUNDLE) &&
+    !REQUIRED_APP_MARKERS.every((marker) => fs.readFileSync(MAIN_BUNDLE, 'utf8').includes(marker))
+) {
+    throw new Error(
+        'Zalo for Linux: app/ is missing Linux patches (codesign guard / native call engine).\n' +
+            'Run: npm run prepare-app\n' +
+            'Do not run electron or electron-builder on an unpatched app/ tree.',
+    );
+}
+
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
