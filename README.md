@@ -133,16 +133,15 @@ The compiled AppImage will be saved in `dist/`. For build pipeline details and e
 
 ## 📚 Documentation & Guides
 
-| Guide                                                                | Purpose                                                                                |
-| :------------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
-| [**Known Issues & Workarounds**](./docs/user/known-issues.md)        | Symptom-to-fix lookup table, Ubuntu sandbox fix, and call troubleshooting.             |
-| [**Feature Overview**](./docs/user/features.md)                      | Offline mode, tray autostart, call sounds, screenshot delays, Userscripts, and ZaDark. |
-| [**Architecture Specs**](./docs/dev/architecture.md)                 | Technical overview of Electron wrapping, patch pipeline, and native modules.           |
-| [**Development Guide**](./docs/dev/development.md)                   | Setup instructions, debugging workflows, and local test commands.                      |
-| [**TypeScript Migration Guide**](./docs/dev/typescript-migration.md) | Build mirror, toolchain, new commands, and the plan to type every module.              |
-| [**Patch Authoring Guide**](./docs/dev/patch-guide.md)               | How to write, register, and maintain resilient JavaScript patches.                     |
-| [**CI/CD & Release Workflow**](./docs/dev/ci-workflow.md)            | Upstream polling mechanism, release bot, Nix hash updates, and fork rules.             |
-| [**Contributing Guidelines**](./CONTRIBUTING.md)                     | Pull request standards, commit conventions, and testing requirements.                  |
+| Guide                                                         | Purpose                                                                                                  |
+| :------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------- |
+| [**Known Issues & Workarounds**](./docs/user/known-issues.md) | Symptom-to-fix lookup table, Ubuntu sandbox fix, and call troubleshooting.                               |
+| [**Feature Overview**](./docs/user/features.md)               | Offline mode, tray autostart, call sounds, native screenshot engine and delays, Userscripts, and ZaDark. |
+| [**Architecture Specs**](./docs/dev/architecture.md)          | Technical overview of Electron wrapping, patch pipeline, and native modules.                             |
+| [**Development Guide**](./docs/dev/development.md)            | Setup instructions, debugging workflows, and local test commands.                                        |
+| [**Patch Authoring Guide**](./docs/dev/patch-guide.md)        | How to write, register, and maintain resilient JavaScript patches.                                       |
+| [**CI/CD & Release Workflow**](./docs/dev/ci-workflow.md)     | Upstream polling mechanism, release bot, Nix hash updates, and fork rules.                               |
+| [**Contributing Guidelines**](./CONTRIBUTING.md)              | Pull request standards, commit conventions, and testing requirements.                                    |
 
 ---
 
@@ -161,6 +160,8 @@ For a deeper dive into the build pipeline and patching strategy, see [`ARCHITECT
 For native addons (db-cross-v4, etc.), see [`native/addons/README.md`](./native/addons/README.md).
 
 For the native call engine, see [`native/engines/zcall/README.md`](./native/engines/zcall/README.md)
+
+For the native screenshot engine, see [`native/engines/zcap/README.md`](./native/engines/zcap/README.md)
 
 ## 🐛 Troubleshooting & Debugging
 

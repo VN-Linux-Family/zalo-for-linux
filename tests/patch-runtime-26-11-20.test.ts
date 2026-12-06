@@ -146,11 +146,10 @@ describe('Zalo 26.11.20 patches', () => {
         const main = applyPatches.DISJOINT_GROUPS.find((g) => g.name === 'group-main-dist');
         assert.ok(!main.patches.includes('patch-zalo-language-transport'));
         assert.ok(applyPatches.CROSS_CUTTING_PATCHES.includes('patch-zalo-language-transport'));
-        assert.ok(!applyPatches.CROSS_CUTTING_PATCHES.includes('patch-flatpak-file-transfer'));
         const language = applyPatches
             .createWave2Tasks()
             .find((item) => item.name === 'patch-zalo-language-transport');
-        assert.deepEqual(language.args, [undefined, { batchFlatpak: true, batchXdg: true }]);
+        assert.deepEqual(language.args, []);
     });
 
     it('batches call-signal only into compact and primary lazy groups, not Search or Sync', () => {

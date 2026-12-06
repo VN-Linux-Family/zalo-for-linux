@@ -82,7 +82,6 @@ describe('Plugins Orchestrator', () => {
     it('exports required orchestrator interface functions', () => {
         assert.strictEqual(typeof plugins.initEarly, 'function');
         assert.strictEqual(typeof plugins.register, 'function');
-        assert.strictEqual(typeof plugins.onMainWindowCreated, 'function');
         assert.strictEqual(typeof plugins._plugins.languageCorePlugin.register, 'function');
     });
 
@@ -146,13 +145,6 @@ describe('Plugins Orchestrator', () => {
             advancedPlugin.register = originalAdvancedRegister;
             recalledPlugin.register = originalRecalledRegister;
         }
-    });
-
-    it('forwards main window to plugins via onMainWindowCreated', () => {
-        const mockWin = { id: 1, getTitle: () => 'Zalo' };
-        assert.doesNotThrow(() => {
-            plugins.onMainWindowCreated(mockWin);
-        });
     });
 
     it('isolates errors gracefully when registration fails', () => {

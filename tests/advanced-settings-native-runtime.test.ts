@@ -15,6 +15,16 @@ const { ROOT } = require('../scripts/utils/paths');
 
 const pcDistDirectory = path.join(ROOT, 'app', 'pc-dist');
 
+async function waitForValue(read, message, timeoutMs = 5000) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+        const value = read();
+        if (value) return value;
+        if (Date.now() >= deadline) assert.fail(message);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+}
+
 function findPcDistAsset(pattern) {
     if (!fs.existsSync(pcDistDirectory)) return null;
     return fs.readdirSync(pcDistDirectory).find((name) => pattern.test(name)) || null;
@@ -227,7 +237,7 @@ test('native Settings RPC attaches to the Zalo window after DOM ready', async ()
     const response = calls.find((source) => source.startsWith('window.__zaloAdvancedReceive &&'));
     assert.ok(response, 'main process should return the RPC result to the renderer');
     assert.match(response, /"id":"1"/);
-    assert.match(response, /"screenshotDelayWithZalo":100/);
+    assert.match(response, /"zcapDelayWithZalo":0/);
     assert.match(response, /"keepRecalled":false/);
 
     assert.equal(
@@ -429,12 +439,15 @@ test('native Settings RPC attaches to the Zalo window after DOM ready', async ()
         args: [{ name: 'Main bridge large fixture', code: largeCode }],
     });
     win.emit('page-title-updated', { preventDefault() {} }, 'LINUX_ADVANCED_SETTINGS_RPC:3');
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    const largeSaveResponse = calls.find(
-        (source) =>
-            source.includes('window.__zaloAdvancedReceive &&') && source.includes('"id":"3"'),
+    const largeSaveResponse = await waitForValue(
+        () =>
+            calls.find(
+                (source) =>
+                    source.includes('window.__zaloAdvancedReceive &&') &&
+                    source.includes('"id":"3"'),
+            ),
+        'the main process acknowledges a large renderer request',
     );
-    assert.ok(largeSaveResponse, 'the main process acknowledges a large renderer request');
     assert.ok(
         !largeSaveResponse.includes(largeCode.slice(-128)),
         'the save acknowledgement omits source already held by the renderer',
@@ -545,7 +558,7 @@ test('native Settings RPC attaches to the Zalo window after DOM ready', async ()
         sender: webContents,
         senderFrame: webContents.mainFrame,
     });
-    assert.equal(mainSettings.screenshotDelayWithZalo, 100);
+    assert.equal(mainSettings.zcapDelayWithZalo, 0);
 
     plugin.setKeepRecalledHandler((enabled) => plugin.store.setKeepRecalled(enabled));
     for (const enabled of [true, false]) {
@@ -1106,7 +1119,7 @@ test('native component discovery unwraps Zalo forwardRef controls and preserves 
     assert.match(source, /setSettings\(\(old\) => \(\{ \.\.\.old, \[kind\]: saved\[kind\] \}\)\)/);
     assert.match(
         source,
-        /const key =\s*kind === 'withZalo' \? 'screenshotDelayWithZalo' : 'screenshotDelayWithoutZalo';[\s\S]*?setSettings\(\(old\) => \(\{ \.\.\.old, \[key\]: saved\[key\] \}\)\)/,
+        /const key =\s*kind === 'withZalo' \? 'zcapDelayWithZalo' : 'zcapDelayWithoutZalo';[\s\S]*?setSettings\(\(old\) => \(\{ \.\.\.old, \[key\]: saved\[key\] \}\)\)/,
     );
     assert.match(
         source,

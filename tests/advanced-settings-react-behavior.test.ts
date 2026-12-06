@@ -18,8 +18,8 @@ function createHarness({ confirmManagerAvailable = true } = {}) {
     const settings = {
         ringtone: '',
         ringback: '',
-        screenshotDelayWithZalo: 100,
-        screenshotDelayWithoutZalo: 500,
+        zcapDelayWithZalo: 0,
+        zcapDelayWithoutZalo: 0,
         keepRecalled: false,
         devModeEnabled: true,
         devModeForced: false,
@@ -125,10 +125,8 @@ function createHarness({ confirmManagerAvailable = true } = {}) {
             case 'saveScreenshotDelay': {
                 const persist = () => {
                     const key =
-                        args[0] === 'withZalo'
-                            ? 'screenshotDelayWithZalo'
-                            : 'screenshotDelayWithoutZalo';
-                    const fallback = args[0] === 'withZalo' ? 100 : 500;
+                        args[0] === 'withZalo' ? 'zcapDelayWithZalo' : 'zcapDelayWithoutZalo';
+                    const fallback = args[0] === 'withZalo' ? 0 : 0;
                     settings[key] = args[1] === '' ? fallback : Number(args[1]);
                     return { ...settings };
                 };
@@ -995,13 +993,9 @@ test('Advanced Settings React controls persist on debounce, blur, unmount, reset
         'the ringtone controls have the same native 12px bottom breathing room as the last grouped row',
     );
 
-    inputFor('screenshotDelayWithZalo').props.onChange({ target: { value: '321' } });
+    inputFor('zcapDelayWithZalo').props.onChange({ target: { value: '321' } });
     await wait(450);
-    assert.equal(
-        app.settings.screenshotDelayWithZalo,
-        321,
-        'debounced onChange persists the new delay',
-    );
+    assert.equal(app.settings.zcapDelayWithZalo, 321, 'debounced onChange persists the new delay');
 
     tree = app.render();
     inputFor('ringtone').props.onChange({
@@ -1015,11 +1009,11 @@ test('Advanced Settings React controls persist on debounce, blur, unmount, reset
     );
 
     tree = app.render();
-    inputFor('screenshotDelayWithZalo').props.onChange({ target: { value: '654' } });
-    inputFor('screenshotDelayWithZalo').props.onBlur({ target: { value: '999' } });
+    inputFor('zcapDelayWithZalo').props.onChange({ target: { value: '654' } });
+    inputFor('zcapDelayWithZalo').props.onBlur({ target: { value: '999' } });
     await wait(10);
     assert.equal(
-        app.settings.screenshotDelayWithZalo,
+        app.settings.zcapDelayWithZalo,
         654,
         'blur flushes a pending debounce immediately',
     );
@@ -1028,10 +1022,10 @@ test('Advanced Settings React controls persist on debounce, blur, unmount, reset
     inputFor('ringtone').props.onChange({
         target: { value: '/tmp/advanced-settings-unmount.wav' },
     });
-    inputFor('screenshotDelayWithZalo').props.onChange({ target: { value: '777' } });
+    inputFor('zcapDelayWithZalo').props.onChange({ target: { value: '777' } });
     app.unmount();
     await wait(10);
-    assert.equal(app.settings.screenshotDelayWithZalo, 777, 'unmount flushes pending changes');
+    assert.equal(app.settings.zcapDelayWithZalo, 777, 'unmount flushes pending changes');
     assert.equal(
         app.settings.ringtone,
         '/tmp/advanced-settings-unmount.wav',
@@ -1045,7 +1039,7 @@ test('Advanced Settings React controls persist on debounce, blur, unmount, reset
 
     // Remount from persisted values and exercise the native reset button.
     const remounted = createHarness();
-    remounted.settings.screenshotDelayWithZalo = 777;
+    remounted.settings.zcapDelayWithZalo = 777;
     remounted.render();
     await wait(10);
     let resetTree = remounted.render();
@@ -1064,8 +1058,8 @@ test('Advanced Settings React controls persist on debounce, blur, unmount, reset
     await resetButtons[2].props.onClick();
     await wait(10);
     assert.equal(
-        remounted.settings.screenshotDelayWithZalo,
-        100,
+        remounted.settings.zcapDelayWithZalo,
+        0,
         'reset sends the default sentinel to persistence',
     );
 
@@ -2854,8 +2848,8 @@ test('all native Default buttons stay spinner-free and width-stable while persis
 
 test('both Screenshot Delay native Inputs stay enabled through overlapping debounce saves and blur', async () => {
     for (const scenario of [
-        { key: 'screenshotDelayWithZalo', kind: 'withZalo', first: '101', latest: '1012' },
-        { key: 'screenshotDelayWithoutZalo', kind: 'withoutZalo', first: '499', latest: '4998' },
+        { key: 'zcapDelayWithZalo', kind: 'withZalo', first: '101', latest: '1012' },
+        { key: 'zcapDelayWithoutZalo', kind: 'withoutZalo', first: '499', latest: '4998' },
     ]) {
         const app = createHarness();
         app.render();

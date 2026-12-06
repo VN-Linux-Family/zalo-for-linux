@@ -1731,8 +1731,7 @@
             try {
                 const saved = await rpc('saveScreenshotDelay', kind, value);
                 if (saveVersions.current[statusKey] !== version) return;
-                const key =
-                    kind === 'withZalo' ? 'screenshotDelayWithZalo' : 'screenshotDelayWithoutZalo';
+                const key = kind === 'withZalo' ? 'zcapDelayWithZalo' : 'zcapDelayWithoutZalo';
                 if (mounted.current) setSettings((old) => ({ ...old, [key]: saved[key] }));
                 setStatus(statusKey, '');
             } catch (error) {
@@ -1916,8 +1915,7 @@
             );
 
         const delayRow = (kind, label, fallback, edge) => {
-            const key =
-                kind === 'withZalo' ? 'screenshotDelayWithZalo' : 'screenshotDelayWithoutZalo';
+            const key = kind === 'withZalo' ? 'zcapDelayWithZalo' : 'zcapDelayWithoutZalo';
             const statusKey = kind === 'withZalo' ? 'delay-with' : 'delay-without';
             const update = (value) =>
                 setSettings((old) => ({ ...old, [key]: normalizeDelay(value) }));
@@ -2067,8 +2065,8 @@
                 create(
                     React.Fragment,
                     null,
-                    delayRow('withZalo', tr('withZalo'), 100, 'first'),
-                    delayRow('withoutZalo', tr('withoutZalo'), 500, 'last'),
+                    delayRow('withZalo', tr('withZalo'), 0, 'first'),
+                    delayRow('withoutZalo', tr('withoutZalo'), 0, 'last'),
                     create(
                         'span',
                         {

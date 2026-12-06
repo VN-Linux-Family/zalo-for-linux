@@ -63,6 +63,16 @@ function getAvailableTargets() {
                 dir: zcallAudioDir,
             });
         }
+
+        // zcap screenshot helper
+        const zcapDir = path.join(NATIVE_ENGINES_DIR, 'zcap');
+        if (fs.existsSync(path.join(zcapDir, 'Cargo.toml'))) {
+            targets.push({
+                name: 'zcap',
+                category: 'engine',
+                dir: zcapDir,
+            });
+        }
     }
 
     return targets;

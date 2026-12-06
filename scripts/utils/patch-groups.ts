@@ -18,27 +18,35 @@ const patchDiskSpace = require('../patches/patch-disk-space');
 const patchZocrPcDist = require('../patches/patch-zocr-pc-dist');
 const patchWcoReact = require('../patches/patch-wco-react');
 const patchAppLockTitlebar = require('../patches/patch-app-lock-titlebar');
-const patchPastingImg = require('../patches/patch-pasting-img');
 const patchOfflineStartup = require('../patches/patch-offline-startup');
 const patchCallSignalFix = require('../patches/patch-call-signal-fix');
 const patchOsSysInfo = require('../patches/patch-os-sys-info');
 const patchZcallNative = require('../patches/patch-zcall-native');
+const patchZcapLinux = require('../patches/patch-zcap-linux');
+const patchScreenshotModeMenu = require('../patches/patch-screenshot-mode-menu');
 const patchNotificationBadge = require('../patches/patch-notification-badge');
 const patchNetworkAndSync = require('../patches/patch-network-and-sync-fix');
-const patchFlatpakFileTransfer = require('../patches/patch-flatpak-file-transfer');
+const patchDevtools = require('../patches/patch-devtools');
 const { patchXdgUserDirs } = require('../patches/patch-xdg-user-dirs');
+
+function devtoolsStep() {
+    return {
+        name: 'patch-devtools',
+        transform: ({ content }) => {
+            const result = patchDevtools.patchContent(content);
+            if (result.status === 'missing') {
+                throw new Error('DevTools patch not applied, canOpenDevTools changed');
+            }
+            return { content: result.content };
+        },
+    };
+}
 
 function createMainJsFinalContentSteps() {
     return [
         {
             name: 'patch-auto-launch',
             transform: ({ content }) => ({ content: patchAutoLaunch.patchAutoLaunch(content) }),
-        },
-        {
-            name: 'patch-pasting-img-main',
-            transform: ({ content }) => ({
-                content: patchPastingImg.patchMainContent(content).content,
-            }),
         },
     ];
 }
@@ -72,14 +80,6 @@ function createMainJsTailContentSteps() {
                 patchNetworkAndSync.verifyMainContent(result.content);
                 return { content: result.content };
             },
-        },
-        {
-            name: 'patch-flatpak-file-transfer-main',
-            transform: ({ content }) => ({
-                content: patchFlatpakFileTransfer.patchBundleContent(content, 'main.js', {
-                    batchDevtools: true,
-                }).content,
-            }),
         },
     ];
 }
@@ -252,6 +252,18 @@ function runPcDistBundleGroup(bundleKey) {
             });
         }
         contentSteps.push({
+            name: 'patch-screenshot-mode-menu',
+            transform: ({ content, targetPath }) => {
+                const result = patchScreenshotModeMenu.patchContent(content);
+                if (result.status === 'missing') {
+                    throw new Error(
+                        `screenshot mode menu patch not applied, Zalo changed: ${path.basename(targetPath)}`,
+                    );
+                }
+                return { content: result.content };
+            },
+        });
+        contentSteps.push({
             name: 'patch-call-signal-fix',
             transform: ({ content, targetPath }) => {
                 const result = patchCallSignalFix.patchContent(content);
@@ -398,16 +410,21 @@ async function runMainDistGroup() {
                         content: patchWcoReact.patchMainContent(content).content,
                     }),
                 },
+                {
+                    name: 'patch-zcap-linux',
+                    transform: ({ content }) => {
+                        patchZcapLinux.install();
+                        return { content: patchZcapLinux.patchContent(content).content };
+                    },
+                },
+                devtoolsStep(),
                 ...createMainJsFinalContentSteps(),
                 ...createMainJsTailContentSteps(),
             ],
         });
-    } else {
-        // Preserve the clipboard patch's required-main.js failure when the target is absent.
-        patchPastingImg.patchMainFile(APP_MAIN_DIST);
     }
 
-    const preloadPath = patchPastingImg.assertPreloadFile(APP_MAIN_DIST);
+    const preloadPath = path.join(APP_MAIN_DIST, 'preload-render.js');
     runFileGroup({
         targetPath: preloadPath,
         contentSteps: [
@@ -415,12 +432,6 @@ async function runMainDistGroup() {
                 name: 'patch-auto-theme-preload',
                 transform: ({ content }) => ({
                     content: patchAutoTheme.patchPreloadContent(content).content,
-                }),
-            },
-            {
-                name: 'patch-pasting-img-preload',
-                transform: ({ content }) => ({
-                    content: patchPastingImg.patchContent(content).content,
                 }),
             },
             {
@@ -449,8 +460,7 @@ async function runMainDistGroup() {
         });
     }
 
-    // Remaining non-AST main-dist patches. compact-app.js has its own disjoint
-    // group, where Flatpak and DevTools are applied in that bundle's file pass.
+    // Remaining non-AST main-dist patches. compact-app.js has its own disjoint group.
     const remaining = [
         { name: 'patch-db-cross-v4', args: [] },
         { name: 'patch-os-sys-info', args: [{ skipGroupedMainJs: true }] },
@@ -496,16 +506,7 @@ function runCompactAppGroup() {
                 },
             },
             createXdgContentStep(),
-            {
-                name: 'patch-flatpak-file-transfer',
-                transform: ({ content }) => ({
-                    content: patchFlatpakFileTransfer.patchBundleContent(
-                        content,
-                        'compact-app.js',
-                        { batchDevtools: true },
-                    ).content,
-                }),
-            },
+            devtoolsStep(),
         ],
     });
 }

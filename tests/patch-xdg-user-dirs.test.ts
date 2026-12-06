@@ -98,22 +98,4 @@ describe('patch-xdg-user-dirs group-owned bundle discovery', () => {
             fs.rmSync(root, { recursive: true, force: true });
         }
     });
-
-    it('excludes compact-app-preload when XDG is batched before the Flatpak pass', () => {
-        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-xdg-flatpak-owned-'));
-        for (const name of ['compact-app-preload.js', 'preload-noti.js']) {
-            fs.writeFileSync(path.join(root, name), '');
-        }
-        try {
-            const remaining = findJavaScriptFiles(root, {
-                excludeFlatpakCompactAppPreload: true,
-                mainDistDir: root,
-            })
-                .map((file) => path.relative(root, file))
-                .sort();
-            assert.deepEqual(remaining, ['preload-noti.js']);
-        } finally {
-            fs.rmSync(root, { recursive: true, force: true });
-        }
-    });
 });

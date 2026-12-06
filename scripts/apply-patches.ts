@@ -15,7 +15,6 @@ const PATCHES = [
     'patch-titlebar-linux-css',
     'patch-wco-react',
     'patch-app-lock-titlebar',
-    'patch-pasting-img',
     'patch-sqlite3',
     'patch-db-cross-v4',
     'patch-file-utilities',
@@ -29,6 +28,7 @@ const PATCHES = [
     'patch-v8-profiles',
     'patch-zcall-callgate',
     'patch-zcall-native',
+    'patch-zcap-linux',
     'patch-auto-launch',
     'patch-quit-no-show',
     'patch-notification-badge',
@@ -42,7 +42,6 @@ const PATCHES = [
     'patch-zadark-keep',
     'patch-zocr-pc-dist',
     'patch-zocr-runtime',
-    'patch-flatpak-file-transfer',
     'patch-zwalker',
     'patch-linux-guards',
     'patch-zlang',
@@ -59,10 +58,10 @@ const DISJOINT_GROUPS = [
         exportName: 'runMainDistGroup',
         patches: [
             'patch-titlebar-linux',
-            'patch-pasting-img',
             'patch-db-cross-v4',
             'patch-os-sys-info',
             'patch-zcall-native',
+            'patch-zcap-linux',
             'patch-auto-launch',
             'patch-quit-no-show',
             'patch-notification-badge',
@@ -74,7 +73,6 @@ const DISJOINT_GROUPS = [
             'patch-offline-startup',
             'patch-xdg-user-dirs',
             'patch-network-and-sync-fix',
-            'patch-flatpak-file-transfer',
             'patch-devtools',
         ],
     },
@@ -89,7 +87,6 @@ const DISJOINT_GROUPS = [
             'patch-quit-no-show',
             'patch-shell-open-linux',
             'patch-xdg-user-dirs',
-            'patch-flatpak-file-transfer',
             'patch-devtools',
         ],
     },
@@ -178,12 +175,7 @@ const DISJOINT_GROUPS = [
     { type: 'patch', name: 'patch-zwalker', label: 'patch-zwalker' },
     { type: 'patch', name: 'patch-zlang', label: 'patch-zlang' },
     { type: 'task', name: 'extract-zcall-assets', label: 'extract-zcall-assets', task: true },
-    {
-        type: 'task',
-        name: 'extract-screenshot-assets',
-        label: 'extract-screenshot-assets',
-        task: true,
-    },
+    { type: 'task', name: 'extract-zcap-assets', label: 'extract-zcap-assets', task: true },
 ];
 
 // Patches that mutate multiple bundles or touch compact-app.js run sequentially after Wave 1.
@@ -193,8 +185,8 @@ const CROSS_CUTTING_PATCHES = [
     // primary lazy worker has been processed by its owning group.
     'patch-offline-startup',
     // Rewrites preload-render.js and compact-app-preload.js, which group-main-dist
-    // patches in wave 1 (pasting-img, auto theme, Wayland titlebar). In parallel a
-    // patch could read a half-written file or lose the other side's edits.
+    // patches in wave 1 (auto theme, Wayland titlebar). In parallel a patch could
+    // read a half-written file or lose the other side's edits.
     'patch-zalo-language-transport',
     'patch-call-signal-fix',
     'patch-xdg-user-dirs',
@@ -237,21 +229,18 @@ function createWave2Tasks() {
                           excludeGroupedPcBundles: true,
                           excludeGroupedMainDistBundles: true,
                           excludeGroupedCompactApp: true,
-                          excludeFlatpakCompactAppPreload: true,
                       },
                   ]
                 : name === 'patch-offline-startup'
                   ? [{ skipGroupedBundle: true, skipGroupedPreload: true }]
-                  : name === 'patch-zalo-language-transport'
-                    ? [undefined, { batchFlatpak: true, batchXdg: true }]
-                    : name === 'patch-call-signal-fix'
-                      ? [
-                            undefined,
-                            { skipGroupedRequiredBundles: true, skipGroupedWorkerBundles: true },
-                        ]
-                      : name === 'patch-network-and-sync-fix'
-                        ? [{ skipGroupedTargets: true, skipGroupedStartup: true }]
-                        : [],
+                  : name === 'patch-call-signal-fix'
+                    ? [
+                          undefined,
+                          { skipGroupedRequiredBundles: true, skipGroupedWorkerBundles: true },
+                      ]
+                    : name === 'patch-network-and-sync-fix'
+                      ? [{ skipGroupedTargets: true, skipGroupedStartup: true }]
+                      : [],
     }));
 }
 

@@ -44,12 +44,13 @@ Tùy chỉnh nhạc chuông cuộc gọi đến và âm chờ cuộc gọi đi t
 
 ---
 
-### 📸 4. Tùy chỉnh thời gian chờ chụp màn hình
+### 📸 4. Công cụ chụp màn hình native & thời gian chờ
 
-Điều chỉnh thời gian chờ để tránh chụp nhầm khung hình khi Zalo đang ẩn/hiện hoặc desktop còn hiệu ứng chuyển cảnh.
+Ảnh chụp màn hình do helper native `zcap` tích hợp sẵn xử lý. Điều chỉnh thời gian chờ để tránh chụp nhầm khung hình khi Zalo đang ẩn/hiện hoặc desktop còn hiệu ứng chuyển cảnh.
 
+- **Engine native**: Việc chụp, overlay chọn vùng, chú thích, clipboard và điều phối OCR đều chạy qua [`zcap`](../../native/engines/zcap/README.vi.md) (OCR dùng `zocr-host`); không cần công cụ chụp màn hình bên ngoài.
 - **Cách truy cập**: Mở **Cài đặt → Cài đặt nâng cao → Chụp màn hình**.
-- **Hai chế độ**: **Chụp kèm với cửa sổ Zalo** (100 ms) và **Chụp KHÔNG kèm cửa sổ Zalo** (500 ms).
+- **Hai chế độ**: **Chụp kèm với cửa sổ Zalo** (0 ms) và **Chụp KHÔNG kèm cửa sổ Zalo** (0 ms).
 - **Thao tác**: Nhập 0–10.000 ms → tự lưu. Bấm **Mặc định** ở từng dòng để đặt lại riêng dòng đó.
 
 ---

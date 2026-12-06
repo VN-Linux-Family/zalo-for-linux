@@ -2,7 +2,6 @@
 'use strict';
 
 // Feature plugins
-const screenshotPlugin = require('./screenshot');
 const launcherBadgePlugin = require('./launcher-badge');
 const trayBadgePlugin = require('./tray-badge');
 const userscriptsPlugin = require('./userscripts');
@@ -12,9 +11,9 @@ const devModePlugin = require('./dev-mode');
 const offlinePlugin = require('./offline');
 const zadarkPlugin = require('./zadark');
 const recalledMessagesPlugin = require('./recalled-messages');
+const captureDelayPlugin = require('./capture-delay');
 
 let activeAdvancedSettings = null;
-let activeScreenshot = null;
 let activeDevMode = null;
 let currentLanguageLocale = null;
 let languageRequestSequence = 0;
@@ -35,9 +34,12 @@ function safeRegister(name, fn) {
 }
 
 /*
- * Retained as a no-op for the main-process plugin lifecycle API.
+ * Runs before Zalo's bootstrap so the patched screencap bundle can read the
+ * configured capture delay from this process.
  */
-function initEarly() {}
+function initEarly(context = {}) {
+    if (context.app) captureDelayPlugin.install({ app: context.app });
+}
 
 /**
  * Registers all UI and IPC feature plugins.
@@ -85,18 +87,6 @@ function register(context = {}) {
         }
     });
 
-    safeRegister('screenshot', () => {
-        if (screenshotPlugin && typeof screenshotPlugin.register === 'function') {
-            activeScreenshot = screenshotPlugin.register({ app, ipcMain });
-            if (
-                currentLanguageLocale &&
-                activeScreenshot &&
-                typeof activeScreenshot.setLocale === 'function'
-            )
-                activeScreenshot.setLocale(currentLanguageLocale);
-        }
-    });
-
     safeRegister('offline', () => {
         if (offlinePlugin && typeof offlinePlugin.register === 'function') {
             offlinePlugin.register({ app, ipcMain, appDir });
@@ -119,7 +109,6 @@ function register(context = {}) {
                 BrowserWindow,
                 dialog,
                 appDir,
-                screenshotPlugin,
                 devMode,
             });
         }
@@ -188,7 +177,6 @@ function updateLanguage(locale) {
     });
     for (const [name, target] of [
         ['advanced-settings', activeAdvancedSettings],
-        ['screenshot', activeScreenshot],
         ['dev-mode', activeDevMode],
     ]) {
         try {
@@ -201,28 +189,11 @@ function updateLanguage(locale) {
     return true;
 }
 
-/**
- * Forwards the main window instance to plugins that require it.
- *
- * @param {import('electron').BrowserWindow} mainWindow
- */
-function onMainWindowCreated(mainWindow) {
-    try {
-        if (screenshotPlugin && typeof screenshotPlugin.setMainWindow === 'function') {
-            screenshotPlugin.setMainWindow(mainWindow);
-        }
-    } catch (error) {
-        console.error('[plugins] Error in onMainWindowCreated:', error);
-    }
-}
-
 module.exports = {
     initEarly,
     register,
     updateLanguage,
-    onMainWindowCreated,
     _plugins: {
-        screenshotPlugin,
         launcherBadgePlugin,
         trayBadgePlugin,
         userscriptsPlugin,

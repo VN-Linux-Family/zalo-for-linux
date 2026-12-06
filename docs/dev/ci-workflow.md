@@ -45,7 +45,7 @@ The `build` job compiles and packages AppImages across two CPU architectures:
 
 During the job:
 
-1. Native addons in `native/addons/` are compiled for the target architecture.
+1. Native addons in `native/addons/` and engines in `native/engines/` are compiled for the target architecture.
 2. The official DMG is downloaded and extracted.
 3. JavaScript patches from `scripts/patches/` are applied.
 4. ZaDark assets are built and bundled.

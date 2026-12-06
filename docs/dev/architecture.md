@@ -42,12 +42,13 @@ zalo-for-linux/
 │   │   └── zwalker           # Media-cache garbage collector
 │   └── engines/              # Standalone native subsystems
 │       ├── zcall             # Native call engine (signalling, ZRTP/SRTP media & Rust audio)
+│       ├── zcap              # Native screenshot helper (X11/Wayland capture, overlay, annotation & clipboard)
 │       └── zocr              # OCR engine host daemon & ONNX runtime integration
 ├── package.json           # Project metadata + build config
 ├── package-lock.json      # Project lock files
 ├── plugins                # Zalo submodules/plugins
 │   ├── launcher-badge     # Displays the unread messages
-│   ├── screenshot         # Calls the native screenshots module to capture the screen
+│   ├── capture-delay      # Supplies the configured delay before Zalo spawns zcap
 │   ├── start-hidden       # Allows the app to start hidden in the tray
 │   ├── tray-badge         # Draws the unread count onto the tray icon
 │   ├── tray-host          # Check if the host have a system tray, if it doesn't have, quit the app immediately
@@ -83,7 +84,7 @@ zalo-for-linux/
 1. **check-versions** — Compares local vs latest Zalo release
 2. **download** — Downloads `ZaloSetup-universal-<version>.dmg` and `ZaloSetup-<version>.exe` to `temp/`
 3. **prepare-zadark** — Builds ZaDark assets (cloned from submodule)
-4. **prepare-app** — Extracts `app.asar` to `app/` and applies patches
+4. **prepare-app** — Extracts `app.asar` to `app/`, builds the native modules, and applies patches
    via `scripts/patches/`
 5. **build** — Packages everything into an AppImage in `dist/`
 

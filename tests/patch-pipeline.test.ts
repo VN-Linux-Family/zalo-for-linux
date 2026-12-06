@@ -49,7 +49,6 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
             'patch-quit-no-show',
             'patch-shell-open-linux',
             'patch-xdg-user-dirs',
-            'patch-flatpak-file-transfer',
             'patch-devtools',
         ]);
         for (const name of [
@@ -57,7 +56,6 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
             'patch-offline-startup',
             'patch-xdg-user-dirs',
             'patch-network-and-sync-fix',
-            'patch-flatpak-file-transfer',
             'patch-devtools',
         ]) {
             assert.ok(
@@ -103,7 +101,6 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
         assert.strictEqual(registrations.get('patch-xdg-user-dirs'), 7);
         assert.strictEqual(registrations.get('patch-call-signal-fix'), 3);
         assert.strictEqual(registrations.get('patch-network-and-sync-fix'), 6);
-        assert.strictEqual(registrations.get('patch-flatpak-file-transfer'), 2);
         assert.strictEqual(registrations.get('patch-devtools'), 2);
         assert.strictEqual(registrations.get('patch-offline-startup'), 3);
         assert.strictEqual(registrations.get('patch-zalo-language-transport'), 1);
@@ -123,7 +120,6 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
         const xdg = tasks.find((task) => task.name === 'patch-xdg-user-dirs');
         const offline = tasks.find((task) => task.name === 'patch-offline-startup');
         const callSignal = tasks.find((task) => task.name === 'patch-call-signal-fix');
-        const flatpak = tasks.find((task) => task.name === 'patch-flatpak-file-transfer');
         const networkSync = tasks.find((task) => task.name === 'patch-network-and-sync-fix');
         const language = tasks.find((task) => task.name === 'patch-zalo-language-transport');
         assert.deepEqual(xdg.args, [
@@ -131,7 +127,6 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
                 excludeGroupedPcBundles: true,
                 excludeGroupedMainDistBundles: true,
                 excludeGroupedCompactApp: true,
-                excludeFlatpakCompactAppPreload: true,
             },
         ]);
         assert.deepEqual(offline.args, [{ skipGroupedBundle: true, skipGroupedPreload: true }]);
@@ -142,11 +137,7 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
         assert.deepEqual(networkSync.args, [
             { skipGroupedTargets: true, skipGroupedStartup: true },
         ]);
-        assert.deepEqual(language.args, [undefined, { batchFlatpak: true, batchXdg: true }]);
-        assert.ok(
-            !flatpak,
-            'Flatpak preload work is batched into the sequential language child processes',
-        );
+        assert.deepEqual(language.args, []);
         assert.ok(!tasks.some((task) => task.name === 'patch-devtools'));
     });
 
@@ -385,13 +376,11 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
       const auto = require('./build/scripts/patches/patch-auto-launch');
       const quit = require('./build/scripts/patches/patch-quit-no-show');
       const shell = require('./build/scripts/patches/patch-shell-open-linux');
-      const flatpak = require('./build/scripts/patches/patch-flatpak-file-transfer');
       auto.patchAutoLaunch = content => content.includes('|auto') ? content : content + '|auto';
       const isQuitPatched = quit.isAlreadyPatched;
       quit.isAlreadyPatched = content => content.includes('|quit') || isQuitPatched(content);
       quit.patchQuitContent = content => content + '|quit';
       shell.patchShellOpenLinux = content => content.includes('|shell') ? content : content + '|shell';
-      flatpak.patchBundleContent = content => ({ content: content.includes('|flatpak') ? content : content + '|flatpak' });
       let reads = 0, writes = 0;
       const read = fs.readFileSync, write = fs.writeFileSync;
       const target = require('node:path').join(process.env.ZALO_APP_DIR, 'main-dist', 'compact-app.js');
@@ -420,9 +409,8 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
                 'patch-auto-launch',
                 'patch-quit-no-show-fallback',
                 'patch-shell-open-linux',
-                'patch-flatpak-file-transfer',
             ]);
-            assert.ok(fs.readFileSync(target, 'utf8').includes('|auto|quit|shell|flatpak'));
+            assert.ok(fs.readFileSync(target, 'utf8').includes('|auto|quit|shell'));
             assert.equal(evidence.second.reads, 1);
             assert.equal(evidence.second.writes, 0);
             assert.deepEqual(evidence.second.applied, []);
@@ -440,9 +428,7 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
         const runner = String.raw`
       const fs = require('node:fs');
       const auto = require('./build/scripts/patches/patch-auto-launch');
-      const paste = require('./build/scripts/patches/patch-pasting-img');
       auto.patchAutoLaunch = content => content + '|auto';
-      paste.patchMainContent = content => ({ content: content + '|paste', status: 'patched' });
       let reads = 0, writes = 0;
       const read = fs.readFileSync, write = fs.writeFileSync;
       const target = require('node:path').join(process.env.ZALO_APP_DIR, 'main-dist', 'main.js');
@@ -462,8 +448,8 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
             const evidence = JSON.parse(result.stdout);
             assert.equal(evidence.reads, 1);
             assert.equal(evidence.writes, 1);
-            assert.deepEqual(evidence.applied, ['patch-auto-launch', 'patch-pasting-img-main']);
-            assert.equal(fs.readFileSync(target, 'utf8'), 'source|auto|paste');
+            assert.deepEqual(evidence.applied, ['patch-auto-launch']);
+            assert.equal(fs.readFileSync(target, 'utf8'), 'source|auto');
         } finally {
             fs.rmSync(app, { recursive: true, force: true });
         }
@@ -480,14 +466,12 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
       const os = require('./build/scripts/patches/patch-os-sys-info');
       const zcall = require('./build/scripts/patches/patch-zcall-native');
       const badge = require('./build/scripts/patches/patch-notification-badge');
-      const flatpak = require('./build/scripts/patches/patch-flatpak-file-transfer');
       const network = require('./build/scripts/patches/patch-network-and-sync-fix');
       network.patchMainContent = content => ({ content: content + '|network' });
       network.verifyMainContent = () => {};
       os.patchMainContent = content => ({ content: content + '|os' });
       zcall.patchMainContent = content => ({ content: content + '|zcall' });
       badge.patchContent = content => ({ content: content + '|badge' });
-      flatpak.patchBundleContent = content => ({ content: content + '|flatpak' });
       let reads = 0, writes = 0;
       const read = fs.readFileSync, write = fs.writeFileSync;
       const target = require('node:path').join(process.env.ZALO_APP_DIR, 'main-dist', 'main.js');
@@ -512,39 +496,21 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
                 'patch-zcall-native-main',
                 'patch-notification-badge-main',
                 'patch-network-and-sync-fix-main',
-                'patch-flatpak-file-transfer-main',
             ]);
-            assert.equal(fs.readFileSync(target, 'utf8'), 'source|os|zcall|badge|network|flatpak');
+            assert.equal(fs.readFileSync(target, 'utf8'), 'source|os|zcall|badge|network');
         } finally {
             fs.rmSync(app, { recursive: true, force: true });
         }
     });
 
-    it('batches Flatpak and immediately-following DevTools transforms without changing their output order', () => {
-        const flatpak = require('../scripts/patches/patch-flatpak-file-transfer');
-        const devtools = require('../scripts/patches/patch-devtools');
-        const source = 'function r(){return!1}n.r(t),n.d(t,"canOpenDevTools",function(){return r})';
-        const baselineFlatpak = flatpak.patchFlatpakFileTransfer(source, false);
-        const baseline = devtools.patchContent(baselineFlatpak);
-        const optimized = flatpak.patchBundleContent(source, 'main.js', { batchDevtools: true });
-        assert.equal(optimized.content, baseline.content);
-        assert.equal(optimized.devtoolsStatus, 'patched');
-        assert.equal(
-            flatpak.patchFlatpakFileTransfer(source, false).includes('return!0'),
-            false,
-            'standalone Flatpak transform must not implicitly apply DevTools',
-        );
-    });
-
-    it('batches auto-theme, clipboard and WCO preload transforms in baseline order', () => {
+    it('batches auto-theme and WCO preload transforms in baseline order', () => {
         const autoTheme = require('../scripts/patches/patch-auto-theme');
-        const pastingImg = require('../scripts/patches/patch-pasting-img');
         const wco = require('../scripts/patches/patch-wco-react');
         const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-preload-group-'));
         const file = path.join(directory, 'preload-render.js');
-        const source = `const api={getAppVisibilityStatus:{apiKey:"visibility",type:h.a.REQUEST}};${pastingImg.BUNDLE_MARKER};`;
+        const source = `const api={getAppVisibilityStatus:{apiKey:"visibility",type:h.a.REQUEST}};`;
         const baseline = wco.patchPreloadContent(
-            pastingImg.patchContent(autoTheme.patchPreloadContent(source).content).content,
+            autoTheme.patchPreloadContent(source).content,
         ).content;
         fs.writeFileSync(file, source);
         const readFileSync = fs.readFileSync,
@@ -565,12 +531,6 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
                     name: 'patch-auto-theme-preload',
                     transform: ({ content }) => ({
                         content: autoTheme.patchPreloadContent(content).content,
-                    }),
-                },
-                {
-                    name: 'patch-pasting-img-preload',
-                    transform: ({ content }) => ({
-                        content: pastingImg.patchContent(content).content,
                     }),
                 },
                 {

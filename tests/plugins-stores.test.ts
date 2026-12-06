@@ -96,7 +96,7 @@ describe('Plugin Stores & Persistence', () => {
                 );
                 assert.equal(saved.devMode, 1);
                 assert.equal(saved.externalPluginSetting, 'keep-me');
-                assert.equal(saved.screenshotDelayWithZalo, 250);
+                assert.equal(saved.zcapDelayWithZalo, 250);
             } finally {
                 fs.rmSync(dir, { recursive: true, force: true });
             }
@@ -108,8 +108,8 @@ describe('Plugin Stores & Persistence', () => {
             assert.ok(settings !== undefined);
             assert.strictEqual(typeof settings.ringtone, 'string');
             assert.strictEqual(typeof settings.ringback, 'string');
-            assert.strictEqual(settings.screenshotDelayWithZalo, 100);
-            assert.strictEqual(settings.screenshotDelayWithoutZalo, 500);
+            assert.strictEqual(settings.zcapDelayWithZalo, 0);
+            assert.strictEqual(settings.zcapDelayWithoutZalo, 0);
         });
         it('uses stable error codes for validation failures', () => {
             const store = advancedStore.createStore(path.join(tmpDir, 'adv-codes'));
@@ -159,14 +159,14 @@ describe('Plugin Stores & Persistence', () => {
             const store = advancedStore.createStore(advDir);
 
             const savedWith = store.saveScreenshotDelay('withZalo', 250);
-            assert.strictEqual(savedWith.screenshotDelayWithZalo, 250);
+            assert.strictEqual(savedWith.zcapDelayWithZalo, 250);
 
             const savedWithout = store.saveScreenshotDelay('withoutZalo', 750);
-            assert.strictEqual(savedWithout.screenshotDelayWithoutZalo, 750);
+            assert.strictEqual(savedWithout.zcapDelayWithoutZalo, 750);
 
             const readBack = store.read();
-            assert.strictEqual(readBack.screenshotDelayWithZalo, 250);
-            assert.strictEqual(readBack.screenshotDelayWithoutZalo, 750);
+            assert.strictEqual(readBack.zcapDelayWithZalo, 250);
+            assert.strictEqual(readBack.zcapDelayWithoutZalo, 750);
         });
 
         it('validates screenshot delay input values and kinds', () => {
@@ -178,9 +178,9 @@ describe('Plugin Stores & Persistence', () => {
 
             // Empty string resets to default
             const resetWith = store.saveScreenshotDelay('withZalo', '');
-            assert.strictEqual(resetWith.screenshotDelayWithZalo, 100);
+            assert.strictEqual(resetWith.zcapDelayWithZalo, 0);
             const resetWithout = store.saveScreenshotDelay('withoutZalo', '');
-            assert.strictEqual(resetWithout.screenshotDelayWithoutZalo, 500);
+            assert.strictEqual(resetWithout.zcapDelayWithoutZalo, 0);
         });
     });
 

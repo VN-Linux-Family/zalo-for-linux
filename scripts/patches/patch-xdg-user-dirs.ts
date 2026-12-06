@@ -178,7 +178,6 @@ function findJavaScriptFiles(
         excludeGroupedPcBundles = false,
         excludeGroupedMainDistBundles = false,
         excludeGroupedCompactApp = false,
-        excludeFlatpakCompactAppPreload = false,
         pcDistDir = APP_PC_DIST,
         mainDistDir = APP_MAIN_DIST,
     } = {},
@@ -191,7 +190,6 @@ function findJavaScriptFiles(
                 excludeGroupedPcBundles,
                 excludeGroupedMainDistBundles,
                 excludeGroupedCompactApp,
-                excludeFlatpakCompactAppPreload,
                 pcDistDir,
                 mainDistDir,
             });
@@ -204,8 +202,6 @@ function findJavaScriptFiles(
         )
             return [];
         if (excludeGroupedCompactApp && mainDistRelative === 'compact-app.js') return [];
-        if (excludeFlatpakCompactAppPreload && mainDistRelative === 'compact-app-preload.js')
-            return [];
         return [entryPath];
     });
 }
@@ -214,7 +210,6 @@ async function main({
     excludeGroupedPcBundles = false,
     excludeGroupedMainDistBundles = false,
     excludeGroupedCompactApp = false,
-    excludeFlatpakCompactAppPreload = false,
 } = {}) {
     logger.info('Patching XDG user directories...');
     const NEEDLE1 = Buffer.from('getDefaultZaloReceivedFiles');
@@ -225,8 +220,6 @@ async function main({
             excludeGroupedMainDistBundles:
                 excludeGroupedMainDistBundles && directory === APP_MAIN_DIST,
             excludeGroupedCompactApp: excludeGroupedCompactApp && directory === APP_MAIN_DIST,
-            excludeFlatpakCompactAppPreload:
-                excludeFlatpakCompactAppPreload && directory === APP_MAIN_DIST,
         }),
     ).filter((filePath) => !filePath.includes('utility-process-media.js'));
     let checkedCount = 0;

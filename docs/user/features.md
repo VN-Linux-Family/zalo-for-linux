@@ -44,12 +44,13 @@ Customize call ringtones and audio playback without modifying application assets
 
 ---
 
-### 📸 4. Screenshot Capture Delays
+### 📸 4. Native Screenshot Tool & Capture Delays
 
-Set a capture delay to avoid screenshots taken during Zalo window or desktop transitions.
+Screenshots are handled by the built-in native `zcap` helper. Set a capture delay to avoid screenshots taken during Zalo window or desktop transitions.
 
+- **Native engine**: Capture, the selection overlay, annotation, clipboard handling and OCR orchestration run through [`zcap`](../../native/engines/zcap/README.md) (OCR uses `zocr-host`); no external screenshot utility is required.
 - **How to access**: Open **Settings → Advanced Settings → Screenshot**.
-- **Separate modes**: **Screenshot with Zalo window** (100 ms) and **Screenshot WITHOUT Zalo window** (500 ms).
+- **Separate modes**: **Screenshot with Zalo window** (0 ms) and **Screenshot WITHOUT Zalo window** (0 ms).
 - **How to use**: Enter 0–10,000 ms → saved automatically. **Default** resets that row only.
 
 ---

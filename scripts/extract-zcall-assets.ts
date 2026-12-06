@@ -62,7 +62,7 @@ const REQUIRED = [
 ];
 
 // The x86_64 slice of a universal Mach-O (the `lea` decoding below is x86-64).
-function x86Slice(buf) {
+function x86Slice(buf, label = 'ZaloCall') {
     const magic = buf.readUInt32BE(0);
     if (magic === 0xcafebabe) {
         const n = buf.readUInt32BE(4);
@@ -74,14 +74,14 @@ function x86Slice(buf) {
                     buf.readUInt32BE(o + 8) + buf.readUInt32BE(o + 12),
                 );
         }
-        throw new Error('ZaloCall has no x86_64 slice');
+        throw new Error(label + ' has no x86_64 slice');
     }
     if (magic === 0xcffaedfe && buf.readUInt32LE(4) === 0x01000007) return buf;
-    throw new Error('ZaloCall is not an x86_64 Mach-O');
+    throw new Error(label + ' is not an x86_64 Mach-O');
 }
 
 // Segments (vmaddr -> file offset) and the address of one symbol.
-function machO(b) {
+function machO(b, label = 'ZaloCall') {
     if (b.readUInt32LE(0) !== 0xfeedfacf) throw new Error('not a 64-bit Mach-O');
     const ncmds = b.readUInt32LE(16);
     const segs = [];
@@ -107,7 +107,7 @@ function machO(b) {
         }
         o += size;
     }
-    if (!symtab) throw new Error('ZaloCall has no symbol table');
+    if (!symtab) throw new Error(label + ' has no symbol table');
     const off = (va) => {
         const s = segs.find((x) => va >= x.vmaddr && va < x.vmaddr + x.vmsize);
         if (!s) throw new Error('unmapped address 0x' + va.toString(16));
@@ -132,12 +132,26 @@ function machO(b) {
         }
         throw new Error('symbol not found: ' + name);
     };
-    return { off, find };
+    const list = () => {
+        const out = [];
+        for (let i = 0; i < symtab.nsyms; i++) {
+            const e = symtab.symoff + 16 * i;
+            const start = symtab.stroff + b.readUInt32LE(e);
+            let end = start;
+            while (b[end] !== 0) end++;
+            out.push({
+                name: b.toString('latin1', start, end),
+                addr: Number(b.readBigUInt64LE(e + 8)),
+            });
+        }
+        return out;
+    };
+    return { off, find, list };
 }
 
 // tree / names / data from the three `lea disp32(%rip), %rsi|%rdx|%rcx` of qInitResources.
-function resourceTables(b, m) {
-    const fn = m.find(SYMBOL);
+function resourceTables(b, m, symbol = SYMBOL) {
+    const fn = m.find(symbol);
     const code = m.off(fn);
     const regs = { 0x35: 'tree', 0x15: 'names', 0x0d: 'data' };
     const t = {};
@@ -148,7 +162,7 @@ function resourceTables(b, m) {
             t[regs[b[p + 2]]] = m.off(target);
         }
     }
-    if (!t.tree || !t.names || !t.data) throw new Error('resource tables not found in ' + SYMBOL);
+    if (!t.tree || !t.names || !t.data) throw new Error('resource tables not found in ' + symbol);
     return t;
 }
 
@@ -224,7 +238,7 @@ async function main() {
     logger.success(`Call assets: ${files.length} files from ZaloCall, fonts from pc-dist`);
 }
 
-module.exports = { main };
+module.exports = { main, x86Slice, machO, resourceTables, readTree };
 
 if (require.main === module) {
     main().catch((e) => {

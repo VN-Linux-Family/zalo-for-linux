@@ -138,8 +138,10 @@ async function extractDMG() {
             throw new Error('7z is required for DMG extraction.');
         }
 
-        logger.info(`Extracting app.asar and the call helper from ${selectedFile.name}...`);
-        const extractCommand = `7z x "${dmgPath}" "Zalo*/Zalo.app/Contents/Resources/app.asar*" "Zalo*/Zalo.app/Contents/ZaloHelper.app/Contents/MacOS/ZaloCall"`;
+        logger.info(
+            `Extracting app.asar, the call helper and the screenshot helper from ${selectedFile.name}...`,
+        );
+        const extractCommand = `7z x "${dmgPath}" "Zalo*/Zalo.app/Contents/Resources/app.asar*" "Zalo*/Zalo.app/Contents/ZaloHelper.app/Contents/MacOS/ZaloCall" "Zalo*/Zalo.app/Contents/ZaloHelper.app/Contents/MacOS/ZaloCap"`;
 
         try {
             execSync(extractCommand, { cwd: TEMP_DIR, stdio: 'pipe' });
