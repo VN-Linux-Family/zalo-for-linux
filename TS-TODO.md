@@ -80,22 +80,43 @@ Mục tiêu: biết chính xác cái gì có thể vỡ trước khi sửa type.
       pass với 2 file này
 - [x] 2.3 Quy ước shared type: `types/*.d.ts` (chỉ type, không import runtime);
       đã ghi trong migration guide. Chỉ tạo thư mục khi module đầu tiên cần.
-- [ ] 2.4 Vẽ module graph cho `scripts/utils` → `scripts` → `plugins` → engine;
-      xác định module nào load runtime, module nào chỉ build-time
-- [ ] 2.5 Inventory code động: `vm`, `eval`, `new Function`,
-      `require(biến)`, `Module._load`, JSON `require` (ghi file:dòng)
-- [ ] 2.6 Inventory Electron API dùng trong `main.ts` + `plugins/**`
-      (`app`, `BrowserWindow`, `ipcMain`, `Tray`, `dialog`, `nativeImage`,
-      `webContents.executeJavaScript`, `session`)
-- [ ] 2.7 Inventory native addon boundary: zfile, zimage, zjxl, zlang,
-      db-cross-v4, os-sys-info, zcall engine (input/output thực tế)
-- [ ] 2.8 Xác nhận danh sách classic renderer vẫn đúng 8 file plugin + `extensions/content`
-- [ ] 2.9 Scan `scripts/patches/**` tìm pattern string trỏ vào source sắp sửa;
-      ghi các cặp (patch : source : pattern) có rủi ro
-- [ ] 2.10 Scan test đọc source dạng text; ghi lại những assertion cần regex
-      `\s*`/`[\s\S]*?` trước khi format lại code
-- [ ] 2.11 Chạy thử strict từng thư mục, ghi số lỗi baseline vào PR
-      (`npx tsc --strict --noEmit` hoặc strict config)
+- [x] 2.4 Module graph: runtime = `main.ts` → `plugins/index` (toàn bộ plugin),
+      `plugins/{zcall,tray-host,tray-menu,deep-link,language-core/main-transport,shell-open}`,
+      rồi `app/main-dist` qua `bootstrap()`; build-time = `scripts/main|prepare-app|build`
+      → `scripts/utils` + `patches/*` + `native/builder` + `tools/ts-build`;
+      tests import `scripts/*.ts` (Node strip TS) và đọc source plugin.
+- [x] 2.5 Code động: `vm.Script/runInNewContext` ở patch-plugin-component-registry,
+      patch-zalo-language-bridge/transport, patch-zcall-native và 7 test;
+      `require(biến)` ở `main.ts:405` (bootstrap), `plugins/zadark` (main bundle),
+      `scripts/utils/patch-worker` (module path), `native/builder` (package.json),
+      `scripts/patches/patch-{zfile,v8-profiles,zlang,zwalker}`; không có
+      `eval`/`Module._load`.
+- [x] 2.6 Electron API: `main.ts` (app, BrowserWindow, Menu, Tray, ipcMain,
+      nativeImage, screen, dialog, shell); plugins zcall (screen/BrowserWindow),
+      zcall/ui, userscripts (dialog); patch scripts chỉ nhúng string Electron,
+      không import runtime.
+- [x] 2.7 Native boundary: `native/addons/zfile` require `zfile-native.node`;
+      patch nhúng `.node` cho db-cross-v4, file-utils, mp4thumb, zjxl;
+      zimage/zlang/os-sys-info dùng loader trong `app/native/nativelibs`;
+      zcall/zcap là Rust, giao tiếp qua socket/protocol.
+- [x] 2.8 Classic renderer đúng 8 file plugin: recalled-messages, zcall/ui
+      (assets, call, i18n, incoming), language-core, offline, zadark; cộng
+      `extensions/zalo-for-linux/content.ts`.
+- [x] 2.9 Patch coupling: 12 patch nhúng global/string vào app:
+      auto-launch, auto-theme, db-cross-v4, offline-startup, platform-id,
+      plugin-component-registry, shell-open-linux, titlebar-linux,
+      wco-react, zalo-language-transport, zcap-linux, zwalker; xem lại khi
+      đổi interface plugin/global tương ứng.
+- [x] 2.10 34 test đọc file qua `readFileSync`; nhóm chính: advanced-settings
+      (2), language/offline (5), patch pipeline/titlebar (9), plugins/stores
+      (5), zcall (8), addon/script (5). Khi sửa source phải giữ assertion
+      whitespace-tolerant hoặc cập nhật regex.
+- [x] 2.11 Strict baseline toàn cục: **749 lỗi**. Nặng nhất:
+      `plugins/window-state` (55), `scripts/utils/patch-groups` (54),
+      `plugins/advanced-settings/index` (43), `tests/patch-pipeline` (35),
+      `main.ts` (34), `plugins/launcher-badge` (27),
+      `scripts/utils/generate-release-notes` (22), `scripts/extract` (21).
+      Chia nhỏ theo đúng thứ tự Wave 3; không bật strict toàn cục trước.
 
 ## Wave 3 — Type + strict theo thư mục
 
