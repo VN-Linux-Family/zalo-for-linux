@@ -46,35 +46,35 @@ Trả về kết quả bất đồng bộ gồm các mẫu thông tin tiến tr�
 
 #### Input
 
-| Thuộc tính | Quy tắc |
-|---|---|
-| Danh sách PID | Bắt buộc và phải là danh sách số. Nếu sai kiểu, phát sinh lỗi với thông báo `expected pids: number[]`. |
-| Mỗi PID | Phải là số nguyên dương nhỏ hơn 2³¹. Giá trị không hợp lệ sẽ bị bỏ qua. |
-| PID trùng lặp | Mỗi PID chỉ được xử lý một lần; vị trí của lần xuất hiện đầu tiên được giữ lại. |
-| Danh sách rỗng hoặc không có PID hợp lệ | Hoàn tất ngay với hai danh sách `samples` và `errors` rỗng. |
+| Thuộc tính                              | Quy tắc                                                                                                |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Danh sách PID                           | Bắt buộc và phải là danh sách số. Nếu sai kiểu, phát sinh lỗi với thông báo `expected pids: number[]`. |
+| Mỗi PID                                 | Phải là số nguyên dương nhỏ hơn 2³¹. Giá trị không hợp lệ sẽ bị bỏ qua.                                |
+| PID trùng lặp                           | Mỗi PID chỉ được xử lý một lần; vị trí của lần xuất hiện đầu tiên được giữ lại.                        |
+| Danh sách rỗng hoặc không có PID hợp lệ | Hoàn tất ngay với hai danh sách `samples` và `errors` rỗng.                                            |
 
 #### Output
 
 Kết quả hoàn tất gồm hai danh sách:
 
-| Trường | Nội dung |
-|---|---|
-| `samples` | Các bản ghi đọc thành công, mỗi PID truy xuất được có một bản ghi. |
-| `errors` | Các bản ghi lỗi truy xuất. Mỗi bản ghi gồm `pid`, `op` (tên thao tác hệ thống bị lỗi) và `code` (mã lỗi của hệ điều hành). |
+| Trường    | Nội dung                                                                                                                   |
+| --------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `samples` | Các bản ghi đọc thành công, mỗi PID truy xuất được có một bản ghi.                                                         |
+| `errors`  | Các bản ghi lỗi truy xuất. Mỗi bản ghi gồm `pid`, `op` (tên thao tác hệ thống bị lỗi) và `code` (mã lỗi của hệ điều hành). |
 
 Mỗi phần tử trong `samples` có các trường sau:
 
-| Trường | Kiểu kết quả | Ý nghĩa / đơn vị |
-|---|---|---|
-| `pid` | số | Mã tiến trình được yêu cầu. |
-| `ppid` | số | Mã tiến trình cha. |
-| `creation100ns` | số nguyên độ chính xác cao | Thời điểm tạo tiến trình, tính theo đơn vị 100 nano giây của hệ điều hành. |
-| `kernelTime100ns` | số nguyên độ chính xác cao | Thời gian CPU tích lũy ở chế độ nhân, tính theo đơn vị 100 nano giây. |
-| `userTime100ns` | số nguyên độ chính xác cao | Thời gian CPU tích lũy ở chế độ người dùng, tính theo đơn vị 100 nano giây. |
-| `workingSet` | số | Dung lượng bộ nhớ cư trú hiện tại, tính bằng byte. |
-| `privateBytes` | số | Dung lượng bộ nhớ riêng, tính bằng byte. |
-| `wallUnixMs` | số | Mốc thời gian thực Unix, tính bằng mili giây. |
-| `monotonicMs` | số | Mốc thời gian đơn điệu, tính bằng mili giây; phù hợp để đo thời gian đã trôi qua trong cùng một phiên đo. |
+| Trường            | Kiểu kết quả               | Ý nghĩa / đơn vị                                                                                          |
+| ----------------- | -------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `pid`             | số                         | Mã tiến trình được yêu cầu.                                                                               |
+| `ppid`            | số                         | Mã tiến trình cha.                                                                                        |
+| `creation100ns`   | số nguyên độ chính xác cao | Thời điểm tạo tiến trình, tính theo đơn vị 100 nano giây của hệ điều hành.                                |
+| `kernelTime100ns` | số nguyên độ chính xác cao | Thời gian CPU tích lũy ở chế độ nhân, tính theo đơn vị 100 nano giây.                                     |
+| `userTime100ns`   | số nguyên độ chính xác cao | Thời gian CPU tích lũy ở chế độ người dùng, tính theo đơn vị 100 nano giây.                               |
+| `workingSet`      | số                         | Dung lượng bộ nhớ cư trú hiện tại, tính bằng byte.                                                        |
+| `privateBytes`    | số                         | Dung lượng bộ nhớ riêng, tính bằng byte.                                                                  |
+| `wallUnixMs`      | số                         | Mốc thời gian thực Unix, tính bằng mili giây.                                                             |
+| `monotonicMs`     | số                         | Mốc thời gian đơn điệu, tính bằng mili giây; phù hợp để đo thời gian đã trôi qua trong cùng một phiên đo. |
 
 Các trường thời gian CPU là bộ đếm tích lũy của tiến trình. Có thể ước lượng mức sử dụng CPU giữa hai lần lấy mẫu bằng công thức:
 

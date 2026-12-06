@@ -28,9 +28,9 @@ Mozilla/5.0 (X11; Linux x86_64) ... Chrome/156.0.0.0 ...
 Các thuộc tính liên quan cũng được đổi theo:
 
 ```js
-navigator.userAgent
-navigator.platform = 'Win32'
-navigator.oscpu = 'Windows NT 10.0; Win64; x64'
+navigator.userAgent;
+navigator.platform = 'Win32';
+navigator.oscpu = 'Windows NT 10.0; Win64; x64';
 ```
 
 Windows 11 dùng `Windows NT 10.0` trong UA.
@@ -41,12 +41,12 @@ Thay đổi này chỉ áp dụng cho JavaScript phía trang. Content script kh�
 
 Các trang `/g`, `/alias`, `/phone`, `/creategroup` là những link Zalo for Linux hỗ trợ mở qua scheme `zalo://`. Khi trang thấy UA Windows, Zalo render nhánh dành cho desktop và sinh link mở app tương ứng; các link đó được chuyển cho Zalo for Linux qua handler `zalo://` của hệ điều hành.
 
-| Trang web | Link app tương ứng |
-|---|---|
-| `https://zalo.me/g/<token>` | `zalo://zalo.me/g/<token>` |
+| Trang web                       | Link app tương ứng             |
+| ------------------------------- | ------------------------------ |
+| `https://zalo.me/g/<token>`     | `zalo://zalo.me/g/<token>`     |
 | `https://zalo.me/alias/<alias>` | `zalo://zalo.me/alias/<alias>` |
 | `https://zalo.me/phone/<phone>` | `zalo://zalo.me/phone/<phone>` |
-| `https://zalo.me/creategroup` | `zalo://zalo.me/creategroup` |
+| `https://zalo.me/creategroup`   | `zalo://zalo.me/creategroup`   |
 
 Extension không tự tạo hay chuyển hướng sang các link này. Nó chỉ đổi UA để Zalo tự sinh link; việc mở app do handler `zalo://` đã đăng ký trên hệ thống quyết định.
 

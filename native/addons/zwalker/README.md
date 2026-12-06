@@ -42,8 +42,8 @@ JSON-parses `trackingPath` → `trackingFolderData` (`{ [glob]: { file_number, s
 
 zwalker keeps **one tree of the last-scanned directory alive in process memory**, behind
 a `Mutex`, for the whole lifetime of the `shared-worker` process (the mac panic strings
-name exactly this: *"Mutex is poisoned, unable to retrieve inner value from tree"*,
-*"Error locking tree"*). Nothing is written to disk — the marks set by
+name exactly this: _"Mutex is poisoned, unable to retrieve inner value from tree"_,
+_"Error locking tree"_). Nothing is written to disk — the marks set by
 `updateReferenceMessageId` live only until the process exits, which is why the app
 re-scans + re-marks on every cleanup cycle. A file is a deletion candidate ("homeless")
 when no `updateReferenceMessageId` call gave it a `reference_message_id`, and it is not

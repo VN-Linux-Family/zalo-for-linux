@@ -119,10 +119,10 @@ rm -f "$OUTNAME"
 
 # Trim the Electron runtime payload before repacking. Runs for both the fresh
 # build and the reused ZaDark AppDir, and is idempotent.
-node "${SCRIPT_DIR}/trim-appdir.js" "$APPDIR"
+node "${SCRIPT_DIR}/../build/scripts/trim-appdir.js" "$APPDIR"
 
 # Declare zalo:// in the AppImage desktop entry before quick-sharun repacks it.
-node "${SCRIPT_DIR}/ensure-desktop-schemes.js" "$APPDIR"
+node "${SCRIPT_DIR}/../build/scripts/ensure-desktop-schemes.js" "$APPDIR"
 
 if [[ -z "${DWARFS_COMP:-}" ]]; then
   # Run on GitHub Actions AND (main branch OR tag) AND not a PR

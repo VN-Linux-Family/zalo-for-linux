@@ -1,0 +1,16 @@
+{
+    "compilerOptions": {
+        "target": "es2022",
+        "module": "nodenext",
+        "moduleResolution": "nodenext",
+        "moduleDetection": "force",
+        "types": ["node"],
+        "strict": false,
+        "skipLibCheck": true,
+        "rootDir": "tools",
+        "outDir": "build/tools",
+        "declaration": false,
+        "sourceMap": false
+    },
+    "include": ["tools/**/*.ts"]
+}
