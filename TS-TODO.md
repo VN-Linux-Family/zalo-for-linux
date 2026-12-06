@@ -25,7 +25,8 @@ Checklist thực thi migration TypeScript. Khi xong mục nào đổi `[ ]` -> `
 - [x] `npm test` trên `build/tests` pass (430 test case sau migration, 0 fail)
 - [x] `npm run format` + `npm run format:check` pass
 - [x] `npm run lint` pass (0 error)
-- [ ] Packaging smoke: asar có `build/`, không có `.ts`; zcall engine đủ file
+- [x] Packaging smoke: asar có `build/`, không có `.ts`; zcall engine đủ file
+      (`electron-builder --dir --linux`: asar 1.3MB chứa `build/main.js` + `build/plugins/**`, 0 file `.ts`, `portal.py` trong asar.unpacked; `dist/linux-unpacked/zcall-native` require-resolve sạch + `tools/opus_play.py`; `dist/linux-unpacked/app/main-dist/main.js` có mặt)
 
 ## Wave 2 - Type thật
 

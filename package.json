@@ -18,7 +18,7 @@
     "bench:patches": "node build/benchmarks/bench-patches-real.js",
     "prebench:patches": "npm run ts:build",
     "bench:apply-patches": "node build/benchmarks/bench-patches-real.js --apply-patches",
-    "start": "electron .",
+    "start": "electron build/",
     "prestart": "npm run ts:build",
     "check-versions": "node build/scripts/check-versions.js",
     "download": "node build/scripts/download.js",
