@@ -295,6 +295,15 @@ describe('Rust zcall helper and existing Zalo transports', () => {
       for (const field of ['defaultAudInputDevice', 'defaultAudOutputDevice', 'defaultVidDevice', 'autoAudioInput', 'autoAudioOutput']) {
         assert.ok(Object.prototype.hasOwnProperty.call(zaloDevicesResult.data, field), 'device response missing ' + field);
       }
+      const cameraOptions = Array.isArray(zaloDevicesResult.data.otherVidDevice) ? zaloDevicesResult.data.otherVidDevice : [];
+      assert.equal(
+        zaloDevicesResult.data.defaultVidDevice === null,
+        cameraOptions.length === 0,
+        'defaultVidDevice must name a camera whenever the host exposes one'
+      );
+      if (cameraOptions.length) {
+        assert.equal(zaloDevicesResult.data.defaultVidDevice.id, cameraOptions[0].id, 'defaultVidDevice must be the first usable camera');
+      }
       assert.equal(languageResult.locale, 'en', 'updateLang must reach the frontend language channel');
 
       const exited = new Promise((resolve) => proc.once('exit', resolve));

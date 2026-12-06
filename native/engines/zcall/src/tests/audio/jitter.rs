@@ -2,6 +2,27 @@ use super::super::codec::OpusEncoder;
 use super::super::{CHANNELS, FRAME_SAMPLES, SAMPLE_RATE};
 use super::*;
 
+#[test]
+fn jitter_depth_follows_audio_delay_config() {
+    assert_eq!(
+        jitter_depth_frames(&serde_json::json!({"maxAudioDelayMs":200})),
+        10
+    );
+    assert_eq!(
+        jitter_depth_frames(&serde_json::json!({"audioJitterMax":100})),
+        5
+    );
+    assert_eq!(jitter_depth_frames(&serde_json::json!({})), 10);
+    assert_eq!(
+        jitter_depth_frames(&serde_json::json!({"audioJitterMax":10})),
+        3
+    );
+    assert_eq!(
+        jitter_depth_frames(&serde_json::json!({"audioJitterMax":10_000})),
+        100
+    );
+}
+
 fn generate_sine_frame(freq: f32, phase: &mut f32) -> Vec<i16> {
     let mut pcm = vec![0i16; FRAME_SAMPLES];
     let step = 2.0 * std::f32::consts::PI * freq

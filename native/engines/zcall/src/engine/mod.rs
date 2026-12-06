@@ -14,16 +14,53 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::camera::CameraCapture;
+use crate::camera::{CameraCapture, EncodedCameraFrame};
 use crate::media::{GroupMediaEvent, MediaKind, MediaRole, MediaSessionParams, ZrtcMediaBackend};
 use crate::screen::{EncodedScreenFrame, ScreenCapture};
 use crate::ui::{UiAction, UiTransport};
 
 const CALL_SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 const RING_TIMEOUT: Duration = Duration::from_secs(45);
+const GROUP_MEDIA_IDLE_MS: u64 = 10_000;
+const GROUP_PING_MAX_MISSES: u8 = 3;
+const SCREEN_FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+const GROUP_SHARE_ALLOCATION_TIMEOUT: Duration = Duration::from_secs(10);
 const CODEC: &str =
     "[{\"dynamicFptime\":0,\"frmPtime\":20,\"name\":\"opus/16000/1\",\"payload\":112}]\n";
 const EMPTY_CODEC: &str = "[]\n";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GroupPingDecision {
+    Wait,
+    Miss,
+    End,
+}
+
+fn group_ping_missed(
+    misses: u8,
+    pending_since: Option<Instant>,
+    interval: Duration,
+    now: Instant,
+    media_idle_ms: u64,
+) -> GroupPingDecision {
+    let Some(pending_since) = pending_since else {
+        return GroupPingDecision::Wait;
+    };
+    if now.saturating_duration_since(pending_since) < interval * 2 {
+        return GroupPingDecision::Wait;
+    }
+    if misses.saturating_add(1) >= GROUP_PING_MAX_MISSES && media_idle_ms >= GROUP_MEDIA_IDLE_MS {
+        GroupPingDecision::End
+    } else {
+        GroupPingDecision::Miss
+    }
+}
+
+fn screen_watchdog_expired(ready_since: Option<Instant>, first_frame: bool, now: Instant) -> bool {
+    !first_frame
+        && ready_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= SCREEN_FIRST_FRAME_TIMEOUT)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallPhase {
@@ -41,14 +78,12 @@ enum CallRole {
     Callee,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GroupRole {
     Caller,
     Callee,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GroupPhase {
     Calling,
@@ -60,7 +95,6 @@ enum GroupPhase {
     Ended,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 struct GroupMember {
     name: String,
@@ -120,9 +154,9 @@ struct ScreenLifecycle {
     restart_pending: bool,
     stop_ack_pending: bool,
     first_frame_reported: bool,
+    ready_since: Option<Instant>,
 }
 
-#[allow(dead_code)]
 struct GroupCall {
     role: GroupRole,
     phase: GroupPhase,
@@ -148,6 +182,8 @@ struct GroupCall {
     deadline: Option<Instant>,
     started_at: Option<Instant>,
     next_ping_at: Option<Instant>,
+    ping_pending_since: Option<Instant>,
+    ping_misses: u8,
     camera_state_reassert_at: Option<Instant>,
     ping_interval: Duration,
     audio: GroupAudioFlags,
@@ -158,10 +194,12 @@ struct GroupCall {
     share_name: String,
     share_avatar: String,
     share_last_frame_at: Option<Instant>,
+    /// When the local share was announced (12044 status 1) and the room has
+    /// not yet answered with a share UID.
+    share_requested_at: Option<Instant>,
     disconnected_since: HashMap<String, Instant>,
 }
 
-#[allow(dead_code)]
 impl GroupCall {
     fn connected(&self) -> bool {
         self.phase == GroupPhase::Connected
@@ -208,14 +246,11 @@ struct Call {
     peer_media: PeerMediaFlags,
 }
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "Independent lifecycle, exit, preview and camera-recovery flags."
-)]
 pub struct EngineCore {
     phase: CallPhase,
     options: EngineOptions,
     local: Value,
+    config: crate::config::CallConfig,
     call: Option<Call>,
     group: Option<GroupCall>,
     media: Option<ZrtcMediaBackend>,
@@ -233,16 +268,13 @@ pub struct EngineCore {
     outgoing_frames: Vec<Value>,
     last_ended_call: Option<u32>,
     group_notice_until: Option<Instant>,
-    exit_requested: bool,
+    flags: EngineFlags,
     camera_tx_frames: u64,
-    camera_send_fail_logged: bool,
-    camera_error_reported: bool,
     camera_restart_after: Option<Instant>,
     last_camera_keyframe_request: Option<Instant>,
     last_screen_keyframe_request: Option<Instant>,
     last_group_camera_keyframe: Option<Instant>,
     pending_group_share_frame: Option<EncodedScreenFrame>,
-    preview_camera_out: bool,
     audio_faults: AudioFaults,
     device_inventory_signature: String,
     next_device_poll: Option<Instant>,
@@ -253,6 +285,29 @@ pub struct EngineCore {
 struct AudioFaults {
     mic: bool,
     speaker: bool,
+}
+
+#[derive(Debug, Default)]
+struct CameraRecoveryFlags {
+    send_fail_logged: bool,
+    error_reported: bool,
+}
+
+#[derive(Debug)]
+struct EngineFlags {
+    exit_requested: bool,
+    preview_camera_out: bool,
+    camera: CameraRecoveryFlags,
+}
+
+impl Default for EngineFlags {
+    fn default() -> Self {
+        Self {
+            exit_requested: false,
+            preview_camera_out: true,
+            camera: CameraRecoveryFlags::default(),
+        }
+    }
 }
 
 fn build_outgoing_group(data: &Value) -> (GroupCall, u32, String, String, u32, Vec<String>) {
@@ -319,6 +374,8 @@ fn build_outgoing_group(data: &Value) -> (GroupCall, u32, String, String, u32, V
         deadline: Some(Instant::now() + Duration::from_secs(60)),
         started_at: None,
         next_ping_at: None,
+        ping_pending_since: None,
+        ping_misses: 0,
         camera_state_reassert_at: None,
         ping_interval: Duration::from_secs(10),
         audio: GroupAudioFlags::default(),
@@ -335,6 +392,7 @@ fn build_outgoing_group(data: &Value) -> (GroupCall, u32, String, String, u32, V
         share_name: String::new(),
         share_avatar: String::new(),
         share_last_frame_at: None,
+        share_requested_at: None,
         disconnected_since: HashMap::new(),
     };
     (group, call_id, group_id, title, max_users, invited)
@@ -585,6 +643,7 @@ impl EngineCore {
                 group_enabled,
             },
             local: json!({}),
+            config: crate::config::CallConfig::empty(),
             call: None,
             group: None,
             media,
@@ -602,16 +661,13 @@ impl EngineCore {
             outgoing_frames: Vec::new(),
             last_ended_call: None,
             group_notice_until: None,
-            exit_requested: false,
+            flags: EngineFlags::default(),
             camera_tx_frames: 0,
-            camera_send_fail_logged: false,
-            camera_error_reported: false,
             camera_restart_after: None,
             last_camera_keyframe_request: None,
             last_screen_keyframe_request: None,
             last_group_camera_keyframe: None,
             pending_group_share_frame: None,
-            preview_camera_out: true,
             audio_faults: AudioFaults::default(),
             device_inventory_signature: String::new(),
             next_device_poll: None,
@@ -621,7 +677,7 @@ impl EngineCore {
 
     #[must_use]
     pub const fn exit_requested(&self) -> bool {
-        self.exit_requested
+        self.flags.exit_requested
     }
 
     pub fn start(&mut self) {
@@ -632,7 +688,7 @@ impl EngineCore {
             self.options.group_enabled,
             self.ui.is_some(),
             self.media.is_some(),
-            self.preview_camera_out
+            self.flags.preview_camera_out
         ));
     }
 
@@ -675,6 +731,7 @@ impl EngineCore {
         self.tick_screen_completion();
         self.tick_media_controls();
         self.tick_screen_frames();
+        self.tick_screen_watchdog();
         self.tick_camera_start();
         self.tick_camera_frames();
         self.tick_remote_video_frames();
@@ -808,26 +865,6 @@ impl EngineCore {
             self.hangup("media-timeout");
             return true;
         }
-        let group_media_timed_out = self.group.as_ref().is_some_and(|group| {
-            group.phase == GroupPhase::Connected
-                && group
-                    .members
-                    .values()
-                    .any(|member| member.state == "incall")
-        }) && self
-            .media
-            .as_ref()
-            .is_some_and(ZrtcMediaBackend::media_timed_out);
-        if group_media_timed_out {
-            let stats = self.media.as_ref().map_or_default(ZrtcMediaBackend::stats);
-            Self::log(&format!(
-                "group media timed out after 20 seconds; leaving the room (rx_audio={}, tx_audio={})",
-                stats.0, stats.1
-            ));
-            self.group_hangup("media-timeout");
-            return true;
-        }
-
         false
     }
 
@@ -837,6 +874,9 @@ impl EngineCore {
             match status {
                 Ok(()) => {
                     let stopping = self.screen.as_ref().is_some_and(ScreenCapture::is_stopping);
+                    if !stopping && self.screen_lifecycle.ready_since.is_none() {
+                        self.screen_lifecycle.ready_since = Some(Instant::now());
+                    }
                     let active_call = self
                         .call
                         .as_ref()
@@ -861,15 +901,21 @@ impl EngineCore {
                     let restart_pending = self.screen_lifecycle.restart_pending;
                     let restart_source = self.screen_restart_source.take();
                     let restart_request_id = self.screen_restart_request_id.take();
+                    // `stop_screen_capture` marks the stop itself; read the
+                    // user's request first or a dismissed chooser looks like a
+                    // user stop and the window never learns the share ended.
+                    let stop_was_requested =
+                        std::mem::take(&mut self.screen_lifecycle.stop_ack_pending);
                     self.stop_screen_capture();
+                    // Cancel kills the stream and any share it already
+                    // announced: the peer must never keep a dead screen tile.
+                    self.end_call_screen_share();
                     if restart_pending {
                         self.screen_lifecycle.restart_pending = true;
                         self.screen_restart_source = restart_source;
                         self.screen_restart_request_id = restart_request_id;
                     }
                     let request_id = self.screen_request_id.clone();
-                    let stop_was_requested =
-                        std::mem::take(&mut self.screen_lifecycle.stop_ack_pending);
                     if !stop_was_requested {
                         self.ui_message(&json!({"type":"screenStopped","requestId":request_id}));
                     }
@@ -900,21 +946,7 @@ impl EngineCore {
                             "previous screen worker ended while stopping/retrying; preserving terminal state: {error}"
                         ));
                     } else {
-                        let notify_stop = self.call.as_mut().and_then(|call| {
-                            let was_sharing = call.camera.sharing_screen;
-                            call.camera.sharing_screen = false;
-                            was_sharing.then(|| {
-                                json!({
-                                    "callId":call.id,
-                                    "status":0,
-                                    "uidTo":call.peer_id
-                                })
-                            })
-                        });
-                        if let Some(data) = notify_stop {
-                            self.emit(json!({"type":"sendSignal","command":12064,"data":data}));
-                            self.restore_call_camera_after_screen_share();
-                        }
+                        self.end_call_screen_share();
                         self.ui_message(
                             &json!({"type":"screenError","message":error,"requestId":request_id}),
                         );
@@ -922,6 +954,42 @@ impl EngineCore {
                 }
             }
         }
+    }
+
+    fn tick_screen_watchdog(&mut self) {
+        let Some(screen) = self.screen.as_ref() else {
+            return;
+        };
+        if screen.is_stopping() {
+            return;
+        }
+        let active_call = self
+            .call
+            .as_ref()
+            .is_some_and(|call| call.phase == CallPhase::InCall);
+        let active_group = self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.phase == GroupPhase::Connected);
+        if !active_call && !active_group {
+            return;
+        }
+        if !screen_watchdog_expired(
+            self.screen_lifecycle.ready_since,
+            self.screen_lifecycle.first_frame_reported,
+            Instant::now(),
+        ) {
+            return;
+        }
+        let request_id = self.screen_request_id.clone();
+        Self::log("screen capture produced no frame within 10 seconds; stopping share");
+        self.stop_screen_capture();
+        self.end_call_screen_share();
+        self.ui_message(&json!({
+            "type":"screenError",
+            "message":"Screen capture produced no frames",
+            "requestId":request_id
+        }));
     }
 
     fn tick_screen_completion(&mut self) {
@@ -1017,17 +1085,10 @@ impl EngineCore {
                 if let Some(screen) = self.screen.as_ref() {
                     screen.request_keyframe();
                 }
-            } else if let Some(camera) = self.camera.as_ref() {
+            } else if self.camera.is_some() {
                 // A peer that cannot decrypt yet asks repeatedly; reinitializing
                 // OpenH264 on every PLI would stall the camera, so throttle.
-                let now = Instant::now();
-                let allowed = self
-                    .last_camera_keyframe_request
-                    .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500));
-                if allowed {
-                    self.last_camera_keyframe_request = Some(now);
-                    camera.request_keyframe();
-                }
+                self.request_local_camera_keyframe_throttled();
             }
         }
 
@@ -1047,6 +1108,20 @@ impl EngineCore {
                 ));
             }
         }
+    }
+
+    /// A peer that cannot decrypt yet asks repeatedly; reinitializing `OpenH264`
+    /// on every PLI would stall the camera, so throttle camera IDRs to 2/s.
+    fn request_local_camera_keyframe_throttled(&mut self) {
+        let now = Instant::now();
+        let allowed = self
+            .last_camera_keyframe_request
+            .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500));
+        if !allowed {
+            return;
+        }
+        self.last_camera_keyframe_request = Some(now);
+        self.request_local_camera_keyframe();
     }
 
     fn retry_pending_group_share(&mut self) {
@@ -1088,28 +1163,8 @@ impl EngineCore {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Frame send, first-frame announcement and terminal failure handling form one pass."
-    )]
     fn tick_screen_frames(&mut self) {
-        let group_share_pending = self
-            .group
-            .as_ref()
-            .is_some_and(|group| group.flags.sharing_screen)
-            && !self.screen_lifecycle.first_frame_reported;
-        if group_share_pending {
-            let allowed = self
-                .last_screen_keyframe_request
-                .is_none_or(|last| last.elapsed() >= Duration::from_millis(300));
-            if allowed {
-                self.last_screen_keyframe_request = Some(Instant::now());
-                if let Some(screen) = self.screen.as_ref() {
-                    screen.request_keyframe();
-                }
-            }
-            self.retry_pending_group_share();
-        }
+        self.tick_screen_pending_share();
         let mut screen_frames = Vec::new();
         if let Some(screen) = self.screen.as_ref().filter(|screen| !screen.is_stopping()) {
             while let Some(frame) = screen.try_recv() {
@@ -1117,103 +1172,125 @@ impl EngineCore {
             }
         }
         for frame in screen_frames {
-            let group_share = self
-                .group
-                .as_ref()
-                .is_some_and(|group| group.flags.sharing_screen);
-            let group_share_src = group_share
-                .then(|| {
-                    self.group
-                        .as_ref()
-                        .map(|group| group.share_screen_id)
-                        .filter(|uid| *uid != 0)
-                })
-                .flatten();
-            if group_share
-                && self
-                    .group
-                    .as_ref()
-                    .is_some_and(|group| group.flags.share_signal_pending)
-            {
-                self.request_group_share_signal();
-            }
-            if let Some(media) = self.media.as_ref() {
-                let result = if group_share {
-                    media.send_group_share_frame(frame.key, &frame.data, frame.width, frame.height)
-                } else {
-                    media.send_video_frame(frame.key, &frame.data)
-                };
-                if group_share
-                    && !self.screen_lifecycle.first_frame_reported
-                    && matches!(&result, Ok(packets) if *packets == 0)
-                    && frame.key
-                    && self.pending_group_share_frame.is_none()
-                {
-                    self.pending_group_share_frame = Some(EncodedScreenFrame {
-                        data: frame.data.clone(),
-                        key: frame.key,
-                        width: frame.width,
-                        height: frame.height,
-                    });
-                }
-                if !self.screen_lifecycle.first_frame_reported {
-                    match &result {
-                        Ok(packets) if *packets > 0 => {
-                            Self::log(&format!(
-                                "first screen H.264 frame transport: key={}, size={} bytes, {}x{}, packets={}, group_share={group_share}",
-                                frame.key, frame.data.len(), frame.width, frame.height, packets
-                            ));
-                            self.screen_lifecycle.first_frame_reported = true;
-                        }
-                        Err(error) => {
-                            Self::log(&format!(
-                                "first screen H.264 frame transport failed: key={}, size={} bytes, group_share={group_share}: {error}",
-                                frame.key, frame.data.len()
-                            ));
-                            self.screen_lifecycle.first_frame_reported = true;
-                            let request_id = self.screen_request_id.clone();
-                            self.stop_screen_capture();
-                            self.ui_message(&json!({
-                                "type":"screenError",
-                                "message":error,
-                                "requestId":request_id
-                            }));
-                            break;
-                        }
-                        Ok(_) => {}
-                    }
-                }
-                if let Err(error) = &result {
-                    Self::log(&format!("screen H.264 send failed: {error}"));
-                } else if !group_share
-                    && frame.key
-                    && matches!(&result, Ok(packets) if *packets > 0)
-                    && self.call.as_ref().is_some_and(|call| {
-                        call.phase == CallPhase::InCall && !call.camera.sharing_screen
-                    })
-                {
-                    // Do not interrupt the camera on encoder readiness alone.
-                    // Switch only after at least one screen frame was sent.
-                    Self::log("first screen frame sent; activating 1:1 screen share");
-                    self.activate_screen_share();
-                }
-            }
-            if let Some(ui) = self.ui.as_ref() {
-                let fallback = if frame.width > 640 || frame.height > 480 {
-                    "avc1.42E028"
-                } else {
-                    "avc1.42E01E"
-                };
-                let codec = crate::video::avc_codec_string(&frame.data)
-                    .unwrap_or_else(|| fallback.to_owned());
-                // Before the SFU assigns a share UID, do not mix screen frames
-                // into the self camera preview. Once assigned, the screen is
-                // its own member tile and the self tile stays camera-only.
-                if !group_share || group_share_src.is_some() {
-                    ui.send_local_video_frame(frame.key, &codec, &frame.data, group_share_src);
-                }
+            if !self.forward_screen_frame(&frame) {
+                break;
             }
         }
+    }
+
+    fn tick_screen_pending_share(&mut self) {
+        let group_share_pending = self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.flags.sharing_screen)
+            && !self.screen_lifecycle.first_frame_reported;
+        if !group_share_pending {
+            return;
+        }
+        let allowed = self
+            .last_screen_keyframe_request
+            .is_none_or(|last| last.elapsed() >= Duration::from_millis(300));
+        if allowed {
+            self.last_screen_keyframe_request = Some(Instant::now());
+            if let Some(screen) = self.screen.as_ref() {
+                screen.request_keyframe();
+            }
+        }
+        self.retry_pending_group_share();
+    }
+
+    /// Returns false when a transport error stopped the share.
+    fn forward_screen_frame(&mut self, frame: &EncodedScreenFrame) -> bool {
+        let group_share = self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.flags.sharing_screen);
+        let group_share_src = group_share
+            .then(|| {
+                self.group
+                    .as_ref()
+                    .map(|group| group.share_screen_id)
+                    .filter(|uid| *uid != 0)
+            })
+            .flatten();
+        if let Some(media) = self.media.as_ref() {
+            let result = if group_share {
+                media.send_group_share_frame(frame.key, &frame.data, frame.width, frame.height)
+            } else {
+                media.send_video_frame(frame.key, &frame.data)
+            };
+            if group_share
+                && !self.screen_lifecycle.first_frame_reported
+                && matches!(&result, Ok(packets) if *packets == 0)
+                && frame.key
+                && self.pending_group_share_frame.is_none()
+            {
+                self.pending_group_share_frame = Some(EncodedScreenFrame {
+                    data: frame.data.clone(),
+                    key: frame.key,
+                    width: frame.width,
+                    height: frame.height,
+                });
+            }
+            match &result {
+                Ok(packets) if !self.screen_lifecycle.first_frame_reported && *packets > 0 => {
+                    Self::log(&format!(
+                        "first screen H.264 frame transport: key={}, size={} bytes, {}x{}, packets={}, group_share={group_share}",
+                        frame.key, frame.data.len(), frame.width, frame.height, packets
+                    ));
+                    self.screen_lifecycle.first_frame_reported = true;
+                }
+                Err(error) => {
+                    // A failed transport is a cut signal: stop encoding at once
+                    // instead of streaming into a dead media session.
+                    Self::log(&format!(
+                        "screen H.264 send failed (first_frame={}, group_share={group_share}, key={}, size={} bytes): {error}",
+                        !self.screen_lifecycle.first_frame_reported,
+                        frame.key,
+                        frame.data.len()
+                    ));
+                    self.screen_lifecycle.first_frame_reported = true;
+                    let request_id = self.screen_request_id.clone();
+                    self.stop_screen_capture();
+                    self.end_call_screen_share();
+                    self.ui_message(&json!({
+                        "type":"screenError",
+                        "message":error,
+                        "requestId":request_id
+                    }));
+                    return false;
+                }
+                Ok(_) => {}
+            }
+            if !group_share
+                && frame.key
+                && matches!(&result, Ok(packets) if *packets > 0)
+                && self.call.as_ref().is_some_and(|call| {
+                    call.phase == CallPhase::InCall && !call.camera.sharing_screen
+                })
+            {
+                // Do not interrupt the camera on encoder readiness alone.
+                // Switch only after at least one screen frame was sent.
+                Self::log("first screen frame sent; activating 1:1 screen share");
+                self.activate_screen_share();
+            }
+        }
+        if let Some(ui) = self.ui.as_ref() {
+            let fallback = if frame.width > 640 || frame.height > 480 {
+                "avc1.42E028"
+            } else {
+                "avc1.42E01E"
+            };
+            let codec =
+                crate::video::avc_codec_string(&frame.data).unwrap_or_else(|| fallback.to_owned());
+            // Before the SFU assigns a share UID, do not mix screen frames
+            // into the self camera preview. Once assigned, the screen is
+            // its own member tile and the self tile stays camera-only.
+            if !group_share || group_share_src.is_some() {
+                ui.send_local_video_frame(frame.key, &codec, &frame.data, group_share_src);
+            }
+        }
+        true
     }
 
     fn tick_camera_start(&mut self) {
@@ -1256,8 +1333,8 @@ impl EngineCore {
                 if let Some(camera) = self.camera.as_ref() {
                     camera.request_keyframe();
                 }
-                if self.camera_error_reported {
-                    self.camera_error_reported = false;
+                if self.flags.camera.error_reported {
+                    self.flags.camera.error_reported = false;
                     self.ui_message(&json!({"type":"cameraReady"}));
                 }
                 if self
@@ -1284,7 +1361,7 @@ impl EngineCore {
             }
             Err(error) => {
                 Self::log(&format!("camera capture unavailable: {error}"));
-                self.camera_error_reported = true;
+                self.flags.camera.error_reported = true;
                 if let Some(media) = self.media.as_ref() {
                     media.note_debug_event("camera-capture failed");
                 }
@@ -1310,48 +1387,69 @@ impl EngineCore {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Camera send, keyframe recovery and device-loss restart form one per-frame pass."
-    )]
     fn tick_camera_frames(&mut self) {
-        if self
-            .camera_restart_after
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            self.camera_restart_after = None;
-            let wanted = self.call.as_ref().is_some_and(|call| {
-                call.phase == CallPhase::InCall
-                    && call.kind == 3
-                    && call.camera.on
-                    && !call.camera.sharing_screen
-            }) || self
-                .group
-                .as_ref()
-                .is_some_and(|group| group.phase == GroupPhase::Connected && group.camera.on);
-            if wanted && self.camera.is_none() && self.camera_start_rx.is_none() {
-                Self::log("camera capture ended; restarting with the current device");
-                if !Self::start_camera_capture(self) {
-                    if let Some(call) = self.call.as_mut() {
-                        call.camera.on = false;
-                    }
-                    if let Some(group) = self.group.as_mut() {
-                        group.camera.on = false;
-                    }
-                    if let Some(media) = self.media.as_ref() {
-                        if let Err(error) = media.set_group_camera(false) {
-                            Self::log(&format!("group camera off failed: {error}"));
-                        }
-                    }
-                    self.camera_state(false);
-                    self.sync_ui_state();
-                    if self.group.is_some() {
-                        self.group_update_status();
-                        self.group_broadcast(12098);
-                    }
-                }
+        self.restart_camera_if_requested();
+        self.refresh_group_camera_keyframe();
+        let mut camera_frames = Vec::new();
+        if let Some(camera) = self.camera.as_ref() {
+            while let Some(frame) = camera.try_recv() {
+                camera_frames.push(frame);
             }
         }
+        let media_running = self
+            .media
+            .as_ref()
+            .is_some_and(ZrtcMediaBackend::is_running);
+        for frame in camera_frames {
+            self.forward_camera_frame(&frame, media_running);
+        }
+        self.finish_camera_stream_if_ended();
+    }
+
+    fn restart_camera_if_requested(&mut self) {
+        if self
+            .camera_restart_after
+            .is_none_or(|deadline| Instant::now() < deadline)
+        {
+            return;
+        }
+        self.camera_restart_after = None;
+        let wanted = self.call.as_ref().is_some_and(|call| {
+            call.phase == CallPhase::InCall
+                && call.kind == 3
+                && call.camera.on
+                && !call.camera.sharing_screen
+        }) || self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.phase == GroupPhase::Connected && group.camera.on);
+        if !wanted || self.camera.is_some() || self.camera_start_rx.is_some() {
+            return;
+        }
+        Self::log("camera capture ended; restarting with the current device");
+        if Self::start_camera_capture(self) {
+            return;
+        }
+        if let Some(call) = self.call.as_mut() {
+            call.camera.on = false;
+        }
+        if let Some(group) = self.group.as_mut() {
+            group.camera.on = false;
+        }
+        if let Some(media) = self.media.as_ref() {
+            if let Err(error) = media.set_group_camera(false) {
+                Self::log(&format!("group camera off failed: {error}"));
+            }
+        }
+        self.camera_state(false);
+        self.sync_ui_state();
+        if self.group.is_some() {
+            self.group_update_status();
+            self.group_broadcast(12098);
+        }
+    }
+
+    fn refresh_group_camera_keyframe(&mut self) {
         // Group SFUs do not reliably forward receiver PLIs. Refresh the local
         // IDR periodically while our camera is live so a member that joined
         // late, or a decoder that lost its reference, recovers without the
@@ -1366,73 +1464,68 @@ impl EngineCore {
                 // the camera tile can recover.
                 group.phase == GroupPhase::Connected && group.camera.on
             });
-        if group_camera_live {
-            let due = self
-                .last_group_camera_keyframe
-                .is_none_or(|last| last.elapsed() >= Duration::from_secs(2));
-            if due {
-                self.last_group_camera_keyframe = Some(Instant::now());
+        if !group_camera_live {
+            return;
+        }
+        let due = self
+            .last_group_camera_keyframe
+            .is_none_or(|last| last.elapsed() >= Duration::from_secs(2));
+        if due {
+            self.last_group_camera_keyframe = Some(Instant::now());
+            self.request_local_camera_keyframe();
+        }
+    }
+
+    fn forward_camera_frame(&mut self, frame: &EncodedCameraFrame, media_running: bool) {
+        let mut request_keyframe = false;
+        if let Some(media) = self.media.as_ref() {
+            match media.send_video_frame(frame.key, &frame.data) {
+                Ok(packets) => {
+                    self.camera_tx_frames = self.camera_tx_frames.saturating_add(1);
+                    if self.camera_tx_frames <= 3 || frame.key {
+                        media.note_debug_event(&format!(
+                            "camera-frame key={} bytes={} packets={packets} frame={}",
+                            frame.key,
+                            frame.data.len(),
+                            self.camera_tx_frames
+                        ));
+                    }
+                    // Pre-warmed capture can run before the media backend
+                    // starts, so its keyframe is dropped. Ask again until
+                    // frames actually reach the network.
+                    request_keyframe = packets == 0 && media_running;
+                }
+                Err(error) => {
+                    Self::log(&format!("camera H.264 send failed: {error}"));
+                    if !self.flags.camera.send_fail_logged {
+                        self.flags.camera.send_fail_logged = true;
+                        media.note_debug_event(&format!("camera H.264 send failed: {error}"));
+                    }
+                }
+            }
+        }
+        if request_keyframe {
+            let allowed = self
+                .last_camera_keyframe_request
+                .is_none_or(|last| last.elapsed() >= Duration::from_millis(500));
+            if allowed {
+                self.last_camera_keyframe_request = Some(Instant::now());
                 self.request_local_camera_keyframe();
             }
         }
-        let mut camera_frames = Vec::new();
-        if let Some(camera) = self.camera.as_ref() {
-            while let Some(frame) = camera.try_recv() {
-                camera_frames.push(frame);
-            }
+        if let Some(ui) = self.ui.as_ref() {
+            let fallback = if frame.width > 640 || frame.height > 480 {
+                "avc1.42E028"
+            } else {
+                "avc1.42E01E"
+            };
+            let codec =
+                crate::video::avc_codec_string(&frame.data).unwrap_or_else(|| fallback.to_owned());
+            ui.send_local_video_frame(frame.key, &codec, &frame.data, None);
         }
-        let media_running = self
-            .media
-            .as_ref()
-            .is_some_and(ZrtcMediaBackend::is_running);
-        for frame in camera_frames {
-            let mut request_keyframe = false;
-            if let Some(media) = self.media.as_ref() {
-                match media.send_video_frame(frame.key, &frame.data) {
-                    Ok(packets) => {
-                        self.camera_tx_frames = self.camera_tx_frames.saturating_add(1);
-                        if self.camera_tx_frames <= 3 || frame.key {
-                            media.note_debug_event(&format!(
-                                "camera-frame key={} bytes={} packets={packets} frame={}",
-                                frame.key,
-                                frame.data.len(),
-                                self.camera_tx_frames
-                            ));
-                        }
-                        // Pre-warmed capture can run before the media backend
-                        // starts, so its keyframe is dropped. Ask again until
-                        // frames actually reach the network.
-                        request_keyframe = packets == 0 && media_running;
-                    }
-                    Err(error) => {
-                        Self::log(&format!("camera H.264 send failed: {error}"));
-                        if !self.camera_send_fail_logged {
-                            self.camera_send_fail_logged = true;
-                            media.note_debug_event(&format!("camera H.264 send failed: {error}"));
-                        }
-                    }
-                }
-            }
-            if request_keyframe {
-                let allowed = self
-                    .last_camera_keyframe_request
-                    .is_none_or(|last| last.elapsed() >= Duration::from_millis(500));
-                if allowed {
-                    self.last_camera_keyframe_request = Some(Instant::now());
-                    self.request_local_camera_keyframe();
-                }
-            }
-            if let Some(ui) = self.ui.as_ref() {
-                let fallback = if frame.width > 640 || frame.height > 480 {
-                    "avc1.42E028"
-                } else {
-                    "avc1.42E01E"
-                };
-                let codec = crate::video::avc_codec_string(&frame.data)
-                    .unwrap_or_else(|| fallback.to_owned());
-                ui.send_local_video_frame(frame.key, &codec, &frame.data, None);
-            }
-        }
+    }
+
+    fn finish_camera_stream_if_ended(&mut self) {
         if self.camera.as_ref().is_some_and(CameraCapture::is_finished) {
             Self::log("camera capture worker ended (device lost or stream closed)");
             self.stop_camera_capture();
@@ -1465,11 +1558,79 @@ impl EngineCore {
         }
     }
 
+    fn media_idle_ms(&self) -> u64 {
+        self.media
+            .as_ref()
+            .map_or(u64::MAX, ZrtcMediaBackend::media_idle_ms)
+    }
+
+    #[must_use]
+    pub fn effective_config(&self, session: &Value) -> Value {
+        self.config.effective(session)
+    }
+
+    fn group_ping_response(&mut self, data: &Value) {
+        let Some((role, answered)) = self
+            .group
+            .as_ref()
+            .map(|group| (group.role, group.flags.answered))
+        else {
+            Self::log("group ping response without an active room");
+            return;
+        };
+        if let Some(group) = self.group.as_mut() {
+            group.ping_pending_since = None;
+            group.ping_misses = 0;
+        }
+        let payload = parse_json_value(data.get("data").or_else(|| data.get("params")));
+        let error = number_at(&payload, "error").or_else(|| number_at(data, "error"));
+        let idle_ms = self.media_idle_ms();
+        match error {
+            Some(code) if code != 0 => {
+                let caller_waiting = role == GroupRole::Caller && !answered;
+                if code == -3 && caller_waiting {
+                    Self::log("group ping error -3 ignored while waiting for an answer");
+                    return;
+                }
+                if idle_ms < GROUP_MEDIA_IDLE_MS {
+                    Self::log(&format!(
+                        "group ping error {code} ignored; media active (idle={idle_ms}ms)"
+                    ));
+                    return;
+                }
+                Self::log(&format!(
+                    "group ping error {code}; media idle for {idle_ms}ms, ending room"
+                ));
+                self.group_finish(50, "groupEnded", true);
+            }
+            Some(_) | None => {
+                crate::zcall_debug!("[zcall-engine] group ping ok (media_idle_ms={idle_ms})");
+            }
+        }
+    }
+
+    fn send_group_ping(&mut self) {
+        self.group_broadcast(12097);
+        if let Some(group) = self.group.as_mut() {
+            if group.ping_pending_since.is_none() {
+                group.ping_pending_since = Some(Instant::now());
+            }
+            group.next_ping_at = Some(Instant::now() + group.ping_interval);
+        }
+    }
+
     fn tick_deadlines(&mut self) {
         if self.call.is_none() && self.group_notice_until.is_some_and(|t| Instant::now() >= t) {
             self.group_notice_until = None;
             self.ui_message(&json!({"type":"close","statusCode":"groupUnsupported"}));
         }
+        self.expire_call_deadline();
+        self.expire_group_deadline();
+        self.tick_group_ping();
+        self.reassert_group_camera_state();
+    }
+
+    fn expire_call_deadline(&mut self) {
         let expired = self.call.as_ref().and_then(|call| {
             call.deadline
                 .filter(|deadline| Instant::now() >= *deadline)
@@ -1488,61 +1649,101 @@ impl EngineCore {
                 _ => {}
             }
         }
+    }
 
+    fn expire_group_deadline(&mut self) {
         let group_expired = self.group.as_ref().and_then(|group| {
             group
                 .deadline
                 .filter(|deadline| Instant::now() >= *deadline)
                 .map(|_| group.phase)
         });
-        if let Some(phase) = group_expired {
-            match phase {
-                GroupPhase::Calling => self.group_cancel("no-answer"),
-                GroupPhase::Incoming => self.group_reject("no-answer"),
-                GroupPhase::Connecting => {
-                    self.group_send_answer(3);
-                    self.group_finish(0, "groupJoinRejected", false);
-                }
-                GroupPhase::Connected => {
-                    let waiting_for_members = self.group.as_ref().is_some_and(|group| {
-                        group.role == GroupRole::Caller && !group.flags.answered
-                    });
-                    if waiting_for_members {
-                        self.group_cancel("no-answer");
-                    } else if let Some(group) = self.group.as_mut() {
-                        group.deadline = None;
-                    }
-                }
-                GroupPhase::Leaving | GroupPhase::Failed => {
-                    self.group_finish(0, "groupCallFailed", false);
-                }
-                GroupPhase::Ended => {}
+        let Some(phase) = group_expired else {
+            return;
+        };
+        match phase {
+            GroupPhase::Calling => self.group_cancel("no-answer"),
+            GroupPhase::Incoming => self.group_reject("no-answer"),
+            GroupPhase::Connecting => {
+                self.group_send_answer(3);
+                self.group_finish(0, "groupJoinRejected", false);
             }
+            GroupPhase::Connected => {
+                let waiting_for_members = self
+                    .group
+                    .as_ref()
+                    .is_some_and(|group| group.role == GroupRole::Caller && !group.flags.answered);
+                if waiting_for_members {
+                    self.group_cancel("no-answer");
+                } else if let Some(group) = self.group.as_mut() {
+                    group.deadline = None;
+                }
+            }
+            GroupPhase::Leaving | GroupPhase::Failed => {
+                self.group_finish(0, "groupCallFailed", false);
+            }
+            GroupPhase::Ended => {}
         }
+    }
 
+    fn tick_group_ping(&mut self) {
         let group_ping_due = self.group.as_ref().is_some_and(|group| {
             group.phase == GroupPhase::Connected
                 && group.next_ping_at.is_some_and(|at| Instant::now() >= at)
         });
-        if group_ping_due {
-            self.group_broadcast(12097);
-            if let Some(group) = self.group.as_mut() {
-                group.next_ping_at = Some(Instant::now() + group.ping_interval);
-            }
+        if !group_ping_due {
+            return;
         }
+        let idle_ms = self.media_idle_ms();
+        let decision = self
+            .group
+            .as_ref()
+            .map_or(GroupPingDecision::Wait, |group| {
+                group_ping_missed(
+                    group.ping_misses,
+                    group.ping_pending_since,
+                    group.ping_interval,
+                    Instant::now(),
+                    idle_ms,
+                )
+            });
+        match decision {
+            GroupPingDecision::End => {
+                Self::log(&format!(
+                    "group ping lost ({GROUP_PING_MAX_MISSES} misses, media idle {idle_ms}ms); ending room"
+                ));
+                self.group_finish(50, "poorConnection", true);
+            }
+            GroupPingDecision::Miss => {
+                if let Some(group) = self.group.as_mut() {
+                    group.ping_misses = group.ping_misses.saturating_add(1);
+                    group.ping_pending_since = None;
+                }
+                Self::log(&format!(
+                    "group ping response missing ({} miss(es))",
+                    self.group.as_ref().map_or(0, |group| group.ping_misses)
+                ));
+                self.send_group_ping();
+            }
+            GroupPingDecision::Wait => self.send_group_ping(),
+        }
+    }
+
+    fn reassert_group_camera_state(&mut self) {
         let camera_reassert_due = self.group.as_ref().is_some_and(|group| {
             group.phase == GroupPhase::Connected
                 && group
                     .camera_state_reassert_at
                     .is_some_and(|at| Instant::now() >= at)
         });
-        if camera_reassert_due {
-            if let Some(group) = self.group.as_mut() {
-                group.camera_state_reassert_at = None;
-            }
-            Self::log("group camera state reassert (join/share recovery)");
-            self.group_broadcast(12098);
+        if !camera_reassert_due {
+            return;
         }
+        if let Some(group) = self.group.as_mut() {
+            group.camera_state_reassert_at = None;
+        }
+        Self::log("group camera state reassert (join/share recovery)");
+        self.group_broadcast(12098);
     }
 
     pub fn on_zalo_frame(&mut self, frame: &Value) {
@@ -1551,11 +1752,7 @@ impl EngineCore {
         }
         let kind = string_at(frame, "type").unwrap_or_default();
         let command = frame.get("command").cloned().unwrap_or(Value::Null);
-        let data = frame
-            .get("data")
-            .cloned()
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({}));
+        let data = parse_json_value(frame.get("data"));
         let act = string_at(&data, "act").unwrap_or_default();
         let data_keys = data
             .as_object()
@@ -1595,13 +1792,17 @@ impl EngineCore {
                     merge_object(&mut self.local, local);
                 }
                 Self::apply_log_path(data);
+                if data.get("logPath").is_some() || self.config.path().is_none() {
+                    self.config =
+                        crate::config::CallConfig::load(string_at(data, "logPath").as_deref());
+                }
                 if let Some(preview) = data.get("enablePreviewDeviceOutgoing").and_then(|value| {
                     value
                         .as_bool()
                         .or_else(|| value.as_i64().map(|n| n != 0))
                         .or_else(|| value.as_str().map(|text| text != "0" && text != "false"))
                 }) {
-                    self.preview_camera_out = preview;
+                    self.flags.preview_camera_out = preview;
                 }
                 // init carries the whole profile, including the device
                 // selection Zalo keeps in its own settings.
@@ -1715,7 +1916,7 @@ impl EngineCore {
                 && !call.camera.sharing_screen
                 && (self.camera.is_some()
                     || call.phase == CallPhase::InCall
-                    || self.preview_camera_out)
+                    || self.flags.preview_camera_out)
         }) || self
             .group
             .as_ref()
@@ -1770,7 +1971,7 @@ impl EngineCore {
             }
             "exit" => {
                 self.hangup("zalo");
-                self.exit_requested = true;
+                self.flags.exit_requested = true;
             }
             "listDevice" | "getListDevice" => self.reply_device_list(),
             "checkDevice" => self.reply_device_check(),
@@ -1883,7 +2084,7 @@ impl EngineCore {
             }}));
             // Warm the camera/encoder while the call rings when Zalo allows
             // outgoing preview; a cold camera can outlast the peer's patience.
-            if self.preview_camera_out {
+            if self.flags.preview_camera_out {
                 Self::start_camera_capture(self);
             }
         }
@@ -1991,13 +2192,14 @@ impl EngineCore {
         }) {
             return;
         }
-        let answer = match parse_group_request_answer(data) {
+        let mut answer = match parse_group_request_answer(data) {
             Ok(answer) => answer,
             Err(reason) => {
                 self.group_setup_failed("groupCallFailed", &reason);
                 return;
             }
         };
+        answer.config = self.config.effective(&answer.config);
         let Some(accepted) = self.prepare_group_answer(answer) else {
             return;
         };
@@ -2377,10 +2579,6 @@ impl EngineCore {
     }
 
     /// 12445 group/state: refresh the room roster from the server's answer.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Roster merge and absence reconciliation are one server snapshot."
-    )]
     fn group_state_updated(&mut self, data: &Value) {
         Self::log(&format!(
             "group state update for call {:?} ({} member(s))",
@@ -2404,131 +2602,109 @@ impl EngineCore {
         let answer_call_id = number_at(&payload, "callId")
             .and_then(|id| u32::try_from(id).ok())
             .filter(|id| *id != 0);
+        let Some(group) = self.group.as_ref() else {
+            return;
+        };
+        if answer_call_id.is_some_and(|id| id != group.call_id) {
+            return;
+        }
+        if !self.merge_group_partners(partners) {
+            return;
+        }
+        self.reconcile_group_departures(partners);
+        self.group_update_status();
+        self.group_check_empty();
+    }
+
+    fn merge_group_partners(&mut self, partners: &[Value]) -> bool {
+        let Some(group) = self.group.as_mut() else {
+            return false;
+        };
+        let local_uid = group.local_uid;
+        let share_screen_id = group.share_screen_id;
         let mut changed = false;
-        {
-            let Some(group) = self.group.as_mut() else {
-                return;
-            };
-            if answer_call_id.is_some_and(|id| id != group.call_id) {
-                return;
+        for partner in partners {
+            let raw = ["userId", "id", "fromId"]
+                .iter()
+                .map(|key| value_string(partner.get(*key)))
+                .find(|id| !id.is_empty() && id != "0")
+                .unwrap_or_default();
+            if raw.is_empty() {
+                continue;
             }
-            for partner in partners {
-                let raw = ["userId", "id", "fromId"]
+            let uid = raw.parse::<u32>().ok();
+            if uid == Some(local_uid) || uid == Some(share_screen_id) {
+                continue;
+            }
+            let key = group
+                .member_id_aliases
+                .get(&raw)
+                .cloned()
+                .unwrap_or_else(|| raw.clone());
+            let member = group.members.entry(key).or_insert_with(|| GroupMember {
+                name: String::new(),
+                avatar: String::new(),
+                state: "ringing".into(),
+                muted: false,
+                cam_off: true,
+            });
+            member.state = group_member_state(number_at(partner, "callState"), &member.state);
+            if let Some(audio) = number_at(partner, "audioState") {
+                member.muted = audio == 1;
+            }
+            if let Some(video) = number_at(partner, "videoState") {
+                member.cam_off = video == 1;
+            }
+            if let Some(name) = string_at(partner, "name") {
+                if !name.is_empty() {
+                    member.name = name;
+                }
+            }
+            if let Some(avatar) = string_at(partner, "avatar") {
+                if !avatar.is_empty() {
+                    member.avatar = avatar;
+                }
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    fn reconcile_group_departures(&mut self, partners: &[Value]) {
+        let present = partners
+            .iter()
+            .filter_map(|partner| {
+                ["userId", "id", "fromId"]
                     .iter()
                     .map(|key| value_string(partner.get(*key)))
                     .find(|id| !id.is_empty() && id != "0")
-                    .unwrap_or_default();
-                if raw.is_empty() {
-                    continue;
-                }
-                let uid = raw.parse::<u32>().ok();
-                if uid == Some(group.local_uid) || uid == Some(group.share_screen_id) {
-                    continue;
-                }
-                let key = group
-                    .member_id_aliases
-                    .get(&raw)
-                    .cloned()
-                    .unwrap_or_else(|| raw.clone());
-                let member = group.members.entry(key).or_insert_with(|| GroupMember {
-                    name: String::new(),
-                    avatar: String::new(),
-                    state: "ringing".into(),
-                    muted: false,
-                    cam_off: true,
-                });
-                member.state = group_member_state(number_at(partner, "callState"), &member.state);
-                if let Some(audio) = number_at(partner, "audioState") {
-                    member.muted = audio == 1;
-                }
-                if let Some(video) = number_at(partner, "videoState") {
-                    member.cam_off = video == 1;
-                }
-                if let Some(name) = string_at(partner, "name") {
-                    if !name.is_empty() {
-                        member.name = name;
-                    }
-                }
-                if let Some(avatar) = string_at(partner, "avatar") {
-                    if !avatar.is_empty() {
-                        member.avatar = avatar;
-                    }
-                }
-                changed = true;
-            }
-        }
-        if changed {
-            let present = partners
-                .iter()
-                .filter_map(|partner| {
-                    ["userId", "id", "fromId"]
-                        .iter()
-                        .map(|key| value_string(partner.get(*key)))
-                        .find(|id| !id.is_empty() && id != "0")
-                        .and_then(|raw| raw.parse::<u32>().ok())
-                })
-                .collect::<HashSet<_>>();
-            let departed = if present.is_empty() {
-                Vec::new()
-            } else {
-                self.group.as_ref().map_or_else(Vec::new, |group| {
-                    group
-                        .members
-                        .iter()
-                        .filter(|(key, member)| {
-                            member.state == "incall"
-                                && key.parse::<u32>().is_ok_and(|uid| !present.contains(&uid))
-                        })
-                        .map(|(key, member)| (key.clone(), member.clone()))
-                        .collect()
-                })
-            };
-            for (key, mut member) in departed {
-                member.state = "left".into();
-                self.group_member_update_from_media(&key, member);
-            }
-            self.group_update_status();
-            self.group_check_empty();
+                    .and_then(|raw| raw.parse::<u32>().ok())
+            })
+            .collect::<HashSet<_>>();
+        let departed = if present.is_empty() {
+            Vec::new()
+        } else {
+            self.group.as_ref().map_or_else(Vec::new, |group| {
+                group
+                    .members
+                    .iter()
+                    .filter(|(key, member)| {
+                        member.state == "incall"
+                            && key.parse::<u32>().is_ok_and(|uid| !present.contains(&uid))
+                    })
+                    .map(|(key, member)| (key.clone(), member.clone()))
+                    .collect()
+            })
+        };
+        for (key, mut member) in departed {
+            member.state = "left".into();
+            self.group_member_update_from_media(&key, member);
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Group answer parsing, identity mapping, and session setup form one transaction."
-    )]
     fn prepare_group_answer(&mut self, answer: GroupRequestAnswer) -> Option<AcceptedGroupAnswer> {
-        let (call_id, call_type, title, avatar, max_users, invited) = {
-            let group = self.group.as_mut()?;
-            if answer.call_id != 0 {
-                group.call_id = answer.call_id;
-            }
-            group.host_call = answer.host_call;
-            group.local_uid = answer.host_call;
-            group.group_id = answer.group_id;
-            if !answer.group_id_str.is_empty() {
-                group.group_id_str.clone_from(&answer.group_id_str);
-            }
-            group.sess_id.clone_from(&answer.sess_id);
-            group.servers.clone_from(&answer.servers);
-            group.config.clone_from(&answer.config);
-            for (uid, zalo_id) in group_invitee_pairs(&answer.to_id, &answer.noise, &group.invited)
-            {
-                if let Some(member) = group.members.get(&zalo_id).cloned() {
-                    group.invite_by_uid.insert(uid, member);
-                    group.member_id_aliases.insert(zalo_id, uid.to_string());
-                }
-            }
-            group.ping_interval = answer.ping_interval;
-            group.deadline = Some(Instant::now() + Duration::from_secs(60));
-            (
-                group.call_id,
-                group.call_type,
-                group.title.clone(),
-                group.avatar.clone(),
-                group.max_users,
-                group.invited.clone(),
-            )
-        };
+        let (call_id, call_type, title, avatar, max_users, invited) =
+            self.apply_group_answer(&answer)?;
         self.group_debug("request-accepted");
         let warm_profile = crate::protocol::group::group_video_plan(&answer.config).map(|plan| {
             (
@@ -2581,7 +2757,60 @@ impl EngineCore {
             self.group_setup_failed("groupJoinRejected", "no usable group media server");
             return None;
         };
+        self.connect_group_media();
+        Some(AcceptedGroupAnswer {
+            call_id,
+            host_call: answer.host_call,
+            call_type,
+            title,
+            avatar,
+            max_users,
+            invited,
+            group_id_str: self
+                .group
+                .as_ref()
+                .map_or_else(String::new, GroupCall::id_text),
+            sess_id: answer.sess_id,
+            server,
+        })
+    }
 
+    fn apply_group_answer(
+        &mut self,
+        answer: &GroupRequestAnswer,
+    ) -> Option<(u32, u8, String, String, u32, Vec<String>)> {
+        let group = self.group.as_mut()?;
+        if answer.call_id != 0 {
+            group.call_id = answer.call_id;
+        }
+        group.host_call = answer.host_call;
+        group.local_uid = answer.host_call;
+        group.group_id = answer.group_id;
+        if !answer.group_id_str.is_empty() {
+            group.group_id_str.clone_from(&answer.group_id_str);
+        }
+        group.sess_id.clone_from(&answer.sess_id);
+        group.servers.clone_from(&answer.servers);
+        group.config.clone_from(&answer.config);
+        for (uid, zalo_id) in group_invitee_pairs(&answer.to_id, &answer.noise, &group.invited) {
+            if let Some(member) = group.members.get(&zalo_id).cloned() {
+                group.invite_by_uid.insert(uid, member);
+                group.member_id_aliases.insert(zalo_id, uid.to_string());
+            }
+        }
+        group.ping_interval = answer.ping_interval;
+        group.deadline = Some(Instant::now() + Duration::from_secs(60));
+        Some((
+            group.call_id,
+            group.call_type,
+            group.title.clone(),
+            group.avatar.clone(),
+            group.max_users,
+            group.invited.clone(),
+        ))
+    }
+
+    fn connect_group_media(&mut self) {
         if let Some(media) = self.media.as_ref() {
             media.start();
             media.mark_media_connected();
@@ -2616,21 +2845,6 @@ impl EngineCore {
             group.started_at = Some(Instant::now());
             group.next_ping_at = Some(Instant::now() + group.ping_interval);
         }
-        Some(AcceptedGroupAnswer {
-            call_id,
-            host_call: answer.host_call,
-            call_type,
-            title,
-            avatar,
-            max_users,
-            invited,
-            group_id_str: self
-                .group
-                .as_ref()
-                .map_or_else(String::new, GroupCall::id_text),
-            sess_id: answer.sess_id,
-            server,
-        })
     }
 
     fn group_setup_failed(&mut self, status: &str, reason: &str) {
@@ -2678,138 +2892,17 @@ impl EngineCore {
         Self::log(&format!("group call setup failed: {reason}"));
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Invite metadata, aliases, anonymous sources and the screen tile are one UI projection."
-    )]
     fn group_members_ui(&self) -> Vec<Value> {
         let Some(group) = self.group.as_ref() else {
             return Vec::new();
         };
-
-        // Keep each original invite visible with the name/avatar supplied by
-        // Zalo. A ring control may expose only an SFU UID; until signalling
-        // supplies an authoritative Zalo-ID <-> SFU-UID pair, hide that
-        // anonymous UID rather than replacing a named invite with a blank tile.
-        // This deliberately avoids guessing identity from ring/roster order.
-        let mapped_sfu_uids = group
-            .member_id_aliases
-            .values()
-            .cloned()
-            .collect::<HashSet<_>>();
-        let pending_invite_count = group
-            .invited
-            .iter()
-            .filter(|invite| {
-                !group.member_id_aliases.contains_key(*invite)
-                    && group.members.get(*invite).is_some_and(|member| {
-                        matches!(member.state.as_str(), "calling" | "ringing" | "incall")
-                    })
-            })
-            .count();
-        let hidden_anonymous_sfu = group
-            .members
-            .iter()
-            .filter_map(|(key, member)| {
-                let uid = key.parse::<u32>().ok()?;
-                (uid != group.local_uid
-                    && uid != group.share_screen_id
-                    && !group.invited.iter().any(|invite| invite == key)
-                    && !mapped_sfu_uids.contains(key)
-                    && member.name.is_empty()
-                    && member.avatar.is_empty())
-                .then_some(key.clone())
-            })
-            .take(pending_invite_count)
-            .collect::<HashSet<_>>();
-
-        let invited_order = group
-            .invited
-            .iter()
-            .enumerate()
-            .map(|(index, invite)| (invite.clone(), index))
-            .chain(
-                group
-                    .member_id_aliases
-                    .iter()
-                    .filter_map(|(invite, mapped)| {
-                        group
-                            .invited
-                            .iter()
-                            .position(|id| id == invite)
-                            .map(|index| (mapped.clone(), index))
-                    }),
-            )
-            .collect::<HashMap<_, _>>();
-        let mut members = group
-            .members
-            .iter()
-            .filter(|(uid, member)| {
-                matches!(
-                    member.state.as_str(),
-                    "calling"
-                        | "ringing"
-                        | "incall"
-                        | "busy"
-                        | "declined"
-                        | "notPickup"
-                        | "notRingring"
-                        | "disconnected"
-                ) && !hidden_anonymous_sfu.contains(*uid)
-                    && !group.member_id_aliases.contains_key(*uid)
-            })
-            .map(|(uid, member)| {
-                (
-                    uid.clone(),
-                    json!({
-                        "src":uid,
-                        "name":member.name,
-                        "avatar":member.avatar,
-                        "muted":member.muted,
-                        "camOff":member.cam_off,
-                        "sharing":group.share_owner == uid.parse::<u32>().ok().unwrap_or(0),
-                        "state":member.state
-                    }),
-                )
-            })
-            .collect::<Vec<_>>();
-        // A remote screen share is a separate SFU video source. Keep a
-        // synthetic member tile so its first frames have a stable name/avatar
-        // even before the media source appears in the roster.
-        if group.share_screen_id != 0
-            && group.share_screen_id != group.local_uid
-            && !members
-                .iter()
-                .any(|(uid, _)| uid == &group.share_screen_id.to_string())
-        {
-            // The screen is its own SFU member/stream. Keep the camera member
-            // as-is so a group can show camera + screen at the same time.
-            let (name, avatar) = if group.flags.sharing_screen {
-                (
-                    string_at(&self.local, "name")
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| "Screen".into()),
-                    string_at(&self.local, "avatar").unwrap_or_default(),
-                )
-            } else if group.share_name.is_empty() {
-                ("Screen".to_string(), group.share_avatar.clone())
-            } else {
-                (group.share_name.clone(), group.share_avatar.clone())
-            };
-            members.push((
-                group.share_screen_id.to_string(),
-                json!({
-                    "src":group.share_screen_id.to_string(),
-                    "name":name,
-                    "avatar":avatar,
-                    "muted":true,
-                    "camOff":false,
-                    "state":"incall",
-                    "screen":true,
-                    "sharing":true,
-                    "ownerUid":group.share_owner
-                }),
-            ));
+        let hidden = group_hidden_anonymous(group);
+        let invited_order = group_invite_order(group);
+        let mut members = group_member_rows(group, &hidden);
+        if let Some((uid, tile)) = self.group_share_tile(group) {
+            if !members.iter().any(|(key, _)| key == &uid) {
+                members.push((uid, tile));
+            }
         }
         // HashMap iteration order changes on every state publish, which would
         // make the window's tile order jump. Invite order first, then SFU uid.
@@ -2821,6 +2914,41 @@ impl EngineCore {
             )
         });
         members.into_iter().map(|(_, member)| member).collect()
+    }
+
+    fn group_share_tile(&self, group: &GroupCall) -> Option<(String, Value)> {
+        // A remote screen share is a separate SFU video source. Keep a
+        // synthetic member tile so its first frames have a stable name/avatar
+        // even before the media source appears in the roster.
+        if group.share_screen_id == 0 || group.share_screen_id == group.local_uid {
+            return None;
+        }
+        let (name, avatar) = if group.flags.sharing_screen {
+            (
+                string_at(&self.local, "name")
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| "Screen".into()),
+                string_at(&self.local, "avatar").unwrap_or_default(),
+            )
+        } else if group.share_name.is_empty() {
+            ("Screen".to_string(), group.share_avatar.clone())
+        } else {
+            (group.share_name.clone(), group.share_avatar.clone())
+        };
+        Some((
+            group.share_screen_id.to_string(),
+            json!({
+                "src":group.share_screen_id.to_string(),
+                "name":name,
+                "avatar":avatar,
+                "muted":true,
+                "camOff":false,
+                "state":"incall",
+                "screen":true,
+                "sharing":true,
+                "ownerUid":group.share_owner
+            }),
+        ))
     }
 
     fn group_send_ui_state(&self, phase: &str, status: &str, since: Option<u64>) {
@@ -3150,7 +3278,15 @@ impl EngineCore {
             group.share_name.clear();
             group.share_avatar.clear();
             group.share_last_frame_at = None;
+            group.share_requested_at = None;
         }
+        let (rx_total, tx_total) = self.media.as_ref().map_or_default(ZrtcMediaBackend::stats);
+        let (mic, speaker) = self
+            .media
+            .as_ref()
+            .map_or((None, None), ZrtcMediaBackend::selected_devices);
+        let camera_backend = self.camera.as_ref().map(CameraCapture::backend_name);
+        let rate_summary = self.media.as_ref().and_then(ZrtcMediaBackend::rate_summary);
         self.stop_screen_capture();
         self.stop_camera_capture();
         let Some(mut group) = self.group.take() else {
@@ -3168,18 +3304,12 @@ impl EngineCore {
         } else {
             0
         };
-        let (rx_total, tx_total) = self.media.as_ref().map_or_default(ZrtcMediaBackend::stats);
-        let (mic, speaker) = self
-            .media
-            .as_ref()
-            .map_or((None, None), ZrtcMediaBackend::selected_devices);
-        let camera_backend = self.camera.as_ref().map(CameraCapture::backend_name);
         if let Some(media) = self.media.as_ref() {
             media.stop();
         }
         // Device notices belong to this session; the next call re-probes.
         self.audio_faults = AudioFaults::default();
-        self.camera_error_reported = false;
+        self.flags.camera.error_reported = false;
         if send_signals && connected {
             self.emit_group_finish_signals(&group, status, duration, rx_total, tx_total);
         }
@@ -3190,7 +3320,7 @@ impl EngineCore {
             "statusParams":{"duration":duration}
         }));
         Self::log(&format!(
-            "group call {} finished ({duration}s, mic={mic:?}, speaker={speaker:?}, camera={camera_backend:?})",
+            "group call {} finished ({duration}s, mic={mic:?}, speaker={speaker:?}, camera={camera_backend:?}, rate={rate_summary:?})",
             group.call_id
         ));
     }
@@ -3396,10 +3526,6 @@ impl EngineCore {
         Self::log(&format!("incoming group call rejected: {why}"));
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Group acceptance, media negotiation and camera startup form one transaction."
-    )]
     fn group_answer(&mut self, cam_start_off: bool) {
         if !self
             .group
@@ -3408,28 +3534,8 @@ impl EngineCore {
         {
             return;
         }
-        let (params, addresses, call_id) = {
-            let group = self.group.as_mut().expect("group call");
-            group.camera.on = group.call_type == 1 && !cam_start_off;
-            group.phase = GroupPhase::Connecting;
-            group.deadline = Some(Instant::now() + CALL_SETUP_TIMEOUT);
-            (
-                MediaSessionParams {
-                    call_id: group.call_id,
-                    host_call: group.host_call,
-                    uid: group.local_uid,
-                    peer_uid: group.host_call,
-                    sess_id: group.sess_id.as_bytes().to_vec(),
-                    role: MediaRole::Callee,
-                    kind: MediaKind::Group,
-                    send_udp: self.options.send_udp,
-                    video_enabled: group.camera.on,
-                    video_config: group.config.clone(),
-                    p2p_candidates: Vec::new(),
-                },
-                parse_server_addresses(&group.servers),
-                group.call_id,
-            )
+        let Some((params, addresses, call_id)) = self.begin_group_answer(cam_start_off) else {
+            return;
         };
         self.phase = CallPhase::Connecting;
         self.group_send_ui_state("connecting", "connecting", None);
@@ -3464,6 +3570,46 @@ impl EngineCore {
             self.group_finish(0, "groupJoinRejected", false);
             return;
         }
+        self.connect_answered_group_media();
+        self.phase = CallPhase::InCall;
+        // Accept the room first, then make the local capture/send pipeline
+        // authoritative before advertising videoState=0 to the other peers.
+        self.group_send_answer(0);
+        self.start_answered_group_camera();
+        self.group_send_join(0);
+        self.group_request_state();
+        self.group_broadcast(12098);
+        self.group_update_status();
+    }
+
+    fn begin_group_answer(
+        &mut self,
+        cam_start_off: bool,
+    ) -> Option<(MediaSessionParams, Vec<SocketAddr>, u32)> {
+        let group = self.group.as_mut()?;
+        group.camera.on = group.call_type == 1 && !cam_start_off;
+        group.phase = GroupPhase::Connecting;
+        group.deadline = Some(Instant::now() + CALL_SETUP_TIMEOUT);
+        Some((
+            MediaSessionParams {
+                call_id: group.call_id,
+                host_call: group.host_call,
+                uid: group.local_uid,
+                peer_uid: group.host_call,
+                sess_id: group.sess_id.as_bytes().to_vec(),
+                role: MediaRole::Callee,
+                kind: MediaKind::Group,
+                send_udp: self.options.send_udp,
+                video_enabled: group.camera.on,
+                video_config: group.config.clone(),
+                p2p_candidates: Vec::new(),
+            },
+            parse_server_addresses(&group.servers),
+            group.call_id,
+        ))
+    }
+
+    fn connect_answered_group_media(&mut self) {
         if let Some(media) = self.media.as_ref() {
             media.start();
             media.mark_media_connected();
@@ -3478,38 +3624,34 @@ impl EngineCore {
             group.deadline = None;
             group.next_ping_at = Some(Instant::now() + group.ping_interval);
         }
-        self.phase = CallPhase::InCall;
-        // Accept the room first, then make the local capture/send pipeline
-        // authoritative before advertising videoState=0 to the other peers.
-        self.group_send_answer(0);
-        if self.group.as_ref().is_some_and(|group| group.camera.on) {
-            let camera_on = Self::start_camera_capture(self);
-            if let Some(group) = self.group.as_mut() {
-                group.camera.on = camera_on;
+    }
+
+    fn start_answered_group_camera(&mut self) {
+        if !self.group.as_ref().is_some_and(|group| group.camera.on) {
+            return;
+        }
+        let camera_on = Self::start_camera_capture(self);
+        if let Some(group) = self.group.as_mut() {
+            group.camera.on = camera_on;
+        }
+        if let Some(media) = self.media.as_ref() {
+            if let Err(error) = media.set_group_camera(camera_on) {
+                Self::log(&format!(
+                    "incoming group camera state update failed: {error}"
+                ));
             }
-            if let Some(media) = self.media.as_ref() {
-                if let Err(error) = media.set_group_camera(camera_on) {
-                    Self::log(&format!(
-                        "incoming group camera state update failed: {error}"
-                    ));
-                }
-                if camera_on {
-                    if let Err(error) = media.send_group_video_quality_config() {
-                        Self::log(&format!("incoming group VidQualConfig failed: {error}"));
-                    }
-                }
-            }
-            self.request_local_camera_keyframe();
-            if let Some(media) = self.media.as_ref() {
-                if let Err(error) = media.refresh_group_camera() {
-                    Self::log(&format!("group camera refresh failed: {error}"));
+            if camera_on {
+                if let Err(error) = media.send_group_video_quality_config() {
+                    Self::log(&format!("incoming group VidQualConfig failed: {error}"));
                 }
             }
         }
-        self.group_send_join(0);
-        self.group_request_state();
-        self.group_broadcast(12098);
-        self.group_update_status();
+        self.request_local_camera_keyframe();
+        if let Some(media) = self.media.as_ref() {
+            if let Err(error) = media.refresh_group_camera() {
+                Self::log(&format!("group camera refresh failed: {error}"));
+            }
+        }
     }
 
     fn group_member_update(&mut self, uid: &str, update: GroupMember) {
@@ -3547,142 +3689,27 @@ impl EngineCore {
             .cloned()
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Member identity rekeying, placeholder folding and join side effects form one update."
-    )]
     fn group_member_update_inner(&mut self, uid: &str, mut update: GroupMember) {
-        let mut uid = uid.to_owned();
-        let (joined, rekeyed_invitee, request_video_uid) = {
-            let Some(group) = self.group.as_mut() else {
-                return;
-            };
-            // Setup failed/late teardown already owns the lifecycle. A stale
-            // media or roster join must not clear the failure deadline and
-            // leave the window stuck in the failed state forever.
-            if matches!(group.phase, GroupPhase::Failed | GroupPhase::Ended) {
-                return;
-            }
-            // A late roster/audio update can still name the invite placeholder
-            // after 12433 mapped it to an SFU UID. Write to the mapped entry,
-            // never resurrect the placeholder as a second tile.
-            if let Some(mapped) = group.member_id_aliases.get(&uid) {
-                let mapped = mapped.clone();
-                // A stale invite-placeholder update must not downgrade the
-                // mapped member from in-call back to ringing.
-                if matches!(update.state.as_str(), "calling" | "ringing")
-                    && group
-                        .members
-                        .get(&mapped)
-                        .is_some_and(|member| member.state == "incall")
-                {
-                    return;
-                }
-                uid = mapped;
-            }
-            let media_uid = uid.parse::<u32>().ok();
-            if uid == group.local_uid.to_string()
-                || media_uid == Some(group.share_screen_id)
-                || media_uid == Some(0)
-            {
-                return;
-            }
-
-            // Legacy _groupMember() moved the only outstanding invitee to the
-            // newly observed SFU UID. The Zalo group controls in live calls use
-            // that UID in fromId/userId, not the original invited account ID.
-            let mut rekeyed = false;
-            if group.role == GroupRole::Caller
-                && group.invited.len() == 1
-                && !group.members.contains_key(&uid)
-                && !group.member_id_aliases.contains_key(&group.invited[0])
-                && media_uid.is_some()
-            {
-                let invite_id = group.invited[0].clone();
-                if invite_id != uid {
-                    if let Some(invitee) = group.members.remove(&invite_id) {
-                        if matches!(invitee.state.as_str(), "calling" | "ringing") {
-                            if update.name.is_empty() {
-                                update.name.clone_from(&invitee.name);
-                            }
-                            if update.avatar.is_empty() {
-                                update.avatar = invitee.avatar;
-                            }
-                            group
-                                .member_id_aliases
-                                .insert(invite_id.clone(), uid.clone());
-                            group.pending_member_ids.retain(|id| id != &invite_id);
-                            group
-                                .pending_sfu_uids
-                                .retain(|pending| Some(*pending) != media_uid);
-                            if let Some(media_uid) = media_uid {
-                                group.observed_sfu_uids.insert(media_uid);
-                            }
-                            rekeyed = true;
-                        } else {
-                            group.members.insert(invite_id, invitee);
-                        }
-                    }
-                }
-            }
-
-            if fold_aliased_invite(group, &uid, &mut update) {
-                rekeyed = true;
-            }
-
-            let previous = group.members.get(&uid).map(|member| member.state.clone());
-
-            // State-only roster/audio events must retain identity metadata.
-            if let Some(existing) = group.members.get(&uid) {
-                if update.name.is_empty() {
-                    update.name.clone_from(&existing.name);
-                }
-                if update.avatar.is_empty() {
-                    update.avatar.clone_from(&existing.avatar);
-                }
-            }
-            if update.state == "left" {
-                group.pending_member_ids.retain(|id| id != &uid);
-                if let Some(media_uid) = media_uid {
-                    group
-                        .pending_sfu_uids
-                        .retain(|pending| *pending != media_uid);
-                    group.observed_sfu_uids.remove(&media_uid);
-                }
-            }
-            let member_state = update.state.clone();
-            let timed_out_key = uid.clone();
-            group.members.insert(uid.clone(), update);
-            if member_state == "disconnected" {
-                group
-                    .disconnected_since
-                    .entry(timed_out_key)
-                    .or_insert_with(Instant::now);
-            } else {
-                group.disconnected_since.remove(&timed_out_key);
-            }
-            let joined = group
-                .members
-                .get(&uid)
-                .is_some_and(|member| member.state == "incall")
-                && previous.as_deref() != Some("incall");
-            let request_video_uid = media_uid.filter(|_| {
-                group.phase == GroupPhase::Connected
-                    && group
-                        .members
-                        .get(&uid)
-                        .is_some_and(|member| member.state == "incall" && !member.cam_off)
-            });
-            (joined, rekeyed, request_video_uid)
+        let Some((joined, rekeyed, request_video_uid)) =
+            self.apply_group_member_update(uid, &mut update)
+        else {
+            return;
         };
-
-        if rekeyed_invitee {
+        if rekeyed {
             self.group_debug("single-invitee-rekeyed");
         }
         if let Some(uid) = request_video_uid {
             if let Some(media) = self.media.as_ref() {
                 if let Err(error) = media.request_group_video(uid) {
                     Self::log(&format!("group video subscribe for {uid} failed: {error}"));
+                }
+                // Ask for an IDR right away: the SFU may drop the first one
+                // because the decoder was not subscribed yet, and the
+                // periodic refresh is up to 2 s away.
+                if let Err(error) = media.request_peer_keyframe(Some(uid)) {
+                    Self::log(&format!(
+                        "group peer keyframe request for {uid} failed: {error}"
+                    ));
                 }
             }
         }
@@ -3697,6 +3724,144 @@ impl EngineCore {
             self.group_broadcast(12098);
         }
         self.group_update_status();
+    }
+
+    /// Legacy `_groupMember()` moved the only outstanding invitee to the newly
+    /// observed SFU UID. Zalo group controls in live calls use that UID in
+    /// fromId/userId, not the original invited account ID.
+    fn rekey_single_invitee(
+        group: &mut GroupCall,
+        uid: &str,
+        update: &mut GroupMember,
+        media_uid: Option<u32>,
+    ) -> bool {
+        if group.role != GroupRole::Caller
+            || group.invited.len() != 1
+            || group.members.contains_key(uid)
+            || group.member_id_aliases.contains_key(&group.invited[0])
+            || media_uid.is_none()
+        {
+            return false;
+        }
+        let invite_id = group.invited[0].clone();
+        if invite_id == uid {
+            return false;
+        }
+        let Some(invitee) = group.members.remove(&invite_id) else {
+            return false;
+        };
+        if !matches!(invitee.state.as_str(), "calling" | "ringing") {
+            group.members.insert(invite_id, invitee);
+            return false;
+        }
+        if update.name.is_empty() {
+            update.name.clone_from(&invitee.name);
+        }
+        if update.avatar.is_empty() {
+            update.avatar = invitee.avatar;
+        }
+        group
+            .member_id_aliases
+            .insert(invite_id.clone(), uid.to_owned());
+        group.pending_member_ids.retain(|id| id != &invite_id);
+        group
+            .pending_sfu_uids
+            .retain(|pending| Some(*pending) != media_uid);
+        if let Some(media_uid) = media_uid {
+            group.observed_sfu_uids.insert(media_uid);
+        }
+        true
+    }
+
+    /// Returns `(joined, rekeyed, video_uid)`; `None` means the update was
+    /// stale, self-referential, or arrived after the room finished.
+    fn apply_group_member_update(
+        &mut self,
+        uid: &str,
+        update: &mut GroupMember,
+    ) -> Option<(bool, bool, Option<u32>)> {
+        let mut uid = uid.to_owned();
+        let group = self.group.as_mut()?;
+        // Setup failed/late teardown already owns the lifecycle. A stale
+        // media or roster join must not clear the failure deadline and
+        // leave the window stuck in the failed state forever.
+        if matches!(group.phase, GroupPhase::Failed | GroupPhase::Ended) {
+            return None;
+        }
+        // A late roster/audio update can still name the invite placeholder
+        // after 12433 mapped it to an SFU UID. Write to the mapped entry,
+        // never resurrect the placeholder as a second tile.
+        if let Some(mapped) = group.member_id_aliases.get(&uid) {
+            let mapped = mapped.clone();
+            // A stale invite-placeholder update must not downgrade the
+            // mapped member from in-call back to ringing.
+            if matches!(update.state.as_str(), "calling" | "ringing")
+                && group
+                    .members
+                    .get(&mapped)
+                    .is_some_and(|member| member.state == "incall")
+            {
+                return None;
+            }
+            uid = mapped;
+        }
+        let media_uid = uid.parse::<u32>().ok();
+        if uid == group.local_uid.to_string()
+            || media_uid == Some(group.share_screen_id)
+            || media_uid == Some(0)
+        {
+            return None;
+        }
+
+        let mut rekeyed = Self::rekey_single_invitee(group, &uid, update, media_uid);
+        if fold_aliased_invite(group, &uid, update) {
+            rekeyed = true;
+        }
+
+        let previous = group.members.get(&uid).map(|member| member.state.clone());
+
+        // State-only roster/audio events must retain identity metadata.
+        if let Some(existing) = group.members.get(&uid) {
+            if update.name.is_empty() {
+                update.name.clone_from(&existing.name);
+            }
+            if update.avatar.is_empty() {
+                update.avatar.clone_from(&existing.avatar);
+            }
+        }
+        if update.state == "left" {
+            group.pending_member_ids.retain(|id| id != &uid);
+            if let Some(media_uid) = media_uid {
+                group
+                    .pending_sfu_uids
+                    .retain(|pending| *pending != media_uid);
+                group.observed_sfu_uids.remove(&media_uid);
+            }
+        }
+        let member_state = update.state.clone();
+        let timed_out_key = uid.clone();
+        group.members.insert(uid.clone(), update.clone());
+        if member_state == "disconnected" {
+            group
+                .disconnected_since
+                .entry(timed_out_key)
+                .or_insert_with(Instant::now);
+        } else {
+            group.disconnected_since.remove(&timed_out_key);
+        }
+        let joined = group
+            .members
+            .get(&uid)
+            .is_some_and(|member| member.state == "incall")
+            && previous.as_deref() != Some("incall");
+        let request_video_uid = media_uid.filter(|_| {
+            group.phase == GroupPhase::Connected
+                && group
+                    .members
+                    .get(&uid)
+                    .is_some_and(|member| member.state == "incall" && !member.cam_off)
+        });
+        Some((joined, rekeyed, request_video_uid))
     }
 
     /// Remember a real Zalo participant joining under their long account ID.
@@ -3949,10 +4114,31 @@ impl EngineCore {
                 Self::log(&format!("removed from group SFU room (reason {reason})"));
                 self.group_finish(0, status, false);
             }
-            GroupMediaEvent::ShareReady | GroupMediaEvent::ShareKeyframeRequested => {
+            GroupMediaEvent::ShareReady => {
                 crate::zcall_debug!(
                     "[zcall-engine] group share transport ready; requesting screen keyframe"
                 );
+                if let Some(screen) = self.screen.as_ref() {
+                    screen.request_keyframe();
+                }
+                // The first frame may already be parked; send it now instead
+                // of waiting for the next engine tick.
+                self.retry_pending_group_share();
+            }
+            GroupMediaEvent::ShareKeyframeRequested => {
+                crate::zcall_debug!(
+                    "[zcall-engine] group share keyframe requested; refreshing screen keyframe"
+                );
+                if let Some(screen) = self.screen.as_ref() {
+                    screen.request_keyframe();
+                }
+            }
+            GroupMediaEvent::LocalCameraRequested => {
+                Self::log("group member requested local camera layer; refreshing keyframe");
+                self.request_local_camera_keyframe_throttled();
+            }
+            GroupMediaEvent::LocalShareRequested => {
+                Self::log("group member requested local screen layer; refreshing keyframe");
                 if let Some(screen) = self.screen.as_ref() {
                     screen.request_keyframe();
                 }
@@ -3962,7 +4148,14 @@ impl EngineCore {
             GroupMediaEvent::AudioFault(kind) => self.on_audio_device_event(&kind, false),
             GroupMediaEvent::AudioRecovered(kind) => self.on_audio_device_event(&kind, true),
             GroupMediaEvent::NetworkStatus(state) => {
-                Self::log(&format!("group network status: {state}"));
+                let kind = self.call.as_ref().map_or("group", |call| {
+                    if call.kind == 3 {
+                        "video"
+                    } else {
+                        "voice"
+                    }
+                });
+                Self::log(&format!("media network status kind={kind} state={state}"));
                 self.ui_message(&json!({"type":"networkNotice","state":state}));
             }
             GroupMediaEvent::EarlyAudio(phase) => self.on_early_audio(phase),
@@ -4025,6 +4218,11 @@ impl EngineCore {
             if let Err(error) = media.request_group_video(uid) {
                 Self::log(&format!(
                     "group VidQualReq for video SSRC {uid} failed: {error}"
+                ));
+            }
+            if let Err(error) = media.request_peer_keyframe(Some(uid)) {
+                Self::log(&format!(
+                    "group peer keyframe request for {uid} failed: {error}"
                 ));
             }
         }
@@ -4163,10 +4361,6 @@ impl EngineCore {
         Self::log(&format!("group mute state set by the room: muted={muted}"));
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Incoming group control acts share one actor/member resolution pass."
-    )]
     fn group_control(&mut self, act: &str, data: &Value) {
         if act == "group_request" {
             self.group_incoming(data);
@@ -4197,28 +4391,36 @@ impl EngineCore {
             return;
         }
         if actor.who_is_local {
-            // A host-forced mute arrives as a targeted broadcast/state update.
-            if act == "group_broadcast" {
-                if number_at(data, "callState") == Some(4) {
-                    self.group_finish(0, "groupKicked", false);
-                    return;
-                }
-                if let Some(audio) = number_at(data, "audioState") {
-                    self.group_set_local_mute(audio == 1);
-                }
-            } else if act == "group_mute" {
-                self.group_set_local_mute(true);
-            } else if act == "group_unmute" {
-                self.group_set_local_mute(false);
-            }
+            self.handle_local_group_control(act, data);
             return;
         }
         if actor.who_is_zero {
             return;
         }
-        let Some(group) = self.group.as_ref() else {
+        self.apply_group_control_member(act, data, actor);
+    }
+
+    fn handle_local_group_control(&mut self, act: &str, data: &Value) {
+        // A host-forced mute arrives as a targeted broadcast/state update.
+        if act == "group_broadcast" {
+            if number_at(data, "callState") == Some(4) {
+                self.group_finish(0, "groupKicked", false);
+                return;
+            }
+            if let Some(audio) = number_at(data, "audioState") {
+                self.group_set_local_mute(audio == 1);
+            }
+        } else if act == "group_mute" {
+            self.group_set_local_mute(true);
+        } else if act == "group_unmute" {
+            self.group_set_local_mute(false);
+        }
+    }
+
+    fn apply_group_control_member(&mut self, act: &str, data: &Value, actor: GroupControlActor) {
+        if self.group.is_none() {
             return;
-        };
+        }
         let GroupControlActor {
             user_tag,
             from_tag,
@@ -4239,55 +4441,18 @@ impl EngineCore {
             return;
         }
         let camera_was_off = current.cam_off;
-        let mut next = current;
-        match act {
-            "group_broadcast" => {
-                next.state = group_member_state(number_at(data, "callState"), &next.state);
-                if let Some(audio_state) = number_at(data, "audioState") {
-                    next.muted = audio_state == 1;
-                }
-                if let Some(video_state) = number_at(data, "videoState") {
-                    next.cam_off = video_state == 1;
-                }
-            }
-            "group_reject" | "group_declined" | "group_refuse" => {
-                next.state = "declined".into();
-            }
-            "group_busy" => next.state = "busy".into(),
-            "group_not_pickup" | "group_no_answer" => next.state = "notPickup".into(),
-            "group_not_ringring" => next.state = "notRingring".into(),
-            "group_leave" | "group_leave_call" | "group_member_leave" => {
-                next.state = "left".into();
-            }
-            "group_disconnected" => next.state = "disconnected".into(),
-            "group_mute" => next.muted = true,
-            "group_unmute" => next.muted = false,
-            "group_answer" => {
-                next.state = "incall".into();
-                if let Some(audio_state) = number_at(data, "audioState") {
-                    next.muted = audio_state == 1;
-                }
-                if let Some(video_state) = number_at(data, "videoState") {
-                    next.cam_off = video_state == 1;
-                }
-            }
-            "group_ring_ring" => {
-                next.state = "ringing".into();
-                if let Some(audio_state) = number_at(data, "audioState") {
-                    next.muted = audio_state == 1;
-                }
-                if let Some(video_state) = number_at(data, "videoState") {
-                    next.cam_off = video_state == 1;
-                }
-            }
-            _ => return,
-        }
+        let Some(next) = group_member_control_state(act, data, current) else {
+            return;
+        };
         let joined = next.state == "incall";
         let camera_became_on =
             act == "group_broadcast" && who_uid != 0 && camera_was_off && !next.cam_off;
+        let selected = self.group.as_ref().map_or_else(
+            || "missing".into(),
+            |group| Self::group_debug_field(group, &key),
+        );
         self.group_debug(&format!(
-            "control act={act} userId={user_tag} fromId={from_tag} selected={} callState={:?} audioState={:?} videoState={:?} joined={joined} explicit_uid={:?}",
-            Self::group_debug_field(group, &key),
+            "control act={act} userId={user_tag} fromId={from_tag} selected={selected} callState={:?} audioState={:?} videoState={:?} joined={joined} explicit_uid={:?}",
             number_at(data, "callState"),
             number_at(data, "audioState"),
             number_at(data, "videoState"),
@@ -4392,7 +4557,6 @@ impl EngineCore {
         false
     }
 
-    #[allow(clippy::too_many_lines)]
     fn group_incoming(&mut self, data: &Value) {
         if self.call.is_some() || self.group.is_some() {
             self.reject_busy_group(data);
@@ -4406,7 +4570,6 @@ impl EngineCore {
             Self::log("late group invite for an ended call; ignored");
             return;
         }
-        let setting = parse_json_value(data.get("callSetting"));
         let call_type = u8::from(number_at(data, "callType") == Some(1));
         let local_uid = number_at(data, "receiverId")
             .and_then(|value| u32::try_from(value).ok())
@@ -4418,78 +4581,14 @@ impl EngineCore {
             Self::log("ignoring incoming group call without receiverId or hostCall");
             return;
         }
-        let mut members = HashMap::new();
-        if let Some(partners) = data.get("partnerInfo").and_then(Value::as_array) {
-            for partner in partners {
-                let uid = number_at(partner, "userId").unwrap_or(0).max(0) as u32;
-                if uid == 0 || uid == local_uid {
-                    continue;
-                }
-                members.insert(
-                    uid.to_string(),
-                    GroupMember {
-                        name: string_at(partner, "name").unwrap_or_default(),
-                        avatar: string_at(partner, "avatar").unwrap_or_default(),
-                        state: group_member_state(number_at(partner, "callState"), "ringing"),
-                        muted: number_at(partner, "audioState") == Some(1),
-                        cam_off: number_at(partner, "videoState") == Some(1),
-                    },
-                );
-            }
-        }
-        let interval = number_at(data, "interval").unwrap_or(10_000).max(1) as u64;
-        let ping_interval = if interval < 1000 {
-            Duration::from_millis(interval * 1000)
-        } else {
-            Duration::from_millis(interval)
-        };
-        let sess_id = string_at(&setting, "session")
-            .or_else(|| string_at(data, "session"))
-            .unwrap_or_default();
-        let servers = setting
-            .get("servers")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let group = GroupCall {
-            role: GroupRole::Callee,
-            phase: GroupPhase::Incoming,
-            call_id: incoming_id,
-            host_call,
-            group_id: number_at(data, "groupId").unwrap_or(0).max(0) as u32,
-            group_id_str: value_string(data.get("groupId")),
+        let group = build_incoming_group(
+            data,
+            incoming_id,
             local_uid,
+            host_call,
             call_type,
-            sess_id,
-            servers,
-            config: parse_json_value(setting.get("zrtcConfig")),
-            title: string_at(data, "groupName").unwrap_or_else(|| "Cuộc gọi nhóm".into()),
-            avatar: string_at(data, "groupAvatar").unwrap_or_default(),
-            max_users: number_at(data, "maxUsers")
-                .filter(|count| *count > 0)
-                .unwrap_or(8) as u32,
-            invited: Vec::new(),
-            members,
-            invite_by_uid: HashMap::new(),
-            member_id_aliases: HashMap::new(),
-            pending_member_ids: VecDeque::new(),
-            pending_sfu_uids: VecDeque::new(),
-            observed_sfu_uids: HashSet::new(),
-            deadline: Some(Instant::now() + RING_TIMEOUT),
-            started_at: None,
-            next_ping_at: None,
-            camera_state_reassert_at: None,
-            ping_interval,
-            audio: GroupAudioFlags::default(),
-            camera: GroupCameraFlags::default(),
-            flags: GroupCallFlags::default(),
-            share_screen_id: 0,
-            share_owner: 0,
-            share_name: String::new(),
-            share_avatar: String::new(),
-            share_last_frame_at: None,
-            disconnected_since: HashMap::new(),
-        };
+            &self.config,
+        );
         let call_id = group.call_id;
         let session = group.sess_id.clone();
         Self::log(&format!(
@@ -4582,6 +4681,26 @@ impl EngineCore {
     }
 
     fn tick_group_share_timeout(&mut self) {
+        // The share was announced but the room never answered with a share UID
+        // (lost signal). Stop the stream instead of encoding into nothing.
+        let unanswered = self.group.as_ref().is_some_and(|group| {
+            group.flags.sharing_screen
+                && group.share_screen_id == 0
+                && group
+                    .share_requested_at
+                    .is_some_and(|at| at.elapsed() >= GROUP_SHARE_ALLOCATION_TIMEOUT)
+        });
+        if unanswered {
+            Self::log("group share signal was not answered; stopping screen capture");
+            let request_id = self.screen_request_id.clone();
+            self.stop_screen_capture();
+            self.ui_message(&json!({
+                "type":"screenError",
+                "message":"Screen share was not accepted by the call",
+                "requestId":request_id
+            }));
+            return;
+        }
         // SFU media stops when the sharer's capture ends; 10s is the same
         // stall window used for a live video stream.
         let stale_owner = self.group.as_ref().and_then(|group| {
@@ -4911,6 +5030,7 @@ impl EngineCore {
                 .get("zrtc_config")
                 .or_else(|| params.get("zrtcConfig")),
         );
+        let media_config = self.config.effective(&media_config);
         let peer_id = string_at(data, "uidN")
             .or_else(|| data.get("uidN").map(|v| value_string(Some(v))))
             .unwrap_or_default();
@@ -4993,6 +5113,7 @@ impl EngineCore {
                     self.group_share_response(data);
                 }
             }
+            "12097" => self.group_ping_response(data),
             "405" | "409" => {
                 let Some(current_id) = self.call.as_ref().map(|call| call.id) else {
                     return;
@@ -5009,15 +5130,11 @@ impl EngineCore {
                 self.peer_ended("server-end");
             }
             "402" | "407" | "408" | "416" | "406" | "12006" | "12064" | "12043" | "12056"
-            | "12097" | "12436" | "12437" | "12438" | "12439" | "12446" | "12447" => {}
+            | "12436" | "12437" | "12438" | "12439" | "12446" | "12447" => {}
             other => Self::log(&format!("unhandled recvSignal {other}")),
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Relay negotiation, receive-only media start and the 416 signal form one transaction."
-    )]
     fn caller_init_answer(&mut self, data: &Value) {
         if !self.call.as_ref().is_some_and(|call| {
             call.role == CallRole::Caller
@@ -5025,10 +5142,31 @@ impl EngineCore {
         }) {
             return;
         }
+        let Some(answer) = self.apply_caller_answer(data) else {
+            return;
+        };
+        let Some(server) = self.prepare_caller_media(&answer) else {
+            self.ui_status("serverUnreachable", None);
+            self.hangup("no-server");
+            return;
+        };
+        if let Some(call) = self.call.as_mut() {
+            call.server = Some(server.clone());
+        }
+        // Start receive-only RTP before the callee answers. The shared media
+        // workers are upgraded to full duplex when connect_caller() runs.
+        if let Some(media) = self.media.as_ref() {
+            media.start_with_audio(false);
+        }
+        self.send_416(&answer, &server);
+        Self::log("call-v2 401 handled; sent 416");
+    }
+
+    fn apply_caller_answer(&mut self, data: &Value) -> Option<CallerAnswer> {
         if number_at(data, "status").unwrap_or(0) != 0 {
             self.ui_status("callFailed", None);
             self.finish(103, Some("callFailed"), true);
-            return;
+            return None;
         }
         let servers = data
             .get("servers")
@@ -5038,7 +5176,7 @@ impl EngineCore {
         if servers.is_empty() {
             self.ui_status("callFailed", None);
             self.finish(103, Some("callFailed"), true);
-            return;
+            return None;
         }
         let sess = string_at(data, "sessId")
             .or_else(|| string_at(data, "session"))
@@ -5052,6 +5190,7 @@ impl EngineCore {
             .unwrap_or(0);
         let media_config =
             parse_json_value(data.get("zrtc_config").or_else(|| data.get("zrtcConfig")));
+        let media_config = self.config.effective(&media_config);
         let call_id = self.call.as_ref().map_or(0, |c| c.id);
         let call_type = self.call.as_ref().map_or(1, |c| c.kind);
         if let Some(call) = self.call.as_mut() {
@@ -5067,18 +5206,30 @@ impl EngineCore {
             crate::logging::redact_bytes(sess.as_bytes()),
             media_config.as_object().map_or(0, serde_json::Map::len)
         ));
-        let addresses = parse_server_addresses(&servers);
-        let params = MediaSessionParams {
+        Some(CallerAnswer {
             call_id,
-            host_call: 0,
-            uid: local_uid,
+            call_type,
+            servers,
+            sess,
+            local_uid,
             peer_uid,
-            sess_id: sess.as_bytes().to_vec(),
+            media_config,
+        })
+    }
+
+    fn prepare_caller_media(&mut self, answer: &CallerAnswer) -> Option<Value> {
+        let addresses = parse_server_addresses(&answer.servers);
+        let params = MediaSessionParams {
+            call_id: answer.call_id,
+            host_call: 0,
+            uid: answer.local_uid,
+            peer_uid: answer.peer_uid,
+            sess_id: answer.sess.as_bytes().to_vec(),
             role: MediaRole::Caller,
             kind: MediaKind::OneToOne,
             send_udp: self.options.send_udp,
-            video_enabled: call_type == 3,
-            video_config: media_config,
+            video_enabled: answer.call_type == 3,
+            video_config: answer.media_config.clone(),
             p2p_candidates: Vec::new(),
         };
         let selected = match self.media.as_ref() {
@@ -5091,35 +5242,25 @@ impl EngineCore {
             },
             None => None,
         };
-        let selected_server = select_server(&servers, selected).or_else(|| {
+        let selected_server = select_server(&answer.servers, selected).or_else(|| {
             if self.options.send_udp {
                 None
             } else {
-                servers.first().cloned()
+                answer.servers.first().cloned()
             }
         });
-        if selected_server.is_none() {
-            self.ui_status("serverUnreachable", None);
-            self.hangup("no-server");
-            return;
-        }
-        let server = selected_server.unwrap_or_else(|| json!({}));
-        if let Some(call) = self.call.as_mut() {
-            call.server = Some(server.clone());
-        }
-        // Start receive-only RTP before the callee answers. The shared media
-        // workers are upgraded to full duplex when connect_caller() runs.
-        if let Some(media) = self.media.as_ref() {
-            media.start_with_audio(false);
-        }
+        selected_server
+    }
+
+    fn send_416(&mut self, answer: &CallerAnswer, server: &Value) {
         let p2p = self
             .media
             .as_ref()
             .map_or_default(|media| media.p2p_candidates(false));
-        let extend = extend_data(&server, call_type, false, &p2p, false);
+        let extend = extend_data(server, answer.call_type, false, &p2p, false);
         self.emit(json!({
             "type":"sendSignal","command":416,"data":{
-                "callId":call_id,
+                "callId":answer.call_id,
                 "calleeId":self.call.as_ref().map_or_default(|c| c.peer_id.clone()),
                 "codec":CODEC,
                 "extendData":json_cpp(&extend),
@@ -5129,10 +5270,9 @@ impl EngineCore {
                 "rtpAddress":server.get("rtpaddr").or_else(||server.get("rtp"))
                     .or_else(||server.get("rtpIPv6")).or_else(||server.get("rtpaddrIPv6"))
                     .cloned().unwrap_or(json!("")),
-                "session":sess
+                "session":answer.sess
             }
         }));
-        Self::log("call-v2 401 handled; sent 416");
     }
 
     fn connect_caller(&mut self, params: &Value) {
@@ -5193,10 +5333,6 @@ impl EngineCore {
         let _ = params;
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Relay negotiation, IPv6 fallback, media start and the 402 form one transaction."
-    )]
     fn answer_call(&mut self, camera_off: bool) {
         if !self
             .call
@@ -5207,63 +5343,32 @@ impl EngineCore {
         }
         // Match upstream's call timer origin: the callee starts counting when
         // the user answers, not after synchronous media preparation finishes.
-        let answer_started_at = Instant::now();
-        let (
-            call_id,
-            peer_id,
-            remote_media_uid,
-            local_uid,
-            sess,
-            server,
-            servers,
-            call_type,
-            p2p_candidates,
-            media_config,
-        ) = {
-            let c = self.call.as_ref().expect("checked above");
-            (
-                c.id,
-                c.peer_id.clone(),
-                c.peer_uid,
-                c.local_uid,
-                c.session_id.clone(),
-                c.server.clone().unwrap_or_else(|| json!({})),
-                c.servers.clone(),
-                c.kind,
-                c.p2p_candidates.clone(),
-                c.media_config.clone(),
-            )
-        };
-        if let Some(c) = self.call.as_mut() {
-            c.phase = CallPhase::Connecting;
-            c.deadline = None;
-            c.started_at = Some(answer_started_at);
-            if c.kind == 3 {
-                c.camera.on = !camera_off;
-            }
-        }
-        self.phase = CallPhase::Connecting;
+        let answer = self.begin_answer(camera_off, Instant::now());
         Self::log(&format!(
-            "answering call {call_id}: peer={}, local_uid={local_uid}, remote_media_uid={remote_media_uid}, type={call_type}, camera_off={camera_off}, servers={}, p2p_candidates={}, session={}",
-            crate::logging::redact(&peer_id),
-            servers.len(),
-            p2p_candidates.len(),
-            crate::logging::redact_bytes(sess.as_bytes())
+            "answering call {}: peer={}, local_uid={}, remote_media_uid={}, type={}, camera_off={camera_off}, servers={}, p2p_candidates={}, session={}",
+            answer.call_id,
+            crate::logging::redact(&answer.peer_id),
+            answer.local_uid,
+            answer.remote_media_uid,
+            answer.call_type,
+            answer.servers.len(),
+            answer.p2p_candidates.len(),
+            crate::logging::redact_bytes(answer.sess.as_bytes())
         ));
         self.emit(json!({"type":"request","command":"action","data":{"id":5}}));
-        let addresses = parse_server_addresses(&servers);
+        let addresses = parse_server_addresses(&answer.servers);
         let params = MediaSessionParams {
-            call_id,
+            call_id: answer.call_id,
             host_call: 0,
-            uid: local_uid,
-            peer_uid: remote_media_uid,
-            sess_id: sess.as_bytes().to_vec(),
+            uid: answer.local_uid,
+            peer_uid: answer.remote_media_uid,
+            sess_id: answer.sess.as_bytes().to_vec(),
             role: MediaRole::Callee,
             kind: MediaKind::OneToOne,
             send_udp: self.options.send_udp,
-            video_enabled: call_type == 3,
-            video_config: media_config,
-            p2p_candidates,
+            video_enabled: answer.call_type == 3,
+            video_config: answer.media_config.clone(),
+            p2p_candidates: answer.p2p_candidates.clone(),
         };
         let selected = match self.media.as_ref() {
             Some(media) => media.prepare(params, &addresses).ok().flatten(),
@@ -5271,36 +5376,70 @@ impl EngineCore {
         };
         if selected.is_none() && self.options.send_udp {
             self.emit(json!({"type":"sendSignal","command":402,"data":{
-                "callId":call_id,"callerId":peer_id,"codec":EMPTY_CODEC,"extendData":json_cpp(&json!({})),
-                "rtcpAddress":"","rtpAddress":"","session":sess,"status":3
+                "callId":answer.call_id,"callerId":answer.peer_id,"codec":EMPTY_CODEC,"extendData":json_cpp(&json!({})),
+                "rtcpAddress":"","rtpAddress":"","session":answer.sess,"status":3
             }}));
             self.finish(160, Some("serverUnreachable"), true);
             return;
         }
-        let chosen = select_server(&servers, selected).unwrap_or(server);
+        let chosen = select_server(&answer.servers, selected).unwrap_or(answer.server.clone());
         if let Some(c) = self.call.as_mut() {
             c.phase = CallPhase::InCall;
             c.server = Some(chosen.clone());
         }
         self.phase = CallPhase::InCall;
+        self.send_402(&answer, &chosen);
+        self.start_connected_call();
+    }
+
+    fn begin_answer(&mut self, camera_off: bool, started_at: Instant) -> AnsweredCall {
+        let c = self.call.as_ref().expect("checked above");
+        let answer = AnsweredCall {
+            call_id: c.id,
+            peer_id: c.peer_id.clone(),
+            remote_media_uid: c.peer_uid,
+            local_uid: c.local_uid,
+            sess: c.session_id.clone(),
+            server: c.server.clone().unwrap_or_else(|| json!({})),
+            servers: c.servers.clone(),
+            call_type: c.kind,
+            p2p_candidates: c.p2p_candidates.clone(),
+            media_config: c.media_config.clone(),
+        };
+        if let Some(c) = self.call.as_mut() {
+            c.phase = CallPhase::Connecting;
+            c.deadline = None;
+            c.started_at = Some(started_at);
+            if c.kind == 3 {
+                c.camera.on = !camera_off;
+            }
+        }
+        self.phase = CallPhase::Connecting;
+        answer
+    }
+
+    fn send_402(&mut self, answer: &AnsweredCall, server: &Value) {
         let p2p = self
             .media
             .as_ref()
             .map_or_default(|media| media.p2p_candidates(true));
-        let extend = extend_data(&chosen, call_type, true, &p2p, true);
+        let extend = extend_data(server, answer.call_type, true, &p2p, true);
         self.emit(json!({
             "type":"sendSignal","command":402,"data":{
-                "callId":call_id,"callerId":peer_id,"codec":CODEC,
+                "callId":answer.call_id,"callerId":answer.peer_id,"codec":CODEC,
                 "extendData":json_cpp(&extend),
-                "rtcpAddress":chosen.get("rtcpaddr").or_else(||chosen.get("rtcp"))
-                    .or_else(||chosen.get("rtcpIPv6")).or_else(||chosen.get("rtcpaddrIPv6"))
+                "rtcpAddress":server.get("rtcpaddr").or_else(||server.get("rtcp"))
+                    .or_else(||server.get("rtcpIPv6")).or_else(||server.get("rtcpaddrIPv6"))
                     .cloned().unwrap_or(json!("")),
-                "rtpAddress":chosen.get("rtpaddr").or_else(||chosen.get("rtp"))
-                    .or_else(||chosen.get("rtpIPv6")).or_else(||chosen.get("rtpaddrIPv6"))
+                "rtpAddress":server.get("rtpaddr").or_else(||server.get("rtp"))
+                    .or_else(||server.get("rtpIPv6")).or_else(||server.get("rtpaddrIPv6"))
                     .cloned().unwrap_or(json!("")),
-                "session":sess,"status":0
+                "session":answer.sess,"status":0
             }
         }));
+    }
+
+    fn start_connected_call(&mut self) {
         if let Some(media) = self.media.as_ref() {
             media.start();
             media.mark_media_connected();
@@ -5403,6 +5542,13 @@ impl EngineCore {
     }
 
     fn finish(&mut self, status: i32, close_code: Option<&str>, signals: bool) {
+        let (rx_total, tx_total) = self.media.as_ref().map_or_default(ZrtcMediaBackend::stats);
+        let (mic, speaker) = self
+            .media
+            .as_ref()
+            .map_or((None, None), ZrtcMediaBackend::selected_devices);
+        let camera_backend = self.camera.as_ref().map(CameraCapture::backend_name);
+        let rate_summary = self.media.as_ref().and_then(ZrtcMediaBackend::rate_summary);
         self.stop_camera_capture();
         self.stop_screen_capture();
         let Some(call) = self.call.take() else {
@@ -5415,18 +5561,12 @@ impl EngineCore {
         } else {
             0
         };
-        let (rx_total, tx_total) = self.media.as_ref().map_or_default(ZrtcMediaBackend::stats);
-        let (mic, speaker) = self
-            .media
-            .as_ref()
-            .map_or((None, None), ZrtcMediaBackend::selected_devices);
-        let camera_backend = self.camera.as_ref().map(CameraCapture::backend_name);
         if let Some(media) = self.media.as_ref() {
             media.stop();
         }
         // Device notices belong to this session; the next call re-probes.
         self.audio_faults = AudioFaults::default();
-        self.camera_error_reported = false;
+        self.flags.camera.error_reported = false;
         if signals {
             let outgoing_timeout = call.role == CallRole::Caller
                 && status == 103
@@ -5475,7 +5615,7 @@ impl EngineCore {
             self.ui_message(&json!({"type":"close","statusCode":if connected {"endedWithDuration"} else {"ended"},"statusParams":{"duration":duration}}));
         }
         Self::log(&format!(
-            "call {} finished (status {status}, close={:?}, role={:?}, type={}, connected={connected}, duration={duration}s, rx_audio={rx_total}, tx_audio={tx_total}, final_phase={:?}, mic={mic:?}, speaker={speaker:?}, camera={camera_backend:?})",
+            "call {} finished (status {status}, close={:?}, role={:?}, type={}, connected={connected}, duration={duration}s, rx_audio={rx_total}, tx_audio={tx_total}, final_phase={:?}, mic={mic:?}, speaker={speaker:?}, camera={camera_backend:?}, rate={rate_summary:?})",
             call.id,
             close_code,
             call.role,
@@ -5722,130 +5862,116 @@ impl EngineCore {
         true
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Screen-share start/stop validation and signalling form one UI transaction."
-    )]
     fn on_ui_screen_action(&mut self, action: &UiAction) -> bool {
         if !matches!(action.action.as_str(), "screen") {
             return false;
         }
-        if action.action.as_str() == "screen" {
-            if let Some(on) = action.on {
-                if on {
-                    let group_config = self
-                        .group
-                        .as_ref()
-                        .filter(|group| group.phase == GroupPhase::Connected)
-                        .map(|group| group.config.clone());
-                    let in_call = self
-                        .call
-                        .as_ref()
-                        .is_some_and(|call| call.phase == CallPhase::InCall && call.kind == 3);
-                    let audio_only_call = self
-                        .call
-                        .as_ref()
-                        .is_some_and(|call| call.phase == CallPhase::InCall && call.kind != 3);
-                    Self::log(&format!(
-                        "screen capture request received (video_call={in_call}, audio_only_call={audio_only_call}, group_call={})",
-                        group_config.is_some()
-                    ));
-                    let group_block = self.group.as_ref().and_then(|group| {
-                        if group.phase != GroupPhase::Connected {
-                            None
-                        } else if group.call_type == 0 {
-                            Some("Screen sharing requires a video call")
-                        } else if group.flags.sharing_screen
-                            || (group.share_screen_id != 0
-                                && group.share_screen_id != group.local_uid)
-                        {
-                            Some("Another participant is sharing their screen")
-                        } else {
-                            None
-                        }
-                    });
-                    if let Some(reason) = group_block {
-                        Self::log(&format!("screen capture rejected: {reason}"));
-                        self.ui_message(&json!({
-                            "type":"screenError",
-                            "message":reason,
-                            "requestId":action.request_id
-                        }));
-                    } else if audio_only_call && group_config.is_none() {
-                        Self::log("screen capture rejected: the call has no video");
-                        self.ui_message(&json!({
-                            "type":"screenError",
-                            "message":"Screen sharing requires a video call",
-                            "requestId":action.request_id
-                        }));
-                    } else if !in_call && group_config.is_none() {
-                        Self::log("screen capture rejected: no active video/group call");
-                        self.ui_message(&json!({
-                            "type":"screenError",
-                            "message":"Screen sharing requires an active call",
-                            "requestId":action.request_id
-                        }));
-                    } else {
-                        if self.screen.as_ref().is_some_and(ScreenCapture::is_finished) {
-                            self.screen.take();
-                        }
-                        if self.screen.as_ref().is_some_and(ScreenCapture::is_stopping) {
-                            // A user can retry while the cancelled portal
-                            // request is still closing its session. Queue the
-                            // latest request and start it after worker exit.
-                            self.screen_lifecycle.restart_pending = true;
-                            self.screen_restart_source.clone_from(&action.source);
-                            self.screen_restart_request_id
-                                .clone_from(&action.request_id);
-                            Self::log("queued screen-share retry until previous capture exits");
-                            return true;
-                        }
-                        if self.screen.is_some() {
-                            Self::log(
-                                "screen capture rejected: a capture worker is already active",
-                            );
-                            self.ui_message(&json!({
-                                "type":"screenError",
-                                "message":"Screen capture is already active",
-                                "requestId":action.request_id
-                            }));
-                            return true;
-                        }
-                        self.start_screen_capture(
-                            action.source.as_deref(),
-                            action.request_id.as_deref(),
-                        );
-                    }
-                } else {
-                    self.screen_lifecycle.restart_pending = false;
-                    self.screen_restart_source = None;
-                    self.screen_restart_request_id = None;
-                    let request_id = action
-                        .request_id
-                        .clone()
-                        .or_else(|| self.screen_request_id.clone());
-                    self.screen_lifecycle.stop_ack_pending = self.screen.is_some();
-                    self.stop_screen_capture();
-                    let call_data = self.call.as_mut().and_then(|call| {
-                        if !call.camera.sharing_screen {
-                            return None;
-                        }
-                        call.camera.sharing_screen = false;
-                        Some(json!({
-                            "callId":call.id,
-                            "status":0,
-                            "uidTo":call.peer_id
-                        }))
-                    });
-                    if let Some(data) = call_data {
-                        self.emit(json!({"type":"sendSignal","command":12064,"data":data}));
-                        self.restore_call_camera_after_screen_share();
-                    }
-                    self.ui_message(&json!({"type":"screenStopped","requestId":request_id}));
-                }
+        if let Some(on) = action.on {
+            if on {
+                self.start_screen_action(action);
+            } else {
+                self.stop_screen_action(action);
             }
         }
         true
+    }
+
+    fn start_screen_action(&mut self, action: &UiAction) {
+        let group_config = self
+            .group
+            .as_ref()
+            .filter(|group| group.phase == GroupPhase::Connected)
+            .map(|group| group.config.clone());
+        let in_call = self
+            .call
+            .as_ref()
+            .is_some_and(|call| call.phase == CallPhase::InCall && call.kind == 3);
+        let audio_only_call = self
+            .call
+            .as_ref()
+            .is_some_and(|call| call.phase == CallPhase::InCall && call.kind != 3);
+        Self::log(&format!(
+            "screen capture request received (video_call={in_call}, audio_only_call={audio_only_call}, group_call={})",
+            group_config.is_some()
+        ));
+        let group_block = self.group.as_ref().and_then(|group| {
+            if group.phase != GroupPhase::Connected {
+                None
+            } else if group.call_type == 0 {
+                Some("Screen sharing requires a video call")
+            } else if group.flags.sharing_screen
+                || (group.share_screen_id != 0 && group.share_screen_id != group.local_uid)
+            {
+                Some("Another participant is sharing their screen")
+            } else {
+                None
+            }
+        });
+        if let Some(reason) = group_block {
+            Self::log(&format!("screen capture rejected: {reason}"));
+            self.ui_message(&json!({
+                "type":"screenError",
+                "message":reason,
+                "requestId":action.request_id
+            }));
+            return;
+        }
+        if audio_only_call && group_config.is_none() {
+            Self::log("screen capture rejected: the call has no video");
+            self.ui_message(&json!({
+                "type":"screenError",
+                "message":"Screen sharing requires a video call",
+                "requestId":action.request_id
+            }));
+            return;
+        }
+        if !in_call && group_config.is_none() {
+            Self::log("screen capture rejected: no active video/group call");
+            self.ui_message(&json!({
+                "type":"screenError",
+                "message":"Screen sharing requires an active call",
+                "requestId":action.request_id
+            }));
+            return;
+        }
+        if self.screen.as_ref().is_some_and(ScreenCapture::is_finished) {
+            self.screen.take();
+        }
+        if self.screen.as_ref().is_some_and(ScreenCapture::is_stopping) {
+            // A user can retry while the cancelled portal request is still
+            // closing its session. Queue the latest request and start it after
+            // worker exit.
+            self.screen_lifecycle.restart_pending = true;
+            self.screen_restart_source.clone_from(&action.source);
+            self.screen_restart_request_id
+                .clone_from(&action.request_id);
+            Self::log("queued screen-share retry until previous capture exits");
+            return;
+        }
+        if self.screen.is_some() {
+            Self::log("screen capture rejected: a capture worker is already active");
+            self.ui_message(&json!({
+                "type":"screenError",
+                "message":"Screen capture is already active",
+                "requestId":action.request_id
+            }));
+            return;
+        }
+        self.start_screen_capture(action.source.as_deref(), action.request_id.as_deref());
+    }
+
+    fn stop_screen_action(&mut self, action: &UiAction) {
+        self.screen_lifecycle.restart_pending = false;
+        self.screen_restart_source = None;
+        self.screen_restart_request_id = None;
+        let request_id = action
+            .request_id
+            .clone()
+            .or_else(|| self.screen_request_id.clone());
+        self.screen_lifecycle.stop_ack_pending = self.screen.is_some();
+        self.stop_screen_capture();
+        self.end_call_screen_share();
+        self.ui_message(&json!({"type":"screenStopped","requestId":request_id}));
     }
 
     /// Native device changes go back to Zalo so its settings list follows.
@@ -6093,7 +6219,7 @@ impl EngineCore {
 
     fn start_camera_capture(this: &mut Self) -> bool {
         this.camera_tx_frames = 0;
-        this.camera_send_fail_logged = false;
+        this.flags.camera.send_fail_logged = false;
         this.camera_restart_after = None;
         let profile = this
             .media
@@ -6183,7 +6309,7 @@ impl EngineCore {
             }
             Err(error) => {
                 Self::log(&format!("camera startup worker could not start: {error}"));
-                this.camera_error_reported = true;
+                this.flags.camera.error_reported = true;
                 this.ui_message(&json!({"type":"cameraError","message":error.to_string()}));
                 false
             }
@@ -6227,6 +6353,26 @@ impl EngineCore {
         self.camera_state(camera_on);
     }
 
+    /// Stop the 1:1 share for the peer: clear the sharing bit, tell the peer to
+    /// drop the screen tile, then restore the camera the share replaced.
+    fn end_call_screen_share(&mut self) {
+        let notify_stop = self.call.as_mut().and_then(|call| {
+            let was_sharing = call.camera.sharing_screen;
+            call.camera.sharing_screen = false;
+            was_sharing.then(|| {
+                json!({
+                    "callId":call.id,
+                    "status":0,
+                    "uidTo":call.peer_id
+                })
+            })
+        });
+        if let Some(data) = notify_stop {
+            self.emit(json!({"type":"sendSignal","command":12064,"data":data}));
+            self.restore_call_camera_after_screen_share();
+        }
+    }
+
     fn restore_call_camera_after_screen_share(&mut self) {
         let restore_camera = self.call.as_ref().is_some_and(|call| call.camera.was_on);
         Self::log(&format!(
@@ -6256,19 +6402,27 @@ impl EngineCore {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Share start/stop arbitration, UID allocation and peer startup form one transaction."
-    )]
     fn group_share_response(&mut self, data: &Value) {
-        let Some(current_call_id) = self.group.as_ref().map(|group| group.call_id) else {
+        let Some(response) = self.parse_group_share_response(data) else {
             return;
         };
+        if response.status == Some(0) && !self.group_share_is_allocation(&response) {
+            self.stop_group_share(&response);
+            return;
+        }
+        if !self.group_share_start_allowed(&response) {
+            return;
+        }
+        self.start_group_share(&response);
+    }
+
+    fn parse_group_share_response(&mut self, data: &Value) -> Option<GroupShareResponse> {
+        let current_call_id = self.group.as_ref().map(|group| group.call_id)?;
         if number_at(data, "callId")
             .is_some_and(|id| u32::try_from(id).ok() != Some(current_call_id))
         {
             Self::log("ignoring group screen-share response for another call");
-            return;
+            return None;
         }
         let mut response = parse_json_value(data.get("data"));
         merge_object(&mut response, &parse_json_value(data.get("params")));
@@ -6284,7 +6438,7 @@ impl EngineCore {
                 media.note_debug_event("group share response without shareScreenId");
             }
             Self::log("group share response without shareScreenId");
-            return;
+            return None;
         }
         let status = number_at(&response, "status").or_else(|| number_at(data, "status"));
         let share_owner = number_at(&response, "userId")
@@ -6300,50 +6454,63 @@ impl EngineCore {
             .group
             .as_ref()
             .is_some_and(|group| group.flags.sharing_screen);
-        // Live SFUs answer the initial 12044 status=1 request with status=0
-        // and the newly allocated shareScreenId. Until we have a share ID this
-        // is allocation, not a stop; treating it as a stop leaves capture
-        // running with no share peer and drops every keyframe.
-        let local_allocation = status == Some(0)
-            && local_sharing
-            && self
-                .group
-                .as_ref()
-                .is_some_and(|group| group.share_screen_id == 0 && share_uid != group.local_uid);
-        if status == Some(0) && !local_allocation {
-            if let Some(media) = self.media.as_ref() {
-                media.set_group_share_remote_uid(0);
-            }
-            // The SFU can end the room's share (host moderation or a lost
-            // source). It addresses the share UID, which is ours while we
-            // share, so stop the local capture and tell the window instead of
-            // keeping an orphaned share running.
-            let local_share_stopped = local_sharing
-                && self.group.as_ref().is_some_and(|group| {
-                    share_uid == group.share_screen_id || share_uid == group.local_uid
-                });
-            if local_share_stopped {
-                let request_id = self.screen_request_id.clone();
-                Self::log("group screen share ended by the room");
-                self.stop_screen_capture();
-                self.ui_message(&json!({"type":"screenStopped","requestId":request_id}));
-            } else if let Some(group) = self.group.as_mut() {
-                if group.share_screen_id == share_uid {
-                    group.share_screen_id = 0;
-                    group.share_owner = 0;
-                    group.share_name.clear();
-                    group.share_avatar.clear();
-                    group.share_last_frame_at = None;
-                }
-                if let Some(media) = self.media.as_ref() {
-                    media.forget_group_video(share_uid);
-                }
-            }
-            self.group_update_status();
-            self.resubscribe_group_cameras();
-            return;
+        Some(GroupShareResponse {
+            share_uid,
+            status,
+            share_owner,
+            local_sharing,
+        })
+    }
+
+    /// Live SFUs answer the initial 12044 status=1 request with status=0 and
+    /// the newly allocated shareScreenId. Until we have a share ID this is
+    /// allocation, not a stop; treating it as a stop leaves capture running
+    /// with no share peer and drops every keyframe.
+    fn group_share_is_allocation(&self, response: &GroupShareResponse) -> bool {
+        response.status == Some(0)
+            && response.local_sharing
+            && self.group.as_ref().is_some_and(|group| {
+                group.share_screen_id == 0 && response.share_uid != group.local_uid
+            })
+    }
+
+    fn stop_group_share(&mut self, response: &GroupShareResponse) {
+        let share_uid = response.share_uid;
+        if let Some(media) = self.media.as_ref() {
+            media.set_group_share_remote_uid(0);
         }
-        if local_sharing {
+        // The SFU can end the room's share (host moderation or a lost source).
+        // It addresses the share UID, which is ours while we share, so stop the
+        // local capture and tell the window instead of keeping an orphaned
+        // share running.
+        let local_share_stopped = response.local_sharing
+            && self.group.as_ref().is_some_and(|group| {
+                share_uid == group.share_screen_id || share_uid == group.local_uid
+            });
+        if local_share_stopped {
+            let request_id = self.screen_request_id.clone();
+            Self::log("group screen share ended by the room");
+            self.stop_screen_capture();
+            self.ui_message(&json!({"type":"screenStopped","requestId":request_id}));
+        } else if let Some(group) = self.group.as_mut() {
+            if group.share_screen_id == share_uid {
+                group.share_screen_id = 0;
+                group.share_owner = 0;
+                group.share_name.clear();
+                group.share_avatar.clear();
+                group.share_last_frame_at = None;
+            }
+            if let Some(media) = self.media.as_ref() {
+                media.forget_group_video(share_uid);
+            }
+        }
+        self.group_update_status();
+        self.resubscribe_group_cameras();
+    }
+
+    fn group_share_start_allowed(&mut self, response: &GroupShareResponse) -> bool {
+        let share_uid = response.share_uid;
+        if response.local_sharing {
             let current = self.group.as_ref().map_or(0, |group| group.share_screen_id);
             if current != 0 && share_uid != current {
                 // One room, one sharer. A delayed start for another source
@@ -6351,7 +6518,7 @@ impl EngineCore {
                 Self::log(&format!(
                     "ignoring share start for {share_uid}; local share {current} is active"
                 ));
-                return;
+                return false;
             }
         } else if let Some(current) = self
             .group
@@ -6364,9 +6531,14 @@ impl EngineCore {
             Self::log(&format!(
                 "ignoring remote share start for {share_uid}; share {current} is active"
             ));
-            return;
+            return false;
         }
-        if !local_sharing {
+        true
+    }
+
+    fn start_group_share(&mut self, response: &GroupShareResponse) {
+        let share_uid = response.share_uid;
+        if !response.local_sharing {
             if let Some(media) = self.media.as_ref() {
                 media.set_group_share_remote_uid(share_uid);
                 // A remote share source is not a camera member, so it never
@@ -6386,10 +6558,12 @@ impl EngineCore {
             };
             let changed = group.share_screen_id != share_uid;
             group.share_screen_id = share_uid;
-            group.share_owner = if local_sharing {
+            group.share_requested_at = None;
+            group.share_owner = if response.local_sharing {
                 group.local_uid
             } else {
-                share_owner
+                response
+                    .share_owner
                     .filter(|uid| *uid != group.local_uid)
                     .unwrap_or(share_uid)
             };
@@ -6432,7 +6606,7 @@ impl EngineCore {
             }
             Self::log(&format!("group share peer {share_uid} requested"));
         }
-        if !local_sharing {
+        if !response.local_sharing {
             // Starting a remote share can make the SFU drop the sharer's
             // camera subscription. Re-request every camera that should still
             // be visible alongside the new screen tile.
@@ -6508,6 +6682,7 @@ impl EngineCore {
             group.share_name.clear();
             group.share_avatar.clear();
             group.share_last_frame_at = None;
+            group.share_requested_at = None;
             Some((stop_signal, restore_camera))
         });
 
@@ -6643,10 +6818,22 @@ impl EngineCore {
             "cameraWasOn":camera_was_on,
             "requestId":self.screen_request_id
         }));
-        Self::log("group screen capture started; waiting for first frame before announcing share");
+        // The portal chooser has returned and a frame is encoded, so the room
+        // can allocate the share UID now without announcing a phantom share.
+        self.request_group_share_signal();
+        Self::log("group screen capture ready; announcing share");
     }
 
     fn request_group_share_signal(&mut self) {
+        // Announce once per share: the capture status tick and the first frame
+        // both reach this path.
+        if !self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.flags.share_signal_pending)
+        {
+            return;
+        }
         let Some((call_id, host_call, local_uid, audio_state, video_state)) =
             self.group.as_ref().map(|group| {
                 (
@@ -6663,6 +6850,7 @@ impl EngineCore {
         let share_uid = self.group.as_ref().map_or(0, |group| group.share_screen_id);
         if let Some(group) = self.group.as_mut() {
             group.flags.share_signal_pending = false;
+            group.share_requested_at = Some(Instant::now());
         }
         self.emit(json!({
             "type":"sendSignal","command":12044,"data":{
@@ -6683,7 +6871,7 @@ impl EngineCore {
             ));
         }
         Self::log(&format!(
-            "screen share -> ON (group, announced after first frame, share_uid={}, request_id={:?})",
+            "screen share -> ON (group, announced at capture start, share_uid={}, request_id={:?})",
             self.group.as_ref().map_or(0, |group| group.share_screen_id),
             self.screen_request_id
         ));
@@ -6747,9 +6935,11 @@ impl EngineCore {
             self.screen_lifecycle.stop_ack_pending = false;
             self.screen_lifecycle.restart_pending = false;
             self.screen_lifecycle.first_frame_reported = false;
+            self.screen_lifecycle.ready_since = None;
         }
         self.screen_request_id = request_id.map(str::to_owned);
         self.screen_lifecycle.first_frame_reported = false;
+        self.screen_lifecycle.ready_since = None;
         let group_config = self
             .group
             .as_ref()
@@ -6785,20 +6975,24 @@ impl EngineCore {
             (_, value) => value.map(str::to_owned),
         };
         Self::log(&format!("starting screen capture: backend={}, source={:?}, request_id={:?}, call_phase={:?}, call_type={:?}", if x11_session {"x11"} else {"wayland-portal"}, source, request_id, self.call.as_ref().map(|call| call.phase), self.call.as_ref().map(|call| call.kind)));
-        let screen = if let Some(config) = group_config {
-            let bitrate = number_at(&config, "maxShrScreenBr")
-                .filter(|value| *value > 0)
-                .unwrap_or(1500) as u32
-                * 1000;
-            let max_short = std::env::var("ZCALL_SHARE_RES")
+        let group_share = group_config.is_some();
+        let media_config = group_config.unwrap_or_else(|| {
+            self.call
+                .as_ref()
+                .map_or(Value::Null, |call| call.media_config.clone())
+        });
+        let (fps, bitrate) =
+            screen_share_settings(&media_config, if group_share { 1500 } else { 1200 });
+        let max_short = if group_share {
+            std::env::var("ZCALL_SHARE_RES")
                 .ok()
                 .and_then(|value| value.parse::<u32>().ok())
                 .filter(|value| *value > 0)
-                .unwrap_or(720);
-            ScreenCapture::start_with_source(30, bitrate, max_short, source)
+                .unwrap_or(720)
         } else {
-            ScreenCapture::start_with_source(30, 1_200_000, 0, source)
+            0
         };
+        let screen = ScreenCapture::start_with_source(fps, bitrate, max_short, source);
         match screen {
             Ok(screen) => {
                 self.screen = Some(screen);
@@ -6806,6 +7000,9 @@ impl EngineCore {
                     "screen-capture worker spawned; notifying UI to compact after Rust acceptance",
                 );
                 self.ui_message(&json!({"type":"screenCaptureAccepted","requestId":request_id}));
+                // Never announce the group share here: the portal chooser is
+                // still open and a cancelled selection must not reach the room.
+                // The ready status (first encoded frame) activates the share.
             }
             Err(error) => {
                 Self::log(&format!("screen-capture worker spawn failed: {error}"));
@@ -6821,6 +7018,7 @@ impl EngineCore {
             self.screen_lifecycle.stop_ack_pending = true;
         }
         self.screen_lifecycle.restart_pending = false;
+        self.screen_lifecycle.ready_since = None;
         self.screen_restart_source = None;
         if self
             .group
@@ -7047,6 +7245,18 @@ fn deep_number_at(value: &Value, key: &str) -> Option<i64> {
     }
 }
 
+fn screen_share_settings(config: &Value, default_kbps: u32) -> (u32, u32) {
+    let bitrate = number_at(config, "maxShrScreenBr")
+        .filter(|value| *value > 0)
+        .and_then(|kbps| u32::try_from(kbps.saturating_mul(1000)).ok())
+        .unwrap_or_else(|| default_kbps.saturating_mul(1000));
+    let fps = number_at(config, "shrScreenFps")
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(30)
+        .clamp(15, 30);
+    (fps, bitrate)
+}
+
 fn parse_json_value(value: Option<&Value>) -> Value {
     match value {
         Some(Value::String(text)) => serde_json::from_str(text).unwrap_or_else(|_| json!({})),
@@ -7086,6 +7296,260 @@ fn fold_aliased_invite(group: &mut GroupCall, uid: &str, update: &mut GroupMembe
     }
     group.pending_member_ids.retain(|id| id != &invite_id);
     true
+}
+
+struct GroupShareResponse {
+    share_uid: u32,
+    status: Option<i64>,
+    share_owner: Option<u32>,
+    local_sharing: bool,
+}
+
+struct AnsweredCall {
+    call_id: u32,
+    peer_id: String,
+    remote_media_uid: u32,
+    local_uid: u32,
+    sess: String,
+    server: Value,
+    servers: Vec<Value>,
+    call_type: u8,
+    p2p_candidates: Vec<SocketAddr>,
+    media_config: Value,
+}
+
+struct CallerAnswer {
+    call_id: u32,
+    call_type: u8,
+    servers: Vec<Value>,
+    sess: String,
+    local_uid: u32,
+    peer_uid: u32,
+    media_config: Value,
+}
+
+fn build_incoming_group(
+    data: &Value,
+    incoming_id: u32,
+    local_uid: u32,
+    host_call: u32,
+    call_type: u8,
+    config: &crate::config::CallConfig,
+) -> GroupCall {
+    let setting = parse_json_value(data.get("callSetting"));
+    let mut members = HashMap::new();
+    if let Some(partners) = data.get("partnerInfo").and_then(Value::as_array) {
+        for partner in partners {
+            let uid = number_at(partner, "userId").unwrap_or(0).max(0) as u32;
+            if uid == 0 || uid == local_uid {
+                continue;
+            }
+            members.insert(
+                uid.to_string(),
+                GroupMember {
+                    name: string_at(partner, "name").unwrap_or_default(),
+                    avatar: string_at(partner, "avatar").unwrap_or_default(),
+                    state: group_member_state(number_at(partner, "callState"), "ringing"),
+                    muted: number_at(partner, "audioState") == Some(1),
+                    cam_off: number_at(partner, "videoState") == Some(1),
+                },
+            );
+        }
+    }
+    let interval = number_at(data, "interval").unwrap_or(10_000).max(1) as u64;
+    let ping_interval = if interval < 1000 {
+        Duration::from_millis(interval * 1000)
+    } else {
+        Duration::from_millis(interval)
+    };
+    let sess_id = string_at(&setting, "session")
+        .or_else(|| string_at(data, "session"))
+        .unwrap_or_default();
+    let servers = setting
+        .get("servers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    GroupCall {
+        role: GroupRole::Callee,
+        phase: GroupPhase::Incoming,
+        call_id: incoming_id,
+        host_call,
+        group_id: number_at(data, "groupId").unwrap_or(0).max(0) as u32,
+        group_id_str: value_string(data.get("groupId")),
+        local_uid,
+        call_type,
+        sess_id,
+        servers,
+        config: config.effective(&parse_json_value(setting.get("zrtcConfig"))),
+        title: string_at(data, "groupName").unwrap_or_else(|| "Cuộc gọi nhóm".into()),
+        avatar: string_at(data, "groupAvatar").unwrap_or_default(),
+        max_users: number_at(data, "maxUsers")
+            .filter(|count| *count > 0)
+            .unwrap_or(8) as u32,
+        invited: Vec::new(),
+        members,
+        invite_by_uid: HashMap::new(),
+        member_id_aliases: HashMap::new(),
+        pending_member_ids: VecDeque::new(),
+        pending_sfu_uids: VecDeque::new(),
+        observed_sfu_uids: HashSet::new(),
+        deadline: Some(Instant::now() + RING_TIMEOUT),
+        started_at: None,
+        next_ping_at: None,
+        ping_pending_since: None,
+        ping_misses: 0,
+        camera_state_reassert_at: None,
+        ping_interval,
+        audio: GroupAudioFlags::default(),
+        camera: GroupCameraFlags::default(),
+        flags: GroupCallFlags::default(),
+        share_screen_id: 0,
+        share_owner: 0,
+        share_name: String::new(),
+        share_avatar: String::new(),
+        share_last_frame_at: None,
+        share_requested_at: None,
+        disconnected_since: HashMap::new(),
+    }
+}
+
+fn group_member_control_state(
+    act: &str,
+    data: &Value,
+    mut next: GroupMember,
+) -> Option<GroupMember> {
+    match act {
+        "group_broadcast" => {
+            next.state = group_member_state(number_at(data, "callState"), &next.state);
+            apply_group_member_av(data, &mut next);
+        }
+        "group_reject" | "group_declined" | "group_refuse" => {
+            next.state = "declined".into();
+        }
+        "group_busy" => next.state = "busy".into(),
+        "group_not_pickup" | "group_no_answer" => next.state = "notPickup".into(),
+        "group_not_ringring" => next.state = "notRingring".into(),
+        "group_leave" | "group_leave_call" | "group_member_leave" => {
+            next.state = "left".into();
+        }
+        "group_disconnected" => next.state = "disconnected".into(),
+        "group_mute" => next.muted = true,
+        "group_unmute" => next.muted = false,
+        "group_answer" => {
+            next.state = "incall".into();
+            apply_group_member_av(data, &mut next);
+        }
+        "group_ring_ring" => {
+            next.state = "ringing".into();
+            apply_group_member_av(data, &mut next);
+        }
+        _ => return None,
+    }
+    Some(next)
+}
+
+fn apply_group_member_av(data: &Value, member: &mut GroupMember) {
+    if let Some(audio_state) = number_at(data, "audioState") {
+        member.muted = audio_state == 1;
+    }
+    if let Some(video_state) = number_at(data, "videoState") {
+        member.cam_off = video_state == 1;
+    }
+}
+
+fn group_hidden_anonymous(group: &GroupCall) -> HashSet<String> {
+    // Keep each original invite visible with the name/avatar supplied by Zalo.
+    // A ring control may expose only an SFU UID; until signalling supplies an
+    // authoritative Zalo-ID <-> SFU-UID pair, hide that anonymous UID rather
+    // than replacing a named invite with a blank tile. This deliberately avoids
+    // guessing identity from ring/roster order.
+    let mapped_sfu_uids = group
+        .member_id_aliases
+        .values()
+        .cloned()
+        .collect::<HashSet<_>>();
+    let pending_invite_count = group
+        .invited
+        .iter()
+        .filter(|invite| {
+            !group.member_id_aliases.contains_key(*invite)
+                && group.members.get(*invite).is_some_and(|member| {
+                    matches!(member.state.as_str(), "calling" | "ringing" | "incall")
+                })
+        })
+        .count();
+    group
+        .members
+        .iter()
+        .filter_map(|(key, member)| {
+            let uid = key.parse::<u32>().ok()?;
+            (uid != group.local_uid
+                && uid != group.share_screen_id
+                && !group.invited.iter().any(|invite| invite == key)
+                && !mapped_sfu_uids.contains(key)
+                && member.name.is_empty()
+                && member.avatar.is_empty())
+            .then_some(key.clone())
+        })
+        .take(pending_invite_count)
+        .collect()
+}
+
+fn group_invite_order(group: &GroupCall) -> HashMap<String, usize> {
+    group
+        .invited
+        .iter()
+        .enumerate()
+        .map(|(index, invite)| (invite.clone(), index))
+        .chain(
+            group
+                .member_id_aliases
+                .iter()
+                .filter_map(|(invite, mapped)| {
+                    group
+                        .invited
+                        .iter()
+                        .position(|id| id == invite)
+                        .map(|index| (mapped.clone(), index))
+                }),
+        )
+        .collect()
+}
+
+fn group_member_rows(group: &GroupCall, hidden: &HashSet<String>) -> Vec<(String, Value)> {
+    group
+        .members
+        .iter()
+        .filter(|(uid, member)| {
+            matches!(
+                member.state.as_str(),
+                "calling"
+                    | "ringing"
+                    | "incall"
+                    | "busy"
+                    | "declined"
+                    | "notPickup"
+                    | "notRingring"
+                    | "disconnected"
+            ) && !hidden.contains(*uid)
+                && !group.member_id_aliases.contains_key(*uid)
+        })
+        .map(|(uid, member)| {
+            (
+                uid.clone(),
+                json!({
+                    "src":uid,
+                    "name":member.name,
+                    "avatar":member.avatar,
+                    "muted":member.muted,
+                    "camOff":member.cam_off,
+                    "sharing":group.share_owner == uid.parse::<u32>().ok().unwrap_or(0),
+                    "state":member.state
+                }),
+            )
+        })
+        .collect()
 }
 
 fn group_member_state(value: Option<i64>, fallback: &str) -> String {

@@ -224,6 +224,12 @@ fn zalo_device_updates_preserve_backend_preferences() {
         prefs.camera.is_none(),
         "Zalo's default camera must clear a stale explicit choice"
     );
+
+    apply_zalo_device_config(&mut prefs, &json!({ "defaultVidDevice": { "id": "" } }));
+    assert!(
+        prefs.camera.is_none(),
+        "an empty camera id must not be pinned as an explicit choice"
+    );
 }
 
 #[test]
@@ -246,6 +252,36 @@ fn preferred_device_uses_explicit_then_default_then_first_available() {
         "first"
     );
     assert!(preferred_device(&[], "missing", "missing").is_none());
+}
+
+#[test]
+fn camera_selection_falls_back_to_the_first_usable_camera() {
+    let cameras = vec![
+        json!({"id":"/dev/video0","label":"HD Webcam"}),
+        json!({"id":"/dev/video2","label":"USB Cam"}),
+    ];
+    let id = |value: Option<&Value>| {
+        value
+            .and_then(|camera| camera["id"].as_str())
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        id(selected_camera(&cameras, Some("/dev/video2"))).as_deref(),
+        Some("/dev/video2")
+    );
+    assert_eq!(
+        id(selected_camera(&cameras, Some("/dev/video9"))).as_deref(),
+        Some("/dev/video0")
+    );
+    assert_eq!(
+        id(selected_camera(&cameras, Some(""))).as_deref(),
+        Some("/dev/video0")
+    );
+    assert_eq!(
+        id(selected_camera(&cameras, None)).as_deref(),
+        Some("/dev/video0")
+    );
+    assert!(selected_camera(&[], Some("/dev/video0")).is_none());
 }
 
 #[test]

@@ -50,23 +50,17 @@ impl MicLeveler {
         }
     }
 
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "metrics/percent; precision below 2^52 is irrelevant"
-    )]
     pub fn compute_level_db(samples: &[i16]) -> f32 {
         if samples.is_empty() {
             return -120.0;
         }
         let sum_sq: f64 = samples.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
-        let rms = (sum_sq / samples.len() as f64).sqrt().max(1.0);
+        let rms = (sum_sq / f64::from(u32::try_from(samples.len()).unwrap_or(u32::MAX)))
+            .sqrt()
+            .max(1.0);
         20.0 * (rms / 32768.0).log10() as f32
     }
 
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "metrics/percent; precision below 2^52 is irrelevant"
-    )]
     pub fn process(&mut self, samples: &mut [i16]) {
         if samples.is_empty() {
             return;
@@ -151,7 +145,7 @@ impl MicLeveler {
             .unwrap_or(0);
 
         if peak > 0 {
-            let lim = 32000.0 / peak as f32;
+            let lim = 32000.0 / (f64::from(peak) as f32);
             g = g.min(lim);
             g0 = g0.min(lim);
         }
@@ -162,9 +156,9 @@ impl MicLeveler {
             return;
         }
 
-        let step = (g - g0) / n_samples as f32;
+        let step = (g - g0) / len_f32(n_samples);
         for (i, s) in samples.iter_mut().enumerate() {
-            let factor = step.mul_add((i + 1) as f32, g0);
+            let factor = step.mul_add(len_f32(i + 1), g0);
             let val = (f32::from(*s) * factor).round() as i32;
             *s = val.clamp(-32768, 32767) as i16;
         }
@@ -185,3 +179,7 @@ impl MicLeveler {
 #[cfg(test)]
 #[path = "../tests/audio/leveler.rs"]
 mod tests;
+
+fn len_f32(len: usize) -> f32 {
+    f64::from(u32::try_from(len).unwrap_or(u32::MAX)) as f32
+}

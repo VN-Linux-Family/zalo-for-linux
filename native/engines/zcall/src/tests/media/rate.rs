@@ -17,6 +17,14 @@ fn uses_default_ladder_when_server_profiles_do_not_fit() {
 }
 
 #[test]
+fn min_bitrate_filters_the_default_ladder() {
+    let controller = SendRateController::new(&json!({"minBitrate":400,"maxBitrate":800}), 1);
+    assert_eq!(controller.rung_count(), 2);
+    assert!(controller.profile().bitrate >= 400_000);
+    assert!(controller.profile().bitrate <= 800_000);
+}
+
+#[test]
 fn steps_down_on_loss_and_requires_four_clean_feedback_windows_to_step_up() {
     let mut controller = SendRateController::new(&json!({"startupBitrate":500}), 10);
     let twcc = TwccFeedback {

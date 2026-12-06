@@ -4,6 +4,19 @@ use super::codec::OpusDecoder;
 use std::collections::{BTreeMap, VecDeque};
 
 const MAX_OPUS_FRAME_SAMPLES: usize = 1920; // 120 ms at 16 kHz (maximum Opus packet duration)
+const DEFAULT_JITTER_FRAMES: usize = 10;
+
+/// Jitter depth in 20 ms frames from `maxAudioDelayMs`/`audioJitterMax`.
+#[must_use]
+pub fn jitter_depth_frames(config: &serde_json::Value) -> usize {
+    let cap_ms = ["maxAudioDelayMs", "audioJitterMax"]
+        .iter()
+        .find_map(|key| config.get(*key).and_then(serde_json::Value::as_i64))
+        .filter(|value| *value > 0)
+        .unwrap_or(200);
+    let frames = cap_ms.saturating_add(19) / 20;
+    usize::try_from(frames.clamp(3, 100)).unwrap_or(DEFAULT_JITTER_FRAMES)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JitterState {
@@ -68,7 +81,6 @@ impl JitterBuffer {
         self.queue.len()
     }
 
-    #[allow(dead_code)]
     #[must_use]
     pub const fn state(&self) -> JitterState {
         self.state
@@ -311,7 +323,6 @@ impl JitterBuffer {
         }
     }
 
-    #[allow(dead_code)]
     #[must_use]
     pub fn is_ready(&self) -> bool {
         self.queue.len() >= self.min_target

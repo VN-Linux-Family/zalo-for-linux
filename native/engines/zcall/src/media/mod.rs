@@ -31,15 +31,16 @@ use crate::media::rate::{max_reported_loss, RateTotals, SendRateController, Vide
 use crate::protocol::group::{
     build_group_init_zrtp_packet, build_group_video_quality_config,
     build_group_video_quality_request, build_share_init_zrtp_packet, build_share_zavi_ping_packet,
-    group_video_plan as parse_group_video_plan, parse_room_updated, select_group_video_quality,
-    GroupInitLayout, GroupVideoLayer, GroupVideoPlan, GroupVideoQualityRequest,
+    group_video_plan as parse_group_video_plan, parse_group_video_quality_request,
+    parse_room_updated, select_group_video_quality, GroupInitLayout, GroupVideoLayer,
+    GroupVideoPlan, GroupVideoQualityRequest,
 };
 use crate::protocol::rtcp::{
     build_nack_many, build_tmmbn, NackFeedback, NackTracker, RtcpEvents, RtcpFeedback, Tmmbr,
 };
 use crate::protocol::rtp::{
     build_audio_rtp_header, build_group_audio_rtp_header, build_group_video_rtp_header,
-    parse_rfc6464_audio_level,
+    parse_rfc6464_audio_level, GroupVideoHeader,
 };
 
 use crate::protocol::zrtp::{
@@ -319,11 +320,7 @@ fn playout_has_frame(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The playout worker receives its independent shared state explicitly at thread creation."
-)]
-fn spawn_playout_worker(
+struct PlayoutWorker {
     running: Arc<AtomicBool>,
     audio_enabled: Arc<AtomicBool>,
     devices: Arc<Mutex<(Option<String>, Option<String>)>>,
@@ -336,7 +333,68 @@ fn spawn_playout_worker(
     far_active: Arc<AtomicBool>,
     mic_volume: Arc<AtomicU8>,
     media_events: Arc<Mutex<VecDeque<GroupMediaEvent>>>,
-) {
+}
+
+struct PlayoutDeviceRefresh<'a> {
+    player: &'a mut Option<AudioPlayer>,
+    speaker_device: &'a mut Option<String>,
+    devices: &'a Arc<Mutex<(Option<String>, Option<String>)>>,
+    speaker_fault_reported: &'a mut bool,
+    active_generation: &'a mut u64,
+    non_blocking_streak: &'a mut u32,
+    last_reopen: &'a mut Instant,
+    media_events: &'a Arc<Mutex<VecDeque<GroupMediaEvent>>>,
+    generation: u64,
+}
+
+fn refresh_playout_device(context: PlayoutDeviceRefresh<'_>) {
+    let PlayoutDeviceRefresh {
+        player,
+        speaker_device,
+        devices,
+        speaker_fault_reported,
+        active_generation,
+        non_blocking_streak,
+        last_reopen,
+        media_events,
+        generation,
+    } = context;
+    *speaker_device = devices.lock().map_or(None, |devices| devices.1.clone());
+    *player = open_playback_device(
+        speaker_device.as_deref(),
+        media_events,
+        speaker_fault_reported,
+    );
+    if player.is_none() && speaker_device.is_some() {
+        crate::zcall_log!(
+            "[zcall-media] selected speaker unavailable; falling back to the default"
+        );
+        *speaker_device = None;
+        if let Ok(mut devices) = devices.lock() {
+            devices.1 = None;
+        }
+        *player = open_playback_device(None, media_events, speaker_fault_reported);
+    }
+    *active_generation = generation;
+    *non_blocking_streak = 0;
+    *last_reopen = Instant::now();
+}
+
+fn spawn_playout_worker(worker: PlayoutWorker) {
+    let PlayoutWorker {
+        running,
+        audio_enabled,
+        devices,
+        device_generation,
+        speaker_off,
+        params,
+        jitter_buffer,
+        group_audio,
+        apm,
+        far_active,
+        mic_volume,
+        media_events,
+    } = worker;
     let _ = thread::Builder::new()
         .name("zcall-playout".into())
         .spawn(move || {
@@ -366,26 +424,17 @@ fn spawn_playout_worker(
                 let loop_start = Instant::now();
                 let generation = device_generation.load(Ordering::Acquire);
                 if generation != active_generation {
-                    speaker_device = devices.lock().map_or(None, |devices| devices.1.clone());
-                    player = open_playback_device(
-                        speaker_device.as_deref(),
-                        &media_events,
-                        &mut speaker_fault_reported,
-                    );
-                    if player.is_none() && speaker_device.is_some() {
-                        crate::zcall_log!(
-                            "[zcall-media] selected speaker unavailable; falling back to the default"
-                        );
-                        speaker_device = None;
-                        if let Ok(mut devices) = devices.lock() {
-                            devices.1 = None;
-                        }
-                        player =
-                            open_playback_device(None, &media_events, &mut speaker_fault_reported);
-                    }
-                    active_generation = generation;
-                    non_blocking_streak = 0;
-                    last_reopen = Instant::now();
+                    refresh_playout_device(PlayoutDeviceRefresh {
+                        player: &mut player,
+                        speaker_device: &mut speaker_device,
+                        devices: &devices,
+                        speaker_fault_reported: &mut speaker_fault_reported,
+                        active_generation: &mut active_generation,
+                        non_blocking_streak: &mut non_blocking_streak,
+                        last_reopen: &mut last_reopen,
+                        media_events: &media_events,
+                        generation,
+                    });
                 }
 
                 reopen_playback_if_needed(
@@ -435,16 +484,20 @@ fn spawn_playout_worker(
                     &mut max_write_ms,
                 );
 
-                // pa_simple_write follows the device's hardware clock. Sleep only
-                // when no device is available or a virtual sink returns immediately.
-                if !write_ok || non_blocking_streak > 6 {
-                    let elapsed = loop_start.elapsed();
-                    if elapsed < tick {
-                        thread::sleep(tick.checked_sub(elapsed).unwrap());
-                    }
-                }
+                pace_playout(loop_start, write_ok, non_blocking_streak, tick);
             }
         });
+}
+
+// pa_simple_write follows the device's hardware clock. Sleep only when no
+// device is available or a virtual sink returns immediately.
+fn pace_playout(loop_start: Instant, write_ok: bool, non_blocking_streak: u32, tick: Duration) {
+    if !write_ok || non_blocking_streak > 6 {
+        let elapsed = loop_start.elapsed();
+        if elapsed < tick {
+            thread::sleep(tick.checked_sub(elapsed).unwrap());
+        }
+    }
 }
 
 fn ring_ping_interval() -> Duration {
@@ -1268,6 +1321,8 @@ pub enum GroupMediaEvent {
     ShareReady,
     ShareKeyframeRequested,
     ShareFailed(String),
+    LocalCameraRequested,
+    LocalShareRequested,
     MemberAudio(u32),
     MemberVideo(u32),
     MemberSpeaking(u32, bool),
@@ -1275,6 +1330,31 @@ pub enum GroupMediaEvent {
     AudioRecovered(String),
     NetworkStatus(&'static str),
     EarlyAudio(&'static str),
+}
+
+/// Turn an SFU-relayed cmd 32/subCmd 0x0d request into events for the layers
+/// this member publishes. `0xff` means "drop this layer" and never asks for a
+/// keyframe.
+fn local_layer_request_events(
+    packet: &[u8],
+    local_uid: Option<u32>,
+    share_uid: Option<u32>,
+) -> Vec<GroupMediaEvent> {
+    let Some((_sender, entries)) = parse_group_video_quality_request(packet) else {
+        return Vec::new();
+    };
+    let mut events = Vec::new();
+    for entry in entries {
+        if entry.quality_id == 0xff {
+            continue;
+        }
+        if Some(entry.uid) == local_uid {
+            events.push(GroupMediaEvent::LocalCameraRequested);
+        } else if Some(entry.uid) == share_uid {
+            events.push(GroupMediaEvent::LocalShareRequested);
+        }
+    }
+    events
 }
 
 const SPEAK_DBOV: u8 = 50;
@@ -1487,6 +1567,8 @@ struct AudioTransmitResources {
     tx_mic_volume: Arc<AtomicU8>,
     tx_mic_volume_dirty: Arc<AtomicBool>,
     tx_mic_manual: Arc<AtomicBool>,
+    tx_agc_enabled: bool,
+    tx_opus: crate::audio::codec::OpusOptions,
     tx_pending_mic_volume: Arc<Mutex<Option<u8>>>,
     tx_mic_level: Arc<AtomicU8>,
     tx_mic_level_dirty: Arc<AtomicBool>,
@@ -1545,15 +1627,17 @@ impl AudioTransmitWorker {
                 );
         clip_guard.initialize_device();
         let leveler = MicLeveler::new(Some(resources.tx_far_active.clone()));
-        let mic_gain_enabled = std::env::var("ZCALL_MIC_GAIN").map_or(true, |value| value != "0");
+        let mic_gain_enabled =
+            std::env::var("ZCALL_MIC_GAIN").map_or(resources.tx_agc_enabled, |value| value != "0");
         let last_volume_reported = resources.tx_mic_volume.load(Ordering::Relaxed);
-        let encoder = match OpusEncoder::new(SAMPLE_RATE.cast_signed(), 1, 32000) {
-            Ok(encoder) => Some(encoder),
-            Err(err) => {
-                crate::zcall_log!("[zcall-media] Opus encoder unavailable: {err}");
-                None
-            }
-        };
+        let encoder =
+            match OpusEncoder::with_options(SAMPLE_RATE.cast_signed(), 1, resources.tx_opus) {
+                Ok(encoder) => Some(encoder),
+                Err(err) => {
+                    crate::zcall_log!("[zcall-media] Opus encoder unavailable: {err}");
+                    None
+                }
+            };
         Self {
             resources,
             recorder: None,
@@ -1674,157 +1758,175 @@ impl AudioTransmitWorker {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Device switching, reopen, fallback and ClipGuard state form one capture transaction."
-    )]
     fn refresh_microphone(&mut self) {
         let device_generation = self.resources.tx_device_generation.load(Ordering::Acquire);
         if device_generation != self.active_device_generation {
-            let mut microphone = self
-                .resources
-                .tx_devices
-                .lock()
-                .map_or(None, |devices| devices.0.clone());
-            let audio_enabled = self.resources.tx_audio_enabled.load(Ordering::Acquire);
-            let try_open = |selected: Option<&str>| {
-                if audio_enabled {
-                    AudioRecorder::new(selected).map(Some)
-                } else if pulse_get_source_info(selected).is_some() {
-                    Ok(None)
-                } else {
-                    Err("selected microphone source could not be resolved".to_owned())
-                }
-            };
-            let mut switch_result = try_open(microphone.as_deref());
-            if switch_result.is_err() && microphone.is_some() {
-                // The selected microphone was unplugged. Follow the system
-                // default for this call instead of retrying a dead device.
-                crate::zcall_log!(
-                    "[zcall-media] selected microphone unavailable; falling back to the default"
-                );
-                microphone = None;
-                switch_result = try_open(None);
-                if switch_result.is_ok() {
-                    if let Ok(mut devices) = self.resources.tx_devices.lock() {
-                        devices.0 = None;
-                    }
-                }
-            }
+            self.switch_microphone(device_generation);
+        }
+        self.reopen_microphone_if_lost();
+        self.reopen_microphone_after_os_volume_sync();
+    }
 
-            match switch_result {
-                Ok(new_recorder) => {
-                    self.recorder = new_recorder;
-                    if let Some(recorder) = self.recorder.as_ref() {
-                        crate::zcall_log!(
-                            "[zcall-media] microphone active: device={microphone:?}, backend={}",
-                            recorder.backend_name()
-                        );
-                    }
-                    if audio_enabled {
-                        // The capture stream must exist before normalizing its
-                        // source-output volume/mute state in PulseAudio/PipeWire.
-                        pulse_normalize_own_stream();
-                    }
-                    if microphone != self.guard_device {
-                        self.clip_guard.set_device(microphone.clone());
-                        self.clip_guard.initialize_device();
-                        self.guard_device = microphone;
-                        self.resources.tx_mic_manual.store(false, Ordering::Release);
-                        self.leveler = MicLeveler::new(Some(self.resources.tx_far_active.clone()));
-                        self.last_volume_reported =
-                            self.resources.tx_mic_volume.load(Ordering::Relaxed);
-                        self.resources
-                            .tx_mic_volume_dirty
-                            .store(true, Ordering::Release);
-                    }
-                    if audio_enabled {
-                        self.report_mic_recovered();
-                    } else {
-                        self.mic_fault_reported = false;
-                    }
-                }
-                Err(error) => {
-                    crate::zcall_log!(
-                        "[zcall-media] microphone switch rejected; keeping previous device: {error}"
-                    );
-                    // Roll back an explicit request; a failed default has
-                    // nothing to roll back to.
-                    if microphone.is_some() {
-                        if let Ok(mut devices) = self.resources.tx_devices.lock() {
-                            devices.0.clone_from(&self.guard_device);
-                        }
-                    }
-                    if !self.mic_fault_reported {
-                        if let Ok(mut events) = self.resources.tx_media_events.lock() {
-                            events.push_back(GroupMediaEvent::AudioFault("mic".into()));
-                        }
-                        self.mic_fault_reported = true;
-                    }
-                }
+    fn switch_microphone(&mut self, device_generation: u64) {
+        let mut microphone = self
+            .resources
+            .tx_devices
+            .lock()
+            .map_or(None, |devices| devices.0.clone());
+        let audio_enabled = self.resources.tx_audio_enabled.load(Ordering::Acquire);
+        let try_open = |selected: Option<&str>| {
+            if audio_enabled {
+                AudioRecorder::new(selected).map(Some)
+            } else if pulse_get_source_info(selected).is_some() {
+                Ok(None)
+            } else {
+                Err("selected microphone source could not be resolved".to_owned())
             }
-            self.active_device_generation = device_generation;
-            self.last_mic_reopen = Instant::now();
-        }
-        if self.recorder.is_none()
-            && self.resources.tx_audio_enabled.load(Ordering::Acquire)
-            && self.last_mic_reopen.elapsed() >= Duration::from_millis(500)
-        {
-            self.last_mic_reopen = Instant::now();
-            let microphone = self
-                .resources
-                .tx_devices
-                .lock()
-                .map_or(None, |devices| devices.0.clone());
-            match AudioRecorder::new(microphone.as_deref()) {
-                Ok(reopened) => {
-                    crate::zcall_log!(
-                        "[zcall-media] microphone recovered: device={microphone:?}, backend={}",
-                        reopened.backend_name()
-                    );
-                    self.recorder = Some(reopened);
-                    pulse_normalize_own_stream();
-                    self.report_mic_recovered();
-                }
-                Err(error) => {
-                    if microphone.is_some() {
-                        crate::zcall_log!(
-                            "[zcall-media] selected microphone unavailable; falling back to the default: {error}"
-                        );
-                        if let Ok(mut devices) = self.resources.tx_devices.lock() {
-                            devices.0 = None;
-                        }
-                        self.resources
-                            .tx_device_generation
-                            .fetch_add(1, Ordering::AcqRel);
-                    } else {
-                        if !self.mic_fault_reported {
-                            if let Ok(mut events) = self.resources.tx_media_events.lock() {
-                                events.push_back(GroupMediaEvent::AudioFault("mic".into()));
-                            }
-                            self.mic_fault_reported = true;
-                        }
-                        crate::zcall_log!("[zcall-media] Pulse microphone reopen failed: {error}");
-                    }
+        };
+        let mut switch_result = try_open(microphone.as_deref());
+        if switch_result.is_err() && microphone.is_some() {
+            // The selected microphone was unplugged. Follow the system
+            // default for this call instead of retrying a dead device.
+            crate::zcall_log!(
+                "[zcall-media] selected microphone unavailable; falling back to the default"
+            );
+            microphone = None;
+            switch_result = try_open(None);
+            if switch_result.is_ok() {
+                if let Ok(mut devices) = self.resources.tx_devices.lock() {
+                    devices.0 = None;
                 }
             }
         }
-        if self.clip_guard.sync_os_volume() {
-            if let Ok(reopened) = AudioRecorder::new(None) {
+
+        match switch_result {
+            Ok(new_recorder) => {
+                self.accept_microphone_switch(new_recorder, microphone, audio_enabled);
+            }
+            Err(error) => {
                 crate::zcall_log!(
-                    "[zcall-media] microphone reopened after OS volume sync: backend={}",
+                    "[zcall-media] microphone switch rejected; keeping previous device: {error}"
+                );
+                // Roll back an explicit request; a failed default has
+                // nothing to roll back to.
+                if microphone.is_some() {
+                    if let Ok(mut devices) = self.resources.tx_devices.lock() {
+                        devices.0.clone_from(&self.guard_device);
+                    }
+                }
+                self.report_mic_fault();
+            }
+        }
+        self.active_device_generation = device_generation;
+        self.last_mic_reopen = Instant::now();
+    }
+
+    fn accept_microphone_switch(
+        &mut self,
+        new_recorder: Option<AudioRecorder>,
+        microphone: Option<String>,
+        audio_enabled: bool,
+    ) {
+        self.recorder = new_recorder;
+        if let Some(recorder) = self.recorder.as_ref() {
+            crate::zcall_log!(
+                "[zcall-media] microphone active: device={microphone:?}, backend={}",
+                recorder.backend_name()
+            );
+        }
+        if audio_enabled {
+            // The capture stream must exist before normalizing its
+            // source-output volume/mute state in PulseAudio/PipeWire.
+            pulse_normalize_own_stream();
+        }
+        if microphone != self.guard_device {
+            self.clip_guard.set_device(microphone.clone());
+            self.clip_guard.initialize_device();
+            self.guard_device = microphone;
+            self.resources.tx_mic_manual.store(false, Ordering::Release);
+            self.leveler = MicLeveler::new(Some(self.resources.tx_far_active.clone()));
+            self.last_volume_reported = self.resources.tx_mic_volume.load(Ordering::Relaxed);
+            self.resources
+                .tx_mic_volume_dirty
+                .store(true, Ordering::Release);
+        }
+        if audio_enabled {
+            self.report_mic_recovered();
+        } else {
+            self.mic_fault_reported = false;
+        }
+    }
+
+    fn report_mic_fault(&mut self) {
+        if self.mic_fault_reported {
+            return;
+        }
+        if let Ok(mut events) = self.resources.tx_media_events.lock() {
+            events.push_back(GroupMediaEvent::AudioFault("mic".into()));
+        }
+        self.mic_fault_reported = true;
+    }
+
+    fn reopen_microphone_if_lost(&mut self) {
+        if self.recorder.is_some()
+            || !self.resources.tx_audio_enabled.load(Ordering::Acquire)
+            || self.last_mic_reopen.elapsed() < Duration::from_millis(500)
+        {
+            return;
+        }
+        self.last_mic_reopen = Instant::now();
+        let microphone = self
+            .resources
+            .tx_devices
+            .lock()
+            .map_or(None, |devices| devices.0.clone());
+        match AudioRecorder::new(microphone.as_deref()) {
+            Ok(reopened) => {
+                crate::zcall_log!(
+                    "[zcall-media] microphone recovered: device={microphone:?}, backend={}",
                     reopened.backend_name()
                 );
                 self.recorder = Some(reopened);
                 pulse_normalize_own_stream();
                 self.report_mic_recovered();
-                self.clip_guard.initialize_device();
-                self.leveler = MicLeveler::new(Some(self.resources.tx_far_active.clone()));
-                self.last_volume_reported = self.resources.tx_mic_volume.load(Ordering::Relaxed);
-                self.resources
-                    .tx_mic_volume_dirty
-                    .store(true, Ordering::Release);
             }
+            Err(error) => {
+                if microphone.is_some() {
+                    crate::zcall_log!(
+                        "[zcall-media] selected microphone unavailable; falling back to the default: {error}"
+                    );
+                    if let Ok(mut devices) = self.resources.tx_devices.lock() {
+                        devices.0 = None;
+                    }
+                    self.resources
+                        .tx_device_generation
+                        .fetch_add(1, Ordering::AcqRel);
+                } else {
+                    self.report_mic_fault();
+                    crate::zcall_log!("[zcall-media] Pulse microphone reopen failed: {error}");
+                }
+            }
+        }
+    }
+
+    fn reopen_microphone_after_os_volume_sync(&mut self) {
+        if !self.clip_guard.sync_os_volume() {
+            return;
+        }
+        if let Ok(reopened) = AudioRecorder::new(None) {
+            crate::zcall_log!(
+                "[zcall-media] microphone reopened after OS volume sync: backend={}",
+                reopened.backend_name()
+            );
+            self.recorder = Some(reopened);
+            pulse_normalize_own_stream();
+            self.report_mic_recovered();
+            self.clip_guard.initialize_device();
+            self.leveler = MicLeveler::new(Some(self.resources.tx_far_active.clone()));
+            self.last_volume_reported = self.resources.tx_mic_volume.load(Ordering::Relaxed);
+            self.resources
+                .tx_mic_volume_dirty
+                .store(true, Ordering::Release);
         }
     }
 
@@ -2103,7 +2205,7 @@ impl AudioTransmitWorker {
             if let Some(apm) = self.resources.tx_apm.as_ref() {
                 apm.process_capture(&mut pcm_s16);
             }
-            if self.mic_gain_enabled {
+            if self.mic_gain_enabled && !self.resources.tx_mic_manual.load(Ordering::Relaxed) {
                 self.leveler.process(&mut pcm_s16);
             }
         }
@@ -2529,10 +2631,6 @@ impl ReceiveWorker {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "P2P, audio-stall and network-change recovery share one periodic check."
-    )]
     fn check_network_recovery(&mut self, recovery_now: Instant) {
         if recovery_now >= self.next_network_check {
             self.next_network_check = recovery_now + Duration::from_millis(500);
@@ -2543,102 +2641,126 @@ impl ReceiveWorker {
             if !current_signature.is_empty() {
                 self.local_ip_sig = current_signature;
             }
-
             let params_now = self.rx_params.lock().ok().and_then(|params| params.clone());
             let selected_now = *self.rx_selected.lock().unwrap();
-
-            if network_changed {
-                if let Some(params) = params_now.as_ref() {
-                    crate::zcall_log!(
-                        "[zcall-media] local IP changed ({previous_signature} -> {}); stopping P2P and sending ChangeAddress",
-                        self.local_ip_sig
-                    );
-                    stop_p2p_path(
-                        &self.rx_socket,
-                        selected_now,
-                        &self.rx_p2p_path,
-                        &self.rx_p2p_enabled,
+            if let Some(params) = params_now.as_ref() {
+                if network_changed {
+                    self.handle_network_change(
+                        recovery_now,
                         params,
-                        true,
-                    );
-                    send_change_address(
-                        &self.rx_socket,
                         selected_now,
-                        params,
-                        self.change_addr_seq,
+                        &previous_signature,
                     );
-                    self.change_addr_seq = self.change_addr_seq.wrapping_add(1);
-                    self.change_address_retries.push_back((
-                        recovery_now + Duration::from_secs(1),
-                        "local-ip-change retry 1",
-                    ));
-                    self.change_address_retries.push_back((
-                        recovery_now + Duration::from_millis(2500),
-                        "local-ip-change retry 2",
-                    ));
-                    self.last_recovery = recovery_now;
-                    self.set_network_notice("switching");
-                }
-            } else if self.rx_p2p_path.lock().is_ok_and(|path| path.is_some())
-                && self.last_p2p_rx.is_some_and(|last| {
-                    recovery_now.duration_since(last) > Duration::from_millis(2500)
-                })
-            {
-                if let Some(params) = params_now.as_ref() {
-                    crate::zcall_log!(
-                        "[zcall-media] P2P receive timed out; requesting relay fallback"
-                    );
-                    stop_p2p_path(
-                        &self.rx_socket,
-                        selected_now,
-                        &self.rx_p2p_path,
-                        &self.rx_p2p_enabled,
-                        params,
-                        true,
-                    );
-                    send_change_address(
-                        &self.rx_socket,
-                        selected_now,
-                        params,
-                        self.change_addr_seq,
-                    );
-                    self.change_addr_seq = self.change_addr_seq.wrapping_add(1);
-                    self.relay_audio_streak = 0;
-                    self.last_recovery = recovery_now;
-                    self.set_network_notice("switching");
-                }
-            } else if !params_now
-                .as_ref()
-                .is_some_and(|params| params.kind == MediaKind::Group)
-                && recovery_now.duration_since(self.last_audio_rx) > Duration::from_secs(2)
-                && recovery_now.duration_since(self.last_audio_rx) < Duration::from_secs(20)
-                && recovery_now.duration_since(self.last_recovery) > Duration::from_millis(2500)
-            {
-                if let Some(params) = params_now.as_ref() {
-                    crate::zcall_log!(
-                        "[zcall-media] audio receive stalled; requesting relay fallback and ChangeAddress"
-                    );
-                    stop_p2p_path(
-                        &self.rx_socket,
-                        selected_now,
-                        &self.rx_p2p_path,
-                        &self.rx_p2p_enabled,
-                        params,
-                        true,
-                    );
-                    send_change_address(
-                        &self.rx_socket,
-                        selected_now,
-                        params,
-                        self.change_addr_seq,
-                    );
-                    self.change_addr_seq = self.change_addr_seq.wrapping_add(1);
-                    self.relay_audio_streak = 0;
-                    self.last_recovery = recovery_now;
-                    self.set_network_notice("unstable");
+                } else if self.p2p_receive_timed_out(recovery_now) {
+                    self.handle_p2p_timeout(recovery_now, params, selected_now);
+                } else if self.audio_receive_stalled(recovery_now, params) {
+                    self.handle_audio_stall(recovery_now, params, selected_now);
                 }
             }
         }
+        self.clear_network_notice_if_recovered(recovery_now);
+    }
+
+    fn handle_network_change(
+        &mut self,
+        recovery_now: Instant,
+        params: &MediaSessionParams,
+        selected: Option<(SocketAddr, u32)>,
+        previous_signature: &str,
+    ) {
+        crate::zcall_log!(
+            "[zcall-media] local IP changed ({previous_signature} -> {}); stopping P2P and sending ChangeAddress",
+            self.local_ip_sig
+        );
+        stop_p2p_path(
+            &self.rx_socket,
+            selected,
+            &self.rx_p2p_path,
+            &self.rx_p2p_enabled,
+            params,
+            true,
+        );
+        self.send_recovery_change_address(selected, params);
+        self.change_address_retries.push_back((
+            recovery_now + Duration::from_secs(1),
+            "local-ip-change retry 1",
+        ));
+        self.change_address_retries.push_back((
+            recovery_now + Duration::from_millis(2500),
+            "local-ip-change retry 2",
+        ));
+        self.last_recovery = recovery_now;
+        self.set_network_notice("switching");
+    }
+
+    fn p2p_receive_timed_out(&self, recovery_now: Instant) -> bool {
+        self.rx_p2p_path.lock().is_ok_and(|path| path.is_some())
+            && self
+                .last_p2p_rx
+                .is_some_and(|last| recovery_now.duration_since(last) > Duration::from_millis(2500))
+    }
+
+    fn handle_p2p_timeout(
+        &mut self,
+        recovery_now: Instant,
+        params: &MediaSessionParams,
+        selected: Option<(SocketAddr, u32)>,
+    ) {
+        crate::zcall_log!("[zcall-media] P2P receive timed out; requesting relay fallback");
+        stop_p2p_path(
+            &self.rx_socket,
+            selected,
+            &self.rx_p2p_path,
+            &self.rx_p2p_enabled,
+            params,
+            true,
+        );
+        self.send_recovery_change_address(selected, params);
+        self.relay_audio_streak = 0;
+        self.last_recovery = recovery_now;
+        self.set_network_notice("switching");
+    }
+
+    fn audio_receive_stalled(&self, recovery_now: Instant, params: &MediaSessionParams) -> bool {
+        params.kind != MediaKind::Group
+            && recovery_now.duration_since(self.last_audio_rx) > Duration::from_secs(2)
+            && recovery_now.duration_since(self.last_audio_rx) < Duration::from_secs(20)
+            && recovery_now.duration_since(self.last_recovery) > Duration::from_millis(2500)
+    }
+
+    fn handle_audio_stall(
+        &mut self,
+        recovery_now: Instant,
+        params: &MediaSessionParams,
+        selected: Option<(SocketAddr, u32)>,
+    ) {
+        crate::zcall_log!(
+            "[zcall-media] audio receive stalled; requesting relay fallback and ChangeAddress"
+        );
+        stop_p2p_path(
+            &self.rx_socket,
+            selected,
+            &self.rx_p2p_path,
+            &self.rx_p2p_enabled,
+            params,
+            true,
+        );
+        self.send_recovery_change_address(selected, params);
+        self.relay_audio_streak = 0;
+        self.last_recovery = recovery_now;
+        self.set_network_notice("unstable");
+    }
+
+    fn send_recovery_change_address(
+        &mut self,
+        selected: Option<(SocketAddr, u32)>,
+        params: &MediaSessionParams,
+    ) {
+        send_change_address(&self.rx_socket, selected, params, self.change_addr_seq);
+        self.change_addr_seq = self.change_addr_seq.wrapping_add(1);
+    }
+
+    fn clear_network_notice_if_recovered(&mut self, recovery_now: Instant) {
         if self.network_notice == Some("unstable")
             && !self.rtcp_loss_high
             && recovery_now.duration_since(self.last_audio_rx) < Duration::from_secs(1)
@@ -3272,6 +3394,23 @@ impl ReceiveWorker {
                             while events.len() > 128 {
                                 events.pop_front();
                             }
+                        }
+                    }
+                    // A member subscribing to our camera or screen layer is
+                    // the earliest hint that a decoder is waiting, so the
+                    // engine can emit an IDR before the periodic refresh.
+                    let share_uid = self
+                        .rx_share_peer
+                        .lock()
+                        .ok()
+                        .and_then(|peer| peer.as_ref().map(|peer| peer.uid));
+                    let layer_events = local_layer_request_events(pkt, Some(local_uid), share_uid);
+                    if let Ok(mut events) = self.rx_group_events.lock() {
+                        for event in layer_events {
+                            events.push_back(event);
+                        }
+                        while events.len() > 128 {
+                            events.pop_front();
                         }
                     }
                 }
@@ -4187,6 +4326,18 @@ struct VideoTxContext<'a> {
 }
 
 #[derive(Clone, Copy)]
+struct VideoProtection<'a> {
+    header: &'a [u8],
+    chunk: &'a [u8],
+    keys: Option<&'a SrtpKeys>,
+    params: &'a MediaSessionParams,
+    group_plain: bool,
+    group_video_no_seq: bool,
+    seq: u16,
+    roc: u32,
+}
+
+#[derive(Clone, Copy)]
 struct VideoHeaderContext<'a> {
     params: &'a MediaSessionParams,
     plan: Option<&'a GroupVideoPlan>,
@@ -4194,10 +4345,18 @@ struct VideoHeaderContext<'a> {
     capture_ms: u64,
 }
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "These flags describe independent RTP share transport states."
-)]
+#[derive(Debug, Clone, Copy, Default)]
+struct ShareTransportFlags {
+    no_seq: bool,
+    sfu_long: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ShareKeyFlags {
+    key_sent: bool,
+    keyframe_requested: bool,
+}
+
 struct GroupSharePeer {
     socket: Arc<UdpSocket>,
     server: SocketAddr,
@@ -4205,7 +4364,8 @@ struct GroupSharePeer {
     token: u32,
     sess_id: Vec<u8>,
     keys: Option<SrtpKeys>,
-    no_seq: bool,
+    transport: ShareTransportFlags,
+    keyframes: ShareKeyFlags,
     active: Arc<AtomicBool>,
     seq: u16,
     twcc_seq: u16,
@@ -4218,9 +4378,6 @@ struct GroupSharePeer {
     height: u16,
     max_shr_screen_br: u32,
     sfu_id: u8,
-    sfu_long: bool,
-    key_sent: bool,
-    keyframe_requested: bool,
     frames: u64,
     bytes: u64,
     last_report: Instant,
@@ -4243,21 +4400,21 @@ impl GroupSharePeer {
     ) {
         let twcc = self.twcc_seq;
         self.layer_seq = self.layer_seq.wrapping_add(1);
-        let header = build_group_video_rtp_header(
-            self.seq,
-            timestamp,
-            self.uid,
-            twcc,
-            last,
-            if key { VIDEO_PT_KEY } else { VIDEO_PT_INTER },
-            self.sfu_long,
-            self.sfu_id,
-            self.layer_seq,
+        let header = build_group_video_rtp_header(GroupVideoHeader {
+            seq: self.seq,
+            ts: timestamp,
+            ssrc: self.uid,
+            tw_seq: twcc,
+            marker: last,
+            pt: if key { VIDEO_PT_KEY } else { VIDEO_PT_INTER },
+            sfu_long: self.transport.sfu_long,
+            sfu_id: self.sfu_id,
+            layer_seq: self.layer_seq,
             capture_ms,
-            unix_now_ms(),
-        );
+            send_ms: unix_now_ms(),
+        });
         let payload = if let Some(keys) = self.keys.as_ref() {
-            if self.no_seq {
+            if self.transport.no_seq {
                 protect_rtp_no_seq(&header, chunk, keys, self.uid)
             } else {
                 protect_rtp(&header, chunk, keys, self.seq, self.uid, 0)
@@ -4323,7 +4480,7 @@ pub struct ZrtcMediaBackend {
     rtcp: Arc<Mutex<Option<RtcpFeedback>>>,
     nack: Arc<Mutex<NackTracker>>,
     local_keyframe_request: Arc<AtomicBool>,
-    last_peer_pli: Mutex<Option<Instant>>,
+    last_peer_pli: Mutex<HashMap<u32, Instant>>,
     p2p_path: Arc<Mutex<Option<SocketAddr>>>,
     p2p_enabled: Arc<AtomicBool>,
     p2p_seq: Arc<AtomicU16>,
@@ -4367,19 +4524,19 @@ fn build_video_rtp_header(
     if params.kind == MediaKind::Group {
         if let Some(plan) = plan.filter(|plan| plan.sfu_id.is_some()) {
             *layer_sequence = layer_sequence.wrapping_add(1);
-            build_group_video_rtp_header(
-                sequence,
-                timestamp,
-                params.uid,
-                twcc,
+            build_group_video_rtp_header(GroupVideoHeader {
+                seq: sequence,
+                ts: timestamp,
+                ssrc: params.uid,
+                tw_seq: twcc,
                 marker,
-                payload_type,
-                plan.sfu_long,
-                plan.sfu_id.unwrap_or(0),
-                *layer_sequence,
+                pt: payload_type,
+                sfu_long: plan.sfu_long,
+                sfu_id: plan.sfu_id.unwrap_or(0),
+                layer_seq: *layer_sequence,
                 capture_ms,
-                unix_now_ms(),
-            )
+                send_ms: unix_now_ms(),
+            })
         } else {
             build_audio_rtp_header(sequence, timestamp, params.uid, twcc, marker, payload_type)
                 .to_vec()
@@ -4427,7 +4584,7 @@ impl ZrtcMediaBackend {
             rtcp: Arc::new(Mutex::new(None)),
             nack: Arc::new(Mutex::new(NackTracker::default())),
             local_keyframe_request: Arc::new(AtomicBool::new(false)),
-            last_peer_pli: Mutex::new(None),
+            last_peer_pli: Mutex::new(HashMap::new()),
             p2p_path: Arc::new(Mutex::new(None)),
             p2p_enabled: Arc::new(AtomicBool::new(false)),
             p2p_seq: Arc::new(AtomicU16::new(0)),
@@ -4591,7 +4748,10 @@ impl ZrtcMediaBackend {
         self.group_events.lock().map_err(|e| e.to_string())?.clear();
         self.nack.lock().map_err(|e| e.to_string())?.clear();
         self.local_keyframe_request.store(false, Ordering::Relaxed);
-        *self.last_peer_pli.lock().map_err(|e| e.to_string())? = None;
+        self.last_peer_pli
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clear();
         *self.p2p_path.lock().map_err(|e| e.to_string())? = None;
         self.p2p_enabled
             .store(!params.p2p_candidates.is_empty(), Ordering::Release);
@@ -5032,6 +5192,12 @@ impl ZrtcMediaBackend {
             .store(unix_now_ms(), Ordering::Release);
     }
 
+    /// Milliseconds since the last authenticated media/RTCP activity.
+    #[must_use]
+    pub fn media_idle_ms(&self) -> u64 {
+        unix_now_ms().saturating_sub(self.last_media_rx_ms.load(Ordering::Acquire))
+    }
+
     #[cfg(test)]
     pub fn force_media_timeout_for_test(&self) {
         self.running.store(true, Ordering::Release);
@@ -5163,6 +5329,16 @@ impl ZrtcMediaBackend {
         });
 
         // Audio recording & transmit thread
+        let audio_config = self
+            .params
+            .lock()
+            .ok()
+            .and_then(|params| params.as_ref().map(|params| params.video_config.clone()))
+            .unwrap_or(Value::Null);
+        let tx_agc_enabled = audio_config
+            .get("audioGainControl")
+            .is_none_or(|value| value_as_number(value) != 0.0);
+        let tx_opus = crate::audio::codec::options_from_config(&audio_config);
         let resources = AudioTransmitResources {
             tx_running: running,
             tx_audio_packets: self.tx_audio_packets.clone(),
@@ -5184,6 +5360,8 @@ impl ZrtcMediaBackend {
             tx_mic_volume: self.mic_volume.clone(),
             tx_mic_volume_dirty: self.mic_volume_dirty.clone(),
             tx_mic_manual: self.mic_manual.clone(),
+            tx_agc_enabled,
+            tx_opus,
             tx_pending_mic_volume: self.pending_mic_volume.clone(),
             tx_mic_level: self.mic_level.clone(),
             tx_mic_level_dirty: self.mic_level_dirty.clone(),
@@ -5254,7 +5432,16 @@ impl ZrtcMediaBackend {
         Arc<Mutex<GroupAudioMixer>>,
     ) {
         let params_for_playout = params.clone();
-        let jitter_buffer = match JitterBuffer::new(SAMPLE_RATE.cast_signed(), 1, 10) {
+        let jitter_depth = params
+            .lock()
+            .ok()
+            .and_then(|params| {
+                params
+                    .as_ref()
+                    .map(|params| crate::audio::jitter::jitter_depth_frames(&params.video_config))
+            })
+            .unwrap_or(10);
+        let jitter_buffer = match JitterBuffer::new(SAMPLE_RATE.cast_signed(), 1, jitter_depth) {
             Ok(mut buffer) => {
                 buffer.set_min_target(3);
                 Some(Arc::new(Mutex::new(buffer)))
@@ -5265,29 +5452,30 @@ impl ZrtcMediaBackend {
             }
         };
         let group_audio = Arc::new(Mutex::new(GroupAudioMixer::new()));
-        spawn_playout_worker(
-            running.clone(),
-            self.audio_enabled.clone(),
-            self.devices.clone(),
-            self.device_generation.clone(),
+        spawn_playout_worker(PlayoutWorker {
+            running: running.clone(),
+            audio_enabled: self.audio_enabled.clone(),
+            devices: self.devices.clone(),
+            device_generation: self.device_generation.clone(),
             speaker_off,
-            params_for_playout,
-            jitter_buffer.clone(),
-            group_audio.clone(),
-            apm.cloned(),
-            far_active.clone(),
-            self.mic_volume.clone(),
-            self.group_events.clone(),
-        );
+            params: params_for_playout,
+            jitter_buffer: jitter_buffer.clone(),
+            group_audio: group_audio.clone(),
+            apm: apm.cloned(),
+            far_active: far_active.clone(),
+            mic_volume: self.mic_volume.clone(),
+            media_events: self.group_events.clone(),
+        });
 
         (jitter_buffer, group_audio)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "The receive worker keeps one explicit table of shared session state."
-    )]
     fn spawn_receive_worker(&self, setup: ReceiveWorkerSetup) {
+        let worker = self.build_receive_worker(setup);
+        Self::spawn_receive_thread(worker);
+    }
+
+    fn build_receive_worker(&self, setup: ReceiveWorkerSetup) -> ReceiveWorker {
         let ReceiveWorkerSetup {
             running,
             socket,
@@ -5299,106 +5487,85 @@ impl ZrtcMediaBackend {
         } = setup;
         // UDP receive thread: authenticate/depacketize and queue audio. Playback
         // is intentionally independent and follows the hardware clock.
-        let rx_running = running.clone();
-        let rx_audio_packets = self.rx_audio_packets.clone();
-        let rx_socket = socket.clone();
-        let rx_keys = keys.clone();
-        let rx_fallback_keys = self.rx_fallback_keys.clone();
-        let rx_selected = selected_server.clone();
-        let video_frames = self.video_frames.clone();
-        let rx_params = params.clone();
-        let rx_rtcp = self.rtcp.clone();
-        let rx_nack = self.nack.clone();
-        let rx_keyframe_request = self.local_keyframe_request.clone();
-        let rx_p2p_path = self.p2p_path.clone();
-        let rx_p2p_enabled = self.p2p_enabled.clone();
-        let rx_video_history = self.video_history.clone();
-        let rx_group_events = self.group_events.clone();
-        let rx_share_peer = self.share_peer.clone();
-        let rx_remote_share_uid = self.remote_share_uid.clone();
-        let rx_send_rate = self.send_rate.clone();
-        let rx_last_media_rx_ms = self.last_media_rx_ms.clone();
-        let rx_audio_enabled = self.audio_enabled.clone();
-        let rx_tx_audio_packets = self.tx_audio_packets.clone();
-        let rx_last_video_sent_ms = self.last_video_sent_ms.clone();
-        let rx_tx_video_packets = self.tx_video_packets.clone();
+        ReceiveWorker {
+            rx_running: running,
+            rx_audio_packets: self.rx_audio_packets.clone(),
+            rx_socket: socket,
+            rx_keys: keys,
+            rx_fallback_keys: self.rx_fallback_keys.clone(),
+            rx_selected: selected_server,
+            video_frames: self.video_frames.clone(),
+            rx_params: params,
+            rx_rtcp: self.rtcp.clone(),
+            rx_nack: self.nack.clone(),
+            rx_keyframe_request: self.local_keyframe_request.clone(),
+            rx_p2p_path: self.p2p_path.clone(),
+            rx_p2p_enabled: self.p2p_enabled.clone(),
+            rx_video_history: self.video_history.clone(),
+            rx_group_events: self.group_events.clone(),
+            rx_share_peer: self.share_peer.clone(),
+            rx_remote_share_uid: self.remote_share_uid.clone(),
+            rx_send_rate: self.send_rate.clone(),
+            rx_last_media_rx_ms: self.last_media_rx_ms.clone(),
+            rx_audio_enabled: self.audio_enabled.clone(),
+            rx_tx_audio_packets: self.tx_audio_packets.clone(),
+            rx_last_video_sent_ms: self.last_video_sent_ms.clone(),
+            rx_tx_video_packets: self.tx_video_packets.clone(),
+            rx_jitter_buffer: jitter_buffer,
+            rx_group_audio: group_audio,
+            video_assemblers: HashMap::new(),
+            audio_roc: RocTracker::default(),
+            video_rocs: HashMap::new(),
+            last_video_pli: HashMap::new(),
+            audio_dedup: AudioDeduplicator::new(256),
+            member_audio_seen: HashSet::new(),
+            member_speaking: HashMap::new(),
+            last_audio_rx: Instant::now(),
+            last_p2p_rx: None,
+            last_recovery: Instant::now().checked_sub(Duration::from_secs(3)).unwrap(),
+            local_ip_sig: local_ip_signature(),
+            next_network_check: Instant::now() + Duration::from_millis(250),
+            change_address_retries: VecDeque::new(),
+            change_addr_seq: 0,
+            relay_audio_streak: 0,
+            rx_audio_second: 0,
+            early_audio_rx_count: 0,
+            group_rx_audio_packets: 0,
+            group_rx_video_packets: 0,
+            group_rx_audio_decoded: 0,
+            group_rx_video_decoded: 0,
+            group_rx_audio_bad: 0,
+            group_rx_video_bad: 0,
+            rx_video_packets: 0,
+            rx_video_decoded: 0,
+            rx_video_bad: 0,
+            rx_video_first: 0,
+            group_rx_other_host: 0,
+            group_rx_alt_port: 0,
+            group_rx_last_summary: Instant::now(),
+            group_rx_audio_first: 0,
+            group_rx_video_first: 0,
+            group_audio_srtp_profile: None,
+            group_video_srtp_profile: None,
+            group_audio_srtp_profile_discovery_attempts: 0,
+            group_video_srtp_profile_discovery_attempts: 0,
+            summary_prev_audio: 0,
+            summary_prev_video: 0,
+            summary_prev_decoded_video: 0,
+            summary_prev_tx_audio: 0,
+            summary_prev_tx_video: 0,
+            last_loss: None,
+            last_jitter: None,
+            video_frame_reported: false,
+            audio_auth: AudioAuthDiagnostics::default(),
+            video_auth: VideoAuthDiagnostics::default(),
+            rtcp_loss_high: false,
+            network_notice: None,
+        }
+    }
 
+    fn spawn_receive_thread(worker: ReceiveWorker) {
         thread::spawn(move || {
-            let worker = ReceiveWorker {
-                rx_running,
-                rx_audio_packets,
-                rx_socket,
-                rx_keys,
-                rx_fallback_keys,
-                rx_selected,
-                video_frames,
-                rx_params,
-                rx_rtcp,
-                rx_nack,
-                rx_keyframe_request,
-                rx_p2p_path,
-                rx_p2p_enabled,
-                rx_video_history,
-                rx_group_events,
-                rx_share_peer,
-                rx_remote_share_uid,
-                rx_send_rate,
-                rx_last_media_rx_ms,
-                rx_audio_enabled,
-                rx_tx_audio_packets,
-                rx_last_video_sent_ms,
-                rx_tx_video_packets,
-                rx_jitter_buffer: jitter_buffer,
-                rx_group_audio: group_audio,
-                video_assemblers: HashMap::new(),
-                audio_roc: RocTracker::default(),
-                video_rocs: HashMap::new(),
-                last_video_pli: HashMap::new(),
-                audio_dedup: AudioDeduplicator::new(256),
-                member_audio_seen: HashSet::new(),
-                member_speaking: HashMap::new(),
-                last_audio_rx: Instant::now(),
-                last_p2p_rx: None,
-                last_recovery: Instant::now().checked_sub(Duration::from_secs(3)).unwrap(),
-                local_ip_sig: local_ip_signature(),
-                next_network_check: Instant::now() + Duration::from_millis(250),
-                change_address_retries: VecDeque::new(),
-                change_addr_seq: 0,
-                relay_audio_streak: 0,
-                rx_audio_second: 0,
-                early_audio_rx_count: 0,
-                group_rx_audio_packets: 0,
-                group_rx_video_packets: 0,
-                group_rx_audio_decoded: 0,
-                group_rx_video_decoded: 0,
-                group_rx_audio_bad: 0,
-                group_rx_video_bad: 0,
-                rx_video_packets: 0,
-                rx_video_decoded: 0,
-                rx_video_bad: 0,
-                rx_video_first: 0,
-                group_rx_other_host: 0,
-                group_rx_alt_port: 0,
-                group_rx_last_summary: Instant::now(),
-                group_rx_audio_first: 0,
-                group_rx_video_first: 0,
-                group_audio_srtp_profile: None,
-                group_video_srtp_profile: None,
-                group_audio_srtp_profile_discovery_attempts: 0,
-                group_video_srtp_profile_discovery_attempts: 0,
-                summary_prev_audio: 0,
-                summary_prev_video: 0,
-                summary_prev_decoded_video: 0,
-                summary_prev_tx_audio: 0,
-                summary_prev_tx_video: 0,
-                last_loss: None,
-                last_jitter: None,
-                video_frame_reported: false,
-                audio_auth: AudioAuthDiagnostics::default(),
-                video_auth: VideoAuthDiagnostics::default(),
-                rtcp_loss_high: false,
-                network_notice: None,
-            };
             crate::zcall_debug!(
                 "[zcall-media] receive worker entering loop (socket={:?})",
                 worker.rx_socket.local_addr()
@@ -5509,10 +5676,6 @@ impl ZrtcMediaBackend {
     /// Send one encoded H.264 Annex-B frame through the active relay. Group
     /// calls use the SFU RTP extension and plain RTP when the negotiated group
     /// session has no SRTP key, matching the existing Zalo group transport.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Packetization, RTP protection, and pacing are one ordered send operation."
-    )]
     fn send_video_chunks(&self, context: VideoTxContext<'_>) -> Result<usize, String> {
         let VideoTxContext {
             params,
@@ -5537,7 +5700,6 @@ impl ZrtcMediaBackend {
                 thread::sleep(Duration::from_millis(1));
             }
             let seq = state.seq;
-            let roc = state.roc;
             let twcc = self.twcc_seq.fetch_add(1, Ordering::Relaxed);
             if let Ok(mut controller) = self.send_rate.lock() {
                 if let Some(controller) = controller.as_mut() {
@@ -5557,63 +5719,23 @@ impl ZrtcMediaBackend {
                 index + 1 == chunks.len(),
                 &mut state.layer_seq,
             );
-            let packet_payload = if group_plain {
-                let mut payload = header;
-                payload.extend_from_slice(chunk);
-                payload
-            } else if group_video_no_seq {
-                protect_rtp_no_seq(
-                    &header,
-                    chunk,
-                    keys.expect("SRTP keys required for encrypted group video"),
-                    params.uid,
-                )
-            } else {
-                protect_rtp(
-                    &header,
-                    chunk,
-                    keys.expect("SRTP keys required for encrypted video"),
-                    seq,
-                    params.uid,
-                    roc,
-                )
-            };
+            let packet_payload = Self::protect_video_packet(VideoProtection {
+                header: &header,
+                chunk,
+                keys,
+                params,
+                group_plain,
+                group_video_no_seq,
+                seq,
+                roc: state.roc,
+            });
             if let Ok(mut history) = self.video_history.lock() {
                 history.push_back((seq, packet_payload.clone()));
                 while history.len() > 512 {
                     history.pop_front();
                 }
             }
-            let packet = wrap_media_packet(msg_types::VIDEO_RTP, token, &packet_payload);
-            self.socket
-                .send_to(&packet, server)
-                .map_err(|err| format!("video RTP send failed: {err}"))?;
-            self.last_video_sent_ms.store(capture_ms, Ordering::Relaxed);
-            let video_packet_count = self.tx_video_packets.fetch_add(1, Ordering::Relaxed) + 1;
-            if video_packet_count == 1 {
-                media_debug(&format!(
-                    "tx-video-first mode={} key={} rtp_bytes={} packet_type={}",
-                    if params.kind == MediaKind::Group {
-                        "group"
-                    } else {
-                        "one-to-one"
-                    },
-                    key,
-                    packet_payload.len(),
-                    msg_types::VIDEO_RTP
-                ));
-            }
-            if params.kind != MediaKind::Group {
-                if let Some(peer) = self.p2p_path.lock().ok().and_then(|path| *path) {
-                    let direct = p2p::wrap(
-                        params.role == MediaRole::Callee,
-                        params.call_id,
-                        p2p::VIDEO,
-                        &packet_payload,
-                    );
-                    send_udp_logged(&self.socket, &direct, peer, "media datagram");
-                }
-            }
+            self.send_video_packet(&packet_payload, token, server, params, key, capture_ms)?;
             sent += 1;
 
             state.seq = state.seq.wrapping_add(1);
@@ -5621,6 +5743,93 @@ impl ZrtcMediaBackend {
                 state.roc = state.roc.wrapping_add(1);
             }
         }
+        Self::update_video_tx_summary(state, plan, chunks, key, params.kind);
+        Ok(sent)
+    }
+
+    fn protect_video_packet(context: VideoProtection<'_>) -> Vec<u8> {
+        let VideoProtection {
+            header,
+            chunk,
+            keys,
+            params,
+            group_plain,
+            group_video_no_seq,
+            seq,
+            roc,
+        } = context;
+        if group_plain {
+            let mut payload = header.to_vec();
+            payload.extend_from_slice(chunk);
+            payload
+        } else if group_video_no_seq {
+            protect_rtp_no_seq(
+                header,
+                chunk,
+                keys.expect("SRTP keys required for encrypted group video"),
+                params.uid,
+            )
+        } else {
+            protect_rtp(
+                header,
+                chunk,
+                keys.expect("SRTP keys required for encrypted video"),
+                seq,
+                params.uid,
+                roc,
+            )
+        }
+    }
+
+    fn send_video_packet(
+        &self,
+        packet_payload: &[u8],
+        token: u32,
+        server: SocketAddr,
+        params: &MediaSessionParams,
+        key: bool,
+        capture_ms: u64,
+    ) -> Result<(), String> {
+        let packet = wrap_media_packet(msg_types::VIDEO_RTP, token, packet_payload);
+        self.socket
+            .send_to(&packet, server)
+            .map_err(|err| format!("video RTP send failed: {err}"))?;
+        self.last_video_sent_ms.store(capture_ms, Ordering::Relaxed);
+        let video_packet_count = self.tx_video_packets.fetch_add(1, Ordering::Relaxed) + 1;
+        if video_packet_count == 1 {
+            media_debug(&format!(
+                "tx-video-first mode={} key={} rtp_bytes={} packet_type={}",
+                if params.kind == MediaKind::Group {
+                    "group"
+                } else {
+                    "one-to-one"
+                },
+                key,
+                packet_payload.len(),
+                msg_types::VIDEO_RTP
+            ));
+        }
+        if params.kind != MediaKind::Group {
+            if let Some(peer) = self.p2p_path.lock().ok().and_then(|path| *path) {
+                let direct = p2p::wrap(
+                    params.role == MediaRole::Callee,
+                    params.call_id,
+                    p2p::VIDEO,
+                    packet_payload,
+                );
+                send_udp_logged(&self.socket, &direct, peer, "media datagram");
+            }
+        }
+        Ok(())
+    }
+
+    fn update_video_tx_summary(
+        state: &mut VideoTxState,
+        plan: Option<&GroupVideoPlan>,
+        chunks: &[Vec<u8>],
+        key: bool,
+        kind: MediaKind,
+    ) {
         let frame_bytes: usize = chunks.iter().map(Vec::len).sum();
         state.frames = state.frames.saturating_add(1);
         state.bytes = state.bytes.saturating_add(frame_bytes as u64);
@@ -5630,32 +5839,32 @@ impl ZrtcMediaBackend {
         let report_due = state
             .last_summary
             .is_none_or(|last| last.elapsed() >= Duration::from_secs(5));
-        if report_due {
-            let seconds = state
-                .last_summary
-                .map_or(5.0, |last| last.elapsed().as_secs_f64().max(0.001));
-            let (width, height, fps) = plan.map_or((0, 0, 0), |plan| {
-                (plan.encode.width, plan.encode.height, plan.encode.fps)
-            });
-            crate::zcall_log!(
-                "[zcall-media] video tx: frames={} (+{:.1}/s), keyframes={}, bytes={}, send_rate={:.0} kbps, mode={:?}, key={}, layer={}x{}@{}fps, chunks={}",
-                state.frames,
-                counter_f64(state.frames) / seconds,
-                state.keyframes,
-                state.bytes,
-                counter_f64(u64::try_from(frame_bytes).unwrap_or(u64::MAX)) * 8.0
-                    / seconds
-                    / 1000.0,
-                params.kind,
-                key,
-                width,
-                height,
-                fps,
-                chunks.len()
-            );
-            state.last_summary = Some(Instant::now());
+        if !report_due {
+            return;
         }
-        Ok(sent)
+        let seconds = state
+            .last_summary
+            .map_or(5.0, |last| last.elapsed().as_secs_f64().max(0.001));
+        let (width, height, fps) = plan.map_or((0, 0, 0), |plan| {
+            (plan.encode.width, plan.encode.height, plan.encode.fps)
+        });
+        crate::zcall_log!(
+            "[zcall-media] video tx: frames={} (+{:.1}/s), keyframes={}, bytes={}, send_rate={:.0} kbps, mode={:?}, key={}, layer={}x{}@{}fps, chunks={}",
+            state.frames,
+            counter_f64(state.frames) / seconds,
+            state.keyframes,
+            state.bytes,
+            counter_f64(u64::try_from(frame_bytes).unwrap_or(u64::MAX)) * 8.0
+                / seconds
+                / 1000.0,
+            kind,
+            key,
+            width,
+            height,
+            fps,
+            chunks.len()
+        );
+        state.last_summary = Some(Instant::now());
     }
 
     #[must_use]
@@ -5945,15 +6154,25 @@ impl ZrtcMediaBackend {
     }
 
     /// Open the dedicated SFU peer used by group screen sharing.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Share socket, key/plan capture, peer state and worker startup form one setup transaction."
-    )]
     pub fn start_group_share(&self, share_uid: u32) -> Result<(), String> {
         crate::zcall_log!("[zcall-media] starting group screen-share peer for uid={share_uid}");
         if share_uid == 0 {
             return Err("invalid group share UID".into());
         }
+        let (socket, server, params, init) = self.open_group_share_socket(share_uid)?;
+        let (peer, active) = self.build_group_share_peer(&socket, server, share_uid, &params)?;
+        *self.share_peer.lock().map_err(|e| e.to_string())? = Some(peer);
+        self.spawn_group_share_worker(&socket, init, active)?;
+        if std::env::var("ZCALL_SHARE_LOOPBACK").is_ok_and(|value| value == "1") {
+            let _ = self.request_group_video(share_uid);
+        }
+        Ok(())
+    }
+
+    fn open_group_share_socket(
+        &self,
+        share_uid: u32,
+    ) -> Result<(Arc<UdpSocket>, SocketAddr, MediaSessionParams, Vec<u8>), String> {
         let params = self
             .params
             .lock()
@@ -5972,13 +6191,29 @@ impl ZrtcMediaBackend {
             .map_err(|e| e.to_string())?
             .ok_or("no selected group SFU")?;
         self.stop_group_share();
-
         let socket = Arc::new(
             bind_media_udp().map_err(|error| format!("bind group share UDP socket: {error}"))?,
         );
         socket
             .set_nonblocking(true)
             .map_err(|error| format!("set group share socket nonblocking: {error}"))?;
+        let init = build_share_init_zrtp_packet(share_uid, &params.sess_id);
+        socket
+            .send_to(&init, server)
+            .map_err(|error| format!("send group share InitZRTP: {error}"))?;
+        media_debug(&format!(
+            "group share InitZRTP sent uid={share_uid} server={server}"
+        ));
+        Ok((socket, server, params, init))
+    }
+
+    fn build_group_share_peer(
+        &self,
+        socket: &Arc<UdpSocket>,
+        server: SocketAddr,
+        share_uid: u32,
+        params: &MediaSessionParams,
+    ) -> Result<(GroupSharePeer, Arc<AtomicBool>), String> {
         let active = Arc::new(AtomicBool::new(true));
         let plan = self
             .group_video_plan
@@ -5996,14 +6231,6 @@ impl ZrtcMediaBackend {
         let (sfu_id, sfu_long) = plan
             .and_then(|plan| plan.sfu_id.map(|id| (id, plan.sfu_long)))
             .unwrap_or((12, false));
-        let init = build_share_init_zrtp_packet(share_uid, &params.sess_id);
-        socket
-            .send_to(&init, server)
-            .map_err(|error| format!("send group share InitZRTP: {error}"))?;
-        media_debug(&format!(
-            "group share InitZRTP sent uid={share_uid} server={server}"
-        ));
-
         let peer = GroupSharePeer {
             socket: socket.clone(),
             server,
@@ -6011,7 +6238,11 @@ impl ZrtcMediaBackend {
             token: 0,
             sess_id: params.sess_id.clone(),
             keys: share_keys,
-            no_seq: params.group_video_no_seq(),
+            transport: ShareTransportFlags {
+                no_seq: params.group_video_no_seq(),
+                sfu_long,
+            },
+            keyframes: ShareKeyFlags::default(),
             active: active.clone(),
             seq: (unix_now_ms() as u16) & 0x7fff,
             twcc_seq: 1,
@@ -6026,24 +6257,29 @@ impl ZrtcMediaBackend {
             height: 0,
             max_shr_screen_br,
             sfu_id,
-            sfu_long,
-            key_sent: false,
-            keyframe_requested: false,
             frames: 0,
             bytes: 0,
             last_report: Instant::now(),
             queue: VecDeque::new(),
         };
-        *self.share_peer.lock().map_err(|e| e.to_string())? = Some(peer);
+        Ok((peer, active))
+    }
 
+    fn spawn_group_share_worker(
+        &self,
+        socket: &Arc<UdpSocket>,
+        init: Vec<u8>,
+        active: Arc<AtomicBool>,
+    ) -> Result<(), String> {
         let share_state = self.share_peer.clone();
         let share_events = self.group_events.clone();
         let running = self.running.clone();
+        let worker_socket = socket.clone();
         thread::Builder::new()
             .name("zcall-group-share".into())
             .spawn(move || {
                 group_share_worker(
-                    &socket,
+                    &worker_socket,
                     &share_state,
                     &share_events,
                     &running,
@@ -6055,9 +6291,6 @@ impl ZrtcMediaBackend {
                 self.stop_group_share();
                 format!("spawn group share worker: {error}")
             })?;
-        if std::env::var("ZCALL_SHARE_LOOPBACK").is_ok_and(|value| value == "1") {
-            let _ = self.request_group_video(share_uid);
-        }
         Ok(())
     }
 
@@ -6125,16 +6358,16 @@ impl ZrtcMediaBackend {
             peer.control_seq = peer.control_seq.wrapping_add(1);
             send_udp_logged(&peer.socket, &packet, peer.server, "media datagram");
         }
-        if !key && !peer.key_sent {
-            if !peer.keyframe_requested {
-                peer.keyframe_requested = true;
+        if !key && !peer.keyframes.key_sent {
+            if !peer.keyframes.keyframe_requested {
+                peer.keyframes.keyframe_requested = true;
                 if let Ok(mut events) = self.group_events.lock() {
                     events.push_back(GroupMediaEvent::ShareKeyframeRequested);
                 }
             }
             return Ok(0);
         }
-        if key && !peer.key_sent {
+        if key && !peer.keyframes.key_sent {
             crate::zcall_log!(
                 "[zcall-media] first group-share keyframe ready: {} bytes, {} chunks, {}x{}",
                 annex_b.len(),
@@ -6144,8 +6377,8 @@ impl ZrtcMediaBackend {
             );
         }
         if key {
-            peer.key_sent = true;
-            peer.keyframe_requested = false;
+            peer.keyframes.key_sent = true;
+            peer.keyframes.keyframe_requested = false;
         }
         let started = *peer.started_at.get_or_insert_with(Instant::now);
         let timestamp = peer
@@ -6207,6 +6440,23 @@ impl ZrtcMediaBackend {
             .and_then(|controller| controller.as_ref().map(SendRateController::totals))
     }
 
+    /// One-line rate/feedback summary for the call-finish log.
+    #[must_use]
+    pub fn rate_summary(&self) -> Option<String> {
+        self.send_rate_totals().map(|totals| {
+            format!(
+                "twcc_pkts={} twcc_lost={} rr_blocks={} changes={} downs={} ups={} feedback_timeouts={}",
+                totals.twcc_packets,
+                totals.twcc_lost,
+                totals.rr_blocks,
+                totals.changes,
+                totals.downs,
+                totals.ups,
+                totals.feedback_timeouts
+            )
+        })
+    }
+
     /// Authenticated audio RTP packet totals, matching the legacy call-finish payload.
     pub fn stats(&self) -> (u64, u64) {
         (
@@ -6221,17 +6471,6 @@ impl ZrtcMediaBackend {
 
     pub fn request_peer_keyframe(&self, media_ssrc: Option<u32>) -> Result<bool, String> {
         crate::zcall_debug!("[zcall-media] UI requested peer keyframe (ssrc={media_ssrc:?})");
-        let now = Instant::now();
-        {
-            let mut last = self
-                .last_peer_pli
-                .lock()
-                .map_err(|error| error.to_string())?;
-            if last.is_some_and(|previous| now.duration_since(previous) < Duration::from_secs(1)) {
-                return Ok(false);
-            }
-            *last = Some(now);
-        }
         let mut feedback = self.rtcp.lock().map_err(|error| error.to_string())?;
         let Some(feedback) = feedback.as_mut() else {
             return Ok(false);
@@ -6243,6 +6482,22 @@ impl ZrtcMediaBackend {
         else {
             return Ok(false);
         };
+        // Throttle per remote SSRC: a new group member's PLI must not be
+        // dropped because another member was asked a moment ago.
+        let now = Instant::now();
+        {
+            let mut last = self
+                .last_peer_pli
+                .lock()
+                .map_err(|error| error.to_string())?;
+            if last
+                .get(&peer_ssrc)
+                .is_some_and(|previous| now.duration_since(*previous) < Duration::from_secs(1))
+            {
+                return Ok(false);
+            }
+            last.insert(peer_ssrc, now);
+        }
         let Some((server, token)) = *self
             .selected_server
             .lock()

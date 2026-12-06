@@ -10,8 +10,82 @@ pub struct OpusEncoder {
     pcm_f32: Vec<f32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpusOptions {
+    pub bitrate_bps: i32,
+    pub complexity: i32,
+    pub inband_fec: bool,
+}
+
+impl Default for OpusOptions {
+    fn default() -> Self {
+        Self {
+            bitrate_bps: 32_000,
+            complexity: 10,
+            inband_fec: true,
+        }
+    }
+}
+
+#[must_use]
+pub fn options_from_config(config: &serde_json::Value) -> OpusOptions {
+    let mut options = OpusOptions::default();
+    if let Some(bitrate) = integer_config(config, "audioBitrate").filter(|value| *value > 0) {
+        options.bitrate_bps =
+            i32::try_from(bitrate.saturating_mul(1000).clamp(6_000, 510_000)).unwrap_or(32_000);
+    }
+    if let Some(complexity) = integer_config(config, "opusComplex") {
+        options.complexity = i32::try_from(complexity.clamp(0, 10)).unwrap_or(10);
+    }
+    if let Some(fec) = boolean_config(config, "audioFecInband") {
+        options.inband_fec = fec;
+    }
+    options
+}
+
+fn integer_config(config: &serde_json::Value, name: &str) -> Option<i64> {
+    let value = config.get(name)?;
+    match value {
+        serde_json::Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_u64().and_then(|value| i64::try_from(value).ok())),
+        serde_json::Value::String(text) => text.trim().parse::<i64>().ok(),
+        serde_json::Value::Bool(flag) => Some(i64::from(*flag)),
+        _ => None,
+    }
+}
+
+fn boolean_config(config: &serde_json::Value, name: &str) -> Option<bool> {
+    let value = config.get(name)?;
+    match value {
+        serde_json::Value::Bool(flag) => Some(*flag),
+        serde_json::Value::Number(number) => number.as_i64().map(|value| value != 0),
+        serde_json::Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "0" | "false" | "off" => Some(false),
+            "1" | "true" | "on" => Some(true),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 impl OpusEncoder {
     pub fn new(sample_rate: i32, channels: i32, bitrate_bps: i32) -> Result<Self, String> {
+        Self::with_options(
+            sample_rate,
+            channels,
+            OpusOptions {
+                bitrate_bps,
+                ..OpusOptions::default()
+            },
+        )
+    }
+
+    pub fn with_options(
+        sample_rate: i32,
+        channels: i32,
+        options: OpusOptions,
+    ) -> Result<Self, String> {
         let channels =
             usize::try_from(channels).map_err(|_| "invalid Opus channel count".to_string())?;
         if channels == 0 {
@@ -19,10 +93,10 @@ impl OpusEncoder {
         }
         let mut inner = RustOpusEncoder::new(sample_rate, channels, Application::Voip)
             .map_err(|error| format!("opus encoder create failed: {error:?}"))?;
-        inner.bitrate_bps = bitrate_bps;
-        inner.complexity = 10;
+        inner.bitrate_bps = options.bitrate_bps;
+        inner.complexity = options.complexity;
         inner.signal_type = Some(SignalType::Voice);
-        inner.use_inband_fec = true;
+        inner.use_inband_fec = options.inband_fec;
         inner.lsb_depth = 16;
         Ok(Self {
             inner,

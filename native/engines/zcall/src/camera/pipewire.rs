@@ -168,16 +168,16 @@ impl CameraCapture {
         let finished = Arc::new(AtomicBool::new(false));
         let worker_finished = finished.clone();
         let (tx, frames) = sync_channel(2);
-        let worker = spawn_pipewire_camera_worker(
+        let worker = spawn_pipewire_camera_worker(PipeWireCameraWorker {
             stream,
             context,
-            worker_stop,
-            worker_force_keyframe,
-            worker_finished,
+            stop: worker_stop,
+            force_keyframe: worker_force_keyframe,
+            finished: worker_finished,
             tx,
             width,
             height,
-        )?;
+        })?;
         Ok(Self {
             backend,
             stop,
@@ -189,20 +189,28 @@ impl CameraCapture {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The worker keeps the stream, encoder context, stop/keyframe flags, completion flag and sink explicit."
-)]
-fn spawn_pipewire_camera_worker(
-    mut stream: PipeWireStream,
+struct PipeWireCameraWorker {
+    stream: PipeWireStream,
     context: CameraFrameContext,
-    worker_stop: Arc<AtomicBool>,
-    worker_force_keyframe: Arc<AtomicBool>,
-    worker_finished: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    force_keyframe: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
     tx: SyncSender<EncodedCameraFrame>,
     width: u32,
     height: u32,
-) -> Result<JoinHandle<()>, String> {
+}
+
+fn spawn_pipewire_camera_worker(worker: PipeWireCameraWorker) -> Result<JoinHandle<()>, String> {
+    let PipeWireCameraWorker {
+        mut stream,
+        context,
+        stop: worker_stop,
+        force_keyframe: worker_force_keyframe,
+        finished: worker_finished,
+        tx,
+        width,
+        height,
+    } = worker;
     thread::Builder::new()
         .name("zcall-pipewire-camera".into())
         .spawn(move || {

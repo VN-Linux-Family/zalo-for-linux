@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn opus_options_read_bitrate_kbps_complexity_and_fec() {
+    let options = options_from_config(&serde_json::json!({
+        "audioBitrate":24,
+        "opusComplex":5,
+        "audioFecInband":false
+    }));
+    assert_eq!(options.bitrate_bps, 24_000);
+    assert_eq!(options.complexity, 5);
+    assert!(!options.inband_fec);
+
+    let defaults = options_from_config(&serde_json::json!({}));
+    assert_eq!(defaults, OpusOptions::default());
+
+    let zero = options_from_config(&serde_json::json!({"audioBitrate":0}));
+    assert_eq!(zero.bitrate_bps, 32_000);
+}
+
+#[test]
 fn opus_voice_frame_encodes_and_decodes_at_call_sample_rate() {
     let pcm = vec![0i16; 320];
     let mut encoder = OpusEncoder::new(16_000, 1, 32_000).expect("create Opus encoder");

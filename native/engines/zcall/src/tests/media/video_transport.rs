@@ -3,7 +3,7 @@ use crate::crypto::srtp::{
     protect_rtp, protect_rtp_no_seq, session_keys, unprotect_rtp, unprotect_rtp_no_seq,
 };
 use crate::media::{MediaKind, MediaRole};
-use crate::protocol::rtp::build_group_audio_rtp_header;
+use crate::protocol::rtp::{build_group_audio_rtp_header, GroupVideoHeader};
 
 fn backend_ipv4_loopback(backend: &ZrtcMediaBackend) -> SocketAddr {
     let port = backend.socket.local_addr().unwrap().port();
@@ -285,20 +285,20 @@ fn assert_group_camera_uplink(relay: &UdpSocket, local_frame: &[u8]) -> SrtpKeys
     primary_keys
 }
 
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "The loopback test exercises group camera negotiation, SRTP profiles, and bidirectional media."
-)]
-fn group_camera_media_is_bidirectional_and_reports_remote_ssrc() {
+struct GroupCameraFixture {
+    backend: ZrtcMediaBackend,
+    relay: UdpSocket,
+    local: SocketAddr,
+    local_frame: Vec<u8>,
+    primary_keys: crate::crypto::srtp::SrtpKeys,
+}
+
+fn group_camera_fixture() -> GroupCameraFixture {
     let relay = UdpSocket::bind("127.0.0.1:0").expect("bind group relay");
     relay
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
     let relay_addr = relay.local_addr().unwrap();
-    // SFU downlink media may use another UDP source port than the
-    // InitZRTP endpoint; the legacy group receiver accepted that path.
-    let alternate_relay = UdpSocket::bind("127.0.0.1:0").expect("bind alternate SFU media source");
     let backend = ZrtcMediaBackend::new().expect("create group media backend");
     let config = serde_json::json!({
         "maxWidth":640,"maxHeight":360,
@@ -331,7 +331,7 @@ fn group_camera_media_is_bidirectional_and_reports_remote_ssrc() {
     let local = SocketAddr::from(([127, 0, 0, 1], bound.port()));
     backend.start_with_audio(false);
 
-    let local_frame = [
+    let local_frame = vec![
         0, 0, 0, 1, 0x67, 0x64, 0, 0x1e, 0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80, 0, 0, 0, 1, 0x65,
         0x88, 0x84, 0x21, 0x01,
     ];
@@ -347,14 +347,45 @@ fn group_camera_media_is_bidirectional_and_reports_remote_ssrc() {
     assert!(backend.send_video_frame(true, &local_frame).unwrap() > 0);
 
     let primary_keys = assert_group_camera_uplink(&relay, &local_frame);
+    GroupCameraFixture {
+        backend,
+        relay,
+        local,
+        local_frame,
+        primary_keys,
+    }
+}
+
+#[test]
+fn group_camera_media_is_bidirectional_and_reports_remote_ssrc() {
+    let fixture = group_camera_fixture();
+    let GroupCameraFixture {
+        backend,
+        relay: _,
+        local,
+        local_frame: _,
+        primary_keys,
+    } = fixture;
+    let alternate_relay = UdpSocket::bind("127.0.0.1:0").expect("bind alternate SFU media source");
 
     let remote_frame = [
         0, 0, 0, 1, 0x67, 0x64, 0, 0x1e, 0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80, 0, 0, 0, 1, 0x65,
         0x88, 0x84, 0x21, 0x02,
     ];
     let now = unix_now_ms();
-    let rtp =
-        build_group_video_rtp_header(7, 9000, 222, 77, true, VIDEO_PT_KEY, false, 12, 1, now, now);
+    let rtp = build_group_video_rtp_header(GroupVideoHeader {
+        seq: 7,
+        ts: 9000,
+        ssrc: 222,
+        tw_seq: 77,
+        marker: true,
+        pt: VIDEO_PT_KEY,
+        sfu_long: false,
+        sfu_id: 12,
+        layer_seq: 1,
+        capture_ms: now,
+        send_ms: now,
+    });
     let keys = session_keys(&[0x42; 30]).unwrap();
     // Real UDP downlink: first a packet authenticated by the configured
     // group key, then one authenticated by the receive-only session fallback.
@@ -362,8 +393,19 @@ fn group_camera_media_is_bidirectional_and_reports_remote_ssrc() {
     let mut packet = vec![msg_types::VIDEO_DOWN];
     packet.extend_from_slice(&primary_protected);
     alternate_relay.send_to(&packet, local).unwrap();
-    let rtp_fallback =
-        build_group_video_rtp_header(8, 9900, 223, 78, true, VIDEO_PT_KEY, false, 12, 2, now, now);
+    let rtp_fallback = build_group_video_rtp_header(GroupVideoHeader {
+        seq: 8,
+        ts: 9900,
+        ssrc: 223,
+        tw_seq: 78,
+        marker: true,
+        pt: VIDEO_PT_KEY,
+        sfu_long: false,
+        sfu_id: 12,
+        layer_seq: 2,
+        capture_ms: now,
+        send_ms: now,
+    });
     let fallback_frame = [
         0, 0, 0, 1, 0x67, 0x64, 0, 0x1e, 0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80, 0, 0, 0, 1, 0x65,
         0x88, 0x84, 0x21, 0x03,
@@ -398,7 +440,18 @@ fn group_camera_media_is_bidirectional_and_reports_remote_ssrc() {
         .any(|frame| frame.src == Some(223) && frame.data == fallback_frame));
     assert!(events.contains(&GroupMediaEvent::MemberVideo(222)));
     assert!(events.contains(&GroupMediaEvent::MemberVideo(223)));
+    backend.stop();
+}
 
+#[test]
+fn group_camera_no_seq_profile_uses_sfu_key() {
+    let GroupCameraFixture {
+        backend,
+        relay,
+        local_frame,
+        primary_keys,
+        ..
+    } = group_camera_fixture();
     backend
         .params
         .lock()
@@ -1366,19 +1419,19 @@ fn remote_group_share_no_seq_is_decrypted_with_camera_group_srtp_keys() {
     backend.start_with_audio(false);
 
     let annex_b = [0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0x01];
-    let rtp = build_group_video_rtp_header(
-        7,
-        9000,
-        777,
-        55,
-        true,
-        100,
-        false,
-        12,
-        1,
-        unix_now_ms(),
-        unix_now_ms(),
-    );
+    let rtp = build_group_video_rtp_header(GroupVideoHeader {
+        seq: 7,
+        ts: 9000,
+        ssrc: 777,
+        tw_seq: 55,
+        marker: true,
+        pt: 100,
+        sfu_long: false,
+        sfu_id: 12,
+        layer_seq: 1,
+        capture_ms: unix_now_ms(),
+        send_ms: unix_now_ms(),
+    });
     let protected = protect_rtp_no_seq(&rtp, &annex_b, &keys, 777);
     let mut packet = vec![msg_types::VIDEO_DOWN];
     packet.extend_from_slice(&protected);
@@ -1721,4 +1774,70 @@ fn one_to_one_video_send_emits_every_key_and_delta_frame() {
         "relay should receive all frames, got {received}"
     );
     backend.stop();
+}
+
+#[test]
+fn local_layer_request_events_cover_camera_and_share() {
+    let mut packet = build_group_video_quality_request(
+        77,
+        0,
+        2,
+        &[
+            GroupVideoQualityRequest {
+                uid: 111,
+                quality_id: 2,
+            },
+            GroupVideoQualityRequest {
+                uid: 777,
+                quality_id: 1,
+            },
+            GroupVideoQualityRequest {
+                uid: 222,
+                quality_id: 0,
+            },
+            GroupVideoQualityRequest {
+                uid: 111,
+                quality_id: 0xff,
+            },
+        ],
+    );
+    packet[0] = msg_types::SERVER_REPLY;
+    packet[1] = crate::protocol::zrtp::MAGIC_BYTE;
+    assert_eq!(
+        local_layer_request_events(&packet, Some(111), Some(777)),
+        vec![
+            GroupMediaEvent::LocalCameraRequested,
+            GroupMediaEvent::LocalShareRequested
+        ]
+    );
+    assert_eq!(
+        local_layer_request_events(&packet, None, None),
+        Vec::<GroupMediaEvent>::new()
+    );
+}
+
+#[test]
+fn peer_keyframe_requests_are_throttled_per_ssrc() {
+    let relay = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let relay_addr = relay.local_addr().unwrap();
+    let backend = ZrtcMediaBackend::new().expect("media backend");
+    *backend.params.lock().unwrap() = Some(MediaSessionParams {
+        call_id: 123,
+        host_call: 111,
+        uid: 111,
+        peer_uid: 111,
+        sess_id: vec![0x42; 30],
+        role: MediaRole::Callee,
+        kind: MediaKind::Group,
+        send_udp: true,
+        video_enabled: true,
+        video_config: serde_json::json!({}),
+        p2p_candidates: Vec::new(),
+    });
+    *backend.rtcp.lock().unwrap() = Some(RtcpFeedback::new(111));
+    *backend.selected_server.lock().unwrap() = Some((relay_addr, 0x1122_3344));
+
+    assert_eq!(backend.request_peer_keyframe(Some(222)), Ok(true));
+    assert_eq!(backend.request_peer_keyframe(Some(223)), Ok(true));
+    assert_eq!(backend.request_peer_keyframe(Some(222)), Ok(false));
 }

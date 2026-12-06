@@ -23,7 +23,7 @@ pub fn is_x11_session() -> bool {
     x11::is_x11_session()
 }
 
-const SCREEN_CAPTURE_CANCELLED: &str = "__zcall_screen_capture_cancelled__";
+pub(crate) const SCREEN_CAPTURE_CANCELLED: &str = "__zcall_screen_capture_cancelled__";
 
 fn run_capture_worker(worker: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     catch_unwind(AssertUnwindSafe(worker)).unwrap_or_else(|payload| {
@@ -190,17 +190,17 @@ impl ScreenCapture {
                 let result = run_capture_worker(|| {
                     if x11::is_x11_session() {
                         x11::capture_worker(
-                            worker_stop,
+                            &worker_stop,
                             tx,
                             status_tx.clone(),
-                            ScreenEncodeConfig {
+                            &ScreenEncodeConfig {
                                 bitrate,
                                 max_short,
                                 force_keyframe: worker_force_keyframe,
                                 target_fps: worker_target_fps,
                                 capture_fps: worker_capture_fps,
                             },
-                            source,
+                            source.as_deref(),
                         )
                     } else {
                         portal::capture_worker(
@@ -286,6 +286,27 @@ impl ScreenCapture {
                     });
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl ScreenCapture {
+    /// Synthetic capture with no worker: engine tests push status and frames.
+    pub(crate) fn test_stub() -> (Self, SyncSender<Result<(), String>>) {
+        let (status_tx, status) = std::sync::mpsc::sync_channel(2);
+        let (_frame_tx, frames) = sync_channel(2);
+        (
+            Self {
+                stop: Arc::new(AtomicBool::new(false)),
+                frames,
+                status,
+                force_keyframe: Arc::new(AtomicBool::new(false)),
+                target_fps: Arc::new(AtomicU32::new(15)),
+                finished: Arc::new(AtomicBool::new(false)),
+                worker: Mutex::new(None),
+            },
+            status_tx,
+        )
     }
 }
 

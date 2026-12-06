@@ -318,11 +318,11 @@ fn x11_capture_worker_encodes_a_root_frame_when_an_x_server_is_available() {
     };
     let worker = thread::spawn(move || {
         capture_worker(
-            worker_stop,
+            &worker_stop,
             frame_tx,
             status_tx,
-            settings,
-            Some("screen:0".into()),
+            &settings,
+            Some("screen:0"),
         )
     });
     assert_eq!(

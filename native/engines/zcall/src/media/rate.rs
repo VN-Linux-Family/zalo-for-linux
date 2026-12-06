@@ -100,6 +100,7 @@ fn configured_ladder(
     max_width: u32,
     max_height: u32,
     max_fps: u32,
+    min_kbps: u32,
     max_kbps: u32,
     keyframe_interval_ms: u64,
 ) -> Vec<Rung> {
@@ -115,7 +116,7 @@ fn configured_ladder(
                     let fps = row.get("fps").and_then(Value::as_u64).unwrap_or(15) as u32;
                     let kbps = row.get("bitrate").and_then(Value::as_u64)? as u32;
                     let (width, height) = dimensions(res)?;
-                    if kbps < MIN_KBPS
+                    if kbps < min_kbps
                         || kbps > max_kbps
                         || width > max_width
                         || height > max_height
@@ -142,13 +143,14 @@ fn default_ladder(
     max_width: u32,
     max_height: u32,
     max_fps: u32,
+    min_kbps: u32,
     max_kbps: u32,
     keyframe_interval_ms: u64,
 ) -> Vec<Rung> {
     DEFAULT_LADDER
         .iter()
         .filter(|(_, width, height, _, kbps)| {
-            *kbps >= MIN_KBPS && *kbps <= max_kbps && *width <= max_width && *height <= max_height
+            *kbps >= min_kbps && *kbps <= max_kbps && *width <= max_width && *height <= max_height
         })
         .map(|(id, width, height, fps, kbps)| Rung {
             profile: VideoProfile {
@@ -180,6 +182,7 @@ impl SendRateController {
         let max_height = positive(config, "maxHeight", 720);
         let max_fps = positive(config, "codecMaxFps", 24);
         let max_kbps = positive(config, "maxBitrate", 1500);
+        let min_kbps = positive(config, "minBitrate", MIN_KBPS).min(max_kbps);
         let keyframe_interval_ms = u64::from(positive(config, "keyFrameIntervalMs", 10_000));
 
         let mut ladder = configured_ladder(
@@ -187,6 +190,7 @@ impl SendRateController {
             max_width,
             max_height,
             max_fps,
+            min_kbps,
             max_kbps,
             keyframe_interval_ms,
         );
@@ -195,6 +199,7 @@ impl SendRateController {
                 max_width,
                 max_height,
                 max_fps,
+                min_kbps,
                 max_kbps,
                 keyframe_interval_ms,
             );
@@ -206,10 +211,10 @@ impl SendRateController {
                     width: 426,
                     height: 240,
                     fps: 10,
-                    bitrate: 100_000,
+                    bitrate: min_kbps.saturating_mul(1000),
                     keyframe_interval_ms,
                 },
-                kbps: 100,
+                kbps: min_kbps,
             });
         }
         ladder.sort_by_key(|rung| rung.kbps);

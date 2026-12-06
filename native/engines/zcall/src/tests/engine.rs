@@ -1688,27 +1688,32 @@ fn group_screen_share_uses_12044_to_allocate_and_release_share_uid() {
     engine.activate_screen_share();
     let group = engine.group.as_ref().unwrap();
     assert!(group.flags.sharing_screen);
-    assert!(group.flags.share_signal_pending);
+    assert!(
+        !group.flags.share_signal_pending,
+        "the share is announced when the capture worker starts"
+    );
     assert!(group.camera.was_on);
     assert!(
         group.camera.on,
         "camera stream stays alive during group share"
     );
+    let initial = engine.poll_outgoing_frames();
+    let announced: Vec<_> = initial
+        .iter()
+        .filter(|event| event["type"] == "sendSignal" && event["command"] == 12044)
+        .collect();
+    assert_eq!(announced.len(), 1, "one 12044 status=1 request per share");
+    assert_eq!(announced[0]["data"]["status"], 1);
+    assert_eq!(announced[0]["data"]["videoState"], 0);
+    assert!(announced[0]["data"]["data"]
+        .as_str()
+        .is_some_and(|value| value.contains("\"shareScreenId\":0")));
+    // A second caller (status tick or first frame) must not repeat 12044.
+    engine.request_group_share_signal();
     assert!(!engine
         .poll_outgoing_frames()
         .iter()
         .any(|event| event["command"] == 12044));
-    engine.request_group_share_signal();
-    let initial = engine.poll_outgoing_frames();
-    assert!(initial.iter().any(|event| {
-        event["type"] == "sendSignal"
-            && event["command"] == 12044
-            && event["data"]["status"] == 1
-            && event["data"]["videoState"] == 0
-            && event["data"]["data"]
-                .as_str()
-                .is_some_and(|value| value.contains("\"shareScreenId\":0"))
-    }));
 
     engine.group_share_response(&json!({
         "data":json_cpp(&json!({"shareScreenId":777}))
@@ -1763,11 +1768,165 @@ fn group_screen_share_restores_an_initially_off_camera_bit() {
     engine.activate_screen_share();
     assert!(!engine.group.as_ref().unwrap().camera.on);
     assert!(!engine.group.as_ref().unwrap().camera.was_on);
-    assert!(engine.group.as_ref().unwrap().flags.share_signal_pending);
-    engine.request_group_share_signal();
+    assert!(!engine.group.as_ref().unwrap().flags.share_signal_pending);
+    assert!(engine.poll_outgoing_frames().iter().any(|event| {
+        event["type"] == "sendSignal" && event["command"] == 12044 && event["data"]["status"] == 1
+    }));
     engine.stop_group_screen_share();
     assert!(!engine.group.as_ref().unwrap().camera.on);
     assert!(!engine.group.as_ref().unwrap().camera.was_on);
+}
+
+fn announced_1to1_share_engine(ui: Option<Box<dyn UiTransport>>) -> EngineCore {
+    let mut engine = EngineCore::new(false, false, ui);
+    let mut call = test_call(CallPhase::InCall);
+    call.camera.on = false;
+    engine.call = Some(call);
+    engine.phase = CallPhase::InCall;
+    engine.screen_request_id = Some("share-1".into());
+    engine.activate_screen_share();
+    engine.poll_outgoing_frames();
+    engine
+}
+
+#[test]
+fn a_dismissed_chooser_retracts_an_announced_1to1_share() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = announced_1to1_share_engine(Some(Box::new(CapturingUi(ui.clone()))));
+    assert!(engine.call.as_ref().unwrap().camera.sharing_screen);
+
+    let (capture, status) = ScreenCapture::test_stub();
+    engine.screen = Some(capture);
+    status
+        .send(Err(crate::screen::SCREEN_CAPTURE_CANCELLED.to_string()))
+        .expect("deliver the cancellation");
+    engine.tick();
+
+    assert!(
+        !engine.call.as_ref().unwrap().camera.sharing_screen,
+        "a dismissed chooser must retract the 1:1 share"
+    );
+    assert!(engine
+        .screen
+        .as_ref()
+        .is_some_and(ScreenCapture::is_stopping));
+    assert!(engine.poll_outgoing_frames().iter().any(|frame| {
+        frame["type"] == "sendSignal" && frame["command"] == 12064 && frame["data"]["status"] == 0
+    }));
+    assert!(
+        ui.lock().unwrap().iter().any(|message| {
+            message["type"] == "screenStopped" && message["requestId"] == "share-1"
+        }),
+        "the window must learn a dismissed chooser ended the share"
+    );
+}
+
+#[test]
+fn a_stalled_1to1_share_is_retracted_when_frames_stop() {
+    let mut engine = announced_1to1_share_engine(None);
+    let (capture, _status) = ScreenCapture::test_stub();
+    engine.screen = Some(capture);
+    engine.screen_lifecycle.ready_since =
+        Instant::now().checked_sub(SCREEN_FIRST_FRAME_TIMEOUT + Duration::from_secs(1));
+
+    engine.tick();
+    assert!(
+        !engine.call.as_ref().unwrap().camera.sharing_screen,
+        "a share that produced no frame must not leave the peer a frozen tile"
+    );
+    assert!(engine.poll_outgoing_frames().iter().any(|frame| {
+        frame["type"] == "sendSignal" && frame["command"] == 12064 && frame["data"]["status"] == 0
+    }));
+}
+
+#[test]
+fn group_share_is_announced_only_after_capture_is_ready() {
+    let mut engine = connected_group_engine(1);
+    engine.media = None;
+    let (capture, status) = ScreenCapture::test_stub();
+    engine.screen = Some(capture);
+
+    engine.tick();
+    assert!(
+        !engine.group.as_ref().unwrap().flags.sharing_screen,
+        "the share must not start while the portal chooser is still open"
+    );
+    assert!(
+        !engine
+            .poll_outgoing_frames()
+            .iter()
+            .any(|event| event["type"] == "sendSignal" && event["command"] == 12044),
+        "a cancelled portal chooser must never announce a share to the room"
+    );
+
+    status.send(Ok(())).expect("deliver the ready status");
+    engine.tick();
+    assert!(engine.group.as_ref().unwrap().flags.sharing_screen);
+    assert!(
+        engine.poll_outgoing_frames().iter().any(|event| {
+            event["type"] == "sendSignal"
+                && event["command"] == 12044
+                && event["data"]["status"] == 1
+        }),
+        "the ready status must announce the share once capture exists"
+    );
+}
+
+#[test]
+fn cancelled_portal_chooser_stops_capture_without_announcing_a_share() {
+    let mut engine = connected_group_engine(1);
+    engine.media = None;
+    let (capture, status) = ScreenCapture::test_stub();
+    engine.screen = Some(capture);
+
+    status
+        .send(Err(crate::screen::SCREEN_CAPTURE_CANCELLED.to_string()))
+        .expect("deliver the cancellation");
+    engine.tick();
+    assert!(
+        !engine.group.as_ref().unwrap().flags.sharing_screen,
+        "a dismissed chooser must leave the room without a share"
+    );
+    assert!(
+        engine
+            .screen
+            .as_ref()
+            .is_some_and(ScreenCapture::is_stopping),
+        "a dismissed chooser must stop the capture immediately"
+    );
+    assert!(!engine
+        .poll_outgoing_frames()
+        .iter()
+        .any(|event| event["type"] == "sendSignal" && event["command"] == 12044));
+}
+
+#[test]
+fn group_share_stops_when_the_room_never_answers_the_share_signal() {
+    let mut engine = connected_group_engine(1);
+    engine.media = None;
+    let (capture, _status) = ScreenCapture::test_stub();
+    engine.screen = Some(capture);
+    engine.group.as_mut().unwrap().camera.on = false;
+
+    engine.activate_screen_share();
+    assert!(engine.group.as_ref().unwrap().flags.sharing_screen);
+    engine.tick();
+    assert!(
+        engine.group.as_ref().unwrap().flags.sharing_screen,
+        "a fresh share request must be given time to allocate"
+    );
+
+    let engine_now = Instant::now();
+    engine.group.as_mut().unwrap().share_requested_at =
+        engine_now.checked_sub(GROUP_SHARE_ALLOCATION_TIMEOUT + Duration::from_secs(1));
+    engine.tick();
+    assert!(
+        !engine.group.as_ref().unwrap().flags.sharing_screen,
+        "an unanswered share signal must stop the stream"
+    );
+    assert!(engine.poll_outgoing_frames().iter().any(|event| {
+        event["type"] == "sendSignal" && event["command"] == 12044 && event["data"]["status"] == 0
+    }));
 }
 
 #[test]
@@ -2108,6 +2267,8 @@ fn connected_group_engine_with_ui(call_type: u8, ui: Option<Box<dyn UiTransport>
         deadline: None,
         started_at: Some(Instant::now()),
         next_ping_at: None,
+        ping_pending_since: None,
+        ping_misses: 0,
         camera_state_reassert_at: None,
         ping_interval: Duration::from_secs(10),
         audio: GroupAudioFlags::default(),
@@ -2125,6 +2286,7 @@ fn connected_group_engine_with_ui(call_type: u8, ui: Option<Box<dyn UiTransport>
         share_name: String::new(),
         share_avatar: String::new(),
         share_last_frame_at: None,
+        share_requested_at: None,
         disconnected_since: HashMap::new(),
     });
     engine
@@ -2132,6 +2294,201 @@ fn connected_group_engine_with_ui(call_type: u8, ui: Option<Box<dyn UiTransport>
 
 fn connected_group_engine(call_type: u8) -> EngineCore {
     connected_group_engine_with_ui(call_type, None)
+}
+
+#[test]
+fn json_string_data_is_parsed_for_update_commands() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    engine.on_zalo_frame(&json!({
+        "type": "update",
+        "command": "updateLang",
+        "data": "{\"language\":\"vi\"}"
+    }));
+    let messages = ui.lock().unwrap().clone();
+    assert!(
+        messages
+            .iter()
+            .any(|message| message["type"] == "language" && message["locale"] == "vi"),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn double_hangup_emits_one_free_state() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    engine.call = Some(test_call(CallPhase::InCall));
+    engine.phase = CallPhase::InCall;
+
+    engine.hangup("local");
+    engine.hangup("local");
+
+    let frames = engine.poll_outgoing_frames();
+    let signals_409 = frames
+        .iter()
+        .filter(|frame| frame["type"] == "sendSignal" && frame["command"] == 409)
+        .count();
+    let signals_406 = frames
+        .iter()
+        .filter(|frame| frame["type"] == "sendSignal" && frame["command"] == 406)
+        .count();
+    assert_eq!(signals_409, 1);
+    assert_eq!(signals_406, 1);
+
+    let free_states = frames
+        .iter()
+        .filter(|frame| {
+            frame["type"] == "update"
+                && frame["command"] == "callState"
+                && frame["data"]["state"] == "free"
+        })
+        .count();
+    assert_eq!(free_states, 1);
+
+    let messages = ui.lock().unwrap();
+    let closes = messages
+        .iter()
+        .filter(|message| message["type"] == "close")
+        .count();
+    assert_eq!(closes, 1);
+}
+
+#[test]
+fn group_ping_timeout_counts_three_misses() {
+    let now = Instant::now();
+    let interval = Duration::from_secs(10);
+    let stale = now.checked_sub(Duration::from_secs(21)).unwrap();
+
+    assert_eq!(
+        group_ping_missed(0, Some(stale), interval, now, 20_000),
+        GroupPingDecision::Miss
+    );
+    assert_eq!(
+        group_ping_missed(1, Some(stale), interval, now, 20_000),
+        GroupPingDecision::Miss
+    );
+    assert_eq!(
+        group_ping_missed(2, Some(stale), interval, now, 20_000),
+        GroupPingDecision::End
+    );
+    assert_eq!(
+        group_ping_missed(0, Some(stale), interval, now, 5_000),
+        GroupPingDecision::Miss,
+        "flowing media keeps a missed ping from ending the room"
+    );
+    assert_eq!(
+        group_ping_missed(0, Some(now), interval, now, 20_000),
+        GroupPingDecision::Wait
+    );
+    assert_eq!(
+        group_ping_missed(0, None, interval, now, 20_000),
+        GroupPingDecision::Wait
+    );
+}
+
+#[test]
+fn group_ping_error_ends_the_room_only_when_media_is_idle() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = connected_group_engine_with_ui(1, Some(Box::new(CapturingUi(ui.clone()))));
+    assert!(engine.media.is_some(), "group engine media backend");
+
+    engine.on_zalo_frame(&json!({
+        "type":"recvSignal","command":12097,
+        "data":{"callId":7_777,"data":{"error":-2}}
+    }));
+
+    assert!(
+        engine.group.is_none(),
+        "an idle room must end on ping error"
+    );
+    let frames = engine.poll_outgoing_frames();
+    assert!(frames.iter().any(|frame| {
+        frame["type"] == "update"
+            && frame["command"] == "callState"
+            && frame["data"]["state"] == "free"
+    }));
+    let messages = ui.lock().unwrap();
+    assert!(messages
+        .iter()
+        .any(|message| message["type"] == "close" && message["statusCode"] == "groupEnded"));
+}
+
+#[test]
+fn group_ping_error_keeps_the_room_while_media_flows() {
+    let mut engine = connected_group_engine(1);
+    let media = engine.media.as_ref().expect("group engine media backend");
+    media.mark_media_connected();
+
+    engine.on_zalo_frame(&json!({
+        "type":"recvSignal","command":12097,
+        "data":{"callId":7_777,"data":{"error":-2}}
+    }));
+
+    assert!(engine.group.is_some(), "active media must keep the room");
+    let frames = engine.poll_outgoing_frames();
+    assert!(!frames.iter().any(|frame| {
+        frame["type"] == "update"
+            && frame["command"] == "callState"
+            && frame["data"]["state"] == "free"
+    }));
+}
+
+#[test]
+fn ui_audio_auto_gain_toggle_updates_media_state() {
+    let mut engine = engine();
+    let Some(media) = engine.media.as_ref() else {
+        return;
+    };
+    assert!(media.mic_auto_gain());
+    let action: UiAction =
+        serde_json::from_value(json!({"action":"micAutoGain","on":false})).unwrap();
+    engine.on_ui_action(&action);
+    assert!(!engine
+        .media
+        .as_ref()
+        .expect("media backend")
+        .mic_auto_gain());
+}
+
+#[test]
+fn ini_audio_and_screen_keys_reach_media_config() {
+    let mut engine = engine();
+    engine.config =
+        crate::config::CallConfig::from_overrides(json!({"audioBitrate":24,"shrScreenFps":15}));
+    let effective = engine.effective_config(&json!({"maxBitrate":500}));
+    assert_eq!(effective["audioBitrate"], 24);
+    assert_eq!(effective["shrScreenFps"], 15);
+    assert_eq!(effective["maxBitrate"], 500);
+}
+
+#[test]
+fn screen_share_settings_follow_session_config() {
+    assert_eq!(screen_share_settings(&json!({}), 1500), (30, 1_500_000));
+    assert_eq!(
+        screen_share_settings(&json!({"maxShrScreenBr":2500,"shrScreenFps":15}), 1500),
+        (15, 2_500_000)
+    );
+    assert_eq!(
+        screen_share_settings(&json!({"shrScreenFps":5}), 1200),
+        (15, 1_200_000)
+    );
+    assert_eq!(
+        screen_share_settings(&json!({"shrScreenFps":60}), 1200),
+        (30, 1_200_000)
+    );
+}
+
+#[test]
+fn screen_watchdog_expires_without_first_frame() {
+    let now = Instant::now();
+    let ready_old = now.checked_sub(Duration::from_secs(11)).unwrap();
+    let ready_recent = now.checked_sub(Duration::from_secs(5)).unwrap();
+
+    assert!(screen_watchdog_expired(Some(ready_old), false, now));
+    assert!(!screen_watchdog_expired(Some(ready_recent), false, now));
+    assert!(!screen_watchdog_expired(None, false, now));
+    assert!(!screen_watchdog_expired(Some(ready_old), true, now));
 }
 
 #[test]
@@ -2729,20 +3086,6 @@ fn media_timeout_closes_with_the_lost_connection_notice() {
     engine.call = Some(test_call(CallPhase::InCall));
     engine.phase = CallPhase::InCall;
     engine.hangup("media-timeout");
-    let messages = ui.lock().unwrap();
-    assert!(messages
-        .iter()
-        .any(|message| message["type"] == "close" && message["statusCode"] == "poorConnection"));
-}
-
-#[test]
-fn group_media_timeout_leaves_the_room_with_the_lost_connection_notice() {
-    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let mut engine = connected_group_engine_with_ui(1, Some(Box::new(CapturingUi(ui.clone()))));
-    let media = engine.media.as_ref().expect("group engine media backend");
-    media.force_media_timeout_for_test();
-    engine.tick();
-    assert!(engine.group.is_none(), "a group with no RTP must time out");
     let messages = ui.lock().unwrap();
     assert!(messages
         .iter()

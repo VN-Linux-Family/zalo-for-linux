@@ -2,6 +2,9 @@
 
 use crate::crypto::callv2::{decrypt, encrypt};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_CHUNK_ID: AtomicU64 = AtomicU64::new(1);
 
 const MAX_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FRAME_HEX_BYTES: usize = 8 * 1024 * 1024;
@@ -196,9 +199,7 @@ pub fn format_outgoing_frames(value: &serde_json::Value, key: &[u8; 16]) -> Vec<
         out.extend_from_slice(hex.as_bytes());
         out.push(b'$');
     } else {
-        let id = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
+        let id = NEXT_CHUNK_ID.fetch_add(1, Ordering::Relaxed);
         let total = hex.len().div_ceil(4000);
         for i in 0..total {
             let start = i * 4000;
@@ -227,6 +228,34 @@ mod tests {
             events.extend(parser.push(bytes));
         }
         assert!(matches!(events.as_slice(), [FrameEvent::Json(decoded)] if decoded == &value));
+    }
+
+    #[test]
+    fn two_large_frames_in_the_same_millisecond_stay_independent() {
+        let key = [0x11; 16];
+        let first = serde_json::json!({"payload":"a".repeat(5000)});
+        let second = serde_json::json!({"payload":"b".repeat(5000)});
+        let mut wire = format_outgoing_frames(&first, &key);
+        wire.extend_from_slice(&format_outgoing_frames(&second, &key));
+
+        let ids: Vec<&str> = wire
+            .split(|byte| *byte == b'$')
+            .filter(|part| !part.is_empty())
+            .filter_map(|part| std::str::from_utf8(part).ok()?.split('#').nth(1))
+            .collect();
+        let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
+        assert!(ids.len() > 2, "both frames must be multipart");
+        assert_eq!(unique.len(), 2, "each frame must own a distinct message id");
+
+        let mut parser = FrameParser::new(key, false);
+        let mut events = Vec::new();
+        for piece in wire.chunks(7) {
+            events.extend(parser.push(piece));
+        }
+        assert!(
+            matches!(events.as_slice(), [FrameEvent::Json(a), FrameEvent::Json(b)] if a == &first && b == &second)
+        );
+        assert!(parser.chunks.is_empty());
     }
 
     #[test]

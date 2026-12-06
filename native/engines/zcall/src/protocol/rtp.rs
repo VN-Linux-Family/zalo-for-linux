@@ -99,24 +99,36 @@ pub fn build_group_audio_rtp_header(
     h
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The RTP wire-header fields are intentionally passed explicitly to match the protocol layout."
-)]
+#[derive(Debug, Clone, Copy)]
+pub struct GroupVideoHeader {
+    pub seq: u16,
+    pub ts: u32,
+    pub ssrc: u32,
+    pub tw_seq: u16,
+    pub marker: bool,
+    pub pt: u8,
+    pub sfu_long: bool,
+    pub sfu_id: u8,
+    pub layer_seq: u16,
+    pub capture_ms: u64,
+    pub send_ms: u64,
+}
+
 #[must_use]
-pub fn build_group_video_rtp_header(
-    seq: u16,
-    ts: u32,
-    ssrc: u32,
-    tw_seq: u16,
-    marker: bool,
-    pt: u8,
-    sfu_long: bool,
-    sfu_id: u8,
-    layer_seq: u16,
-    capture_ms: u64,
-    send_ms: u64,
-) -> Vec<u8> {
+pub fn build_group_video_rtp_header(header: GroupVideoHeader) -> Vec<u8> {
+    let GroupVideoHeader {
+        seq,
+        ts,
+        ssrc,
+        tw_seq,
+        marker,
+        pt,
+        sfu_long,
+        sfu_id,
+        layer_seq,
+        capture_ms,
+        send_ms,
+    } = header;
     let id = if sfu_id != 0 {
         sfu_id
     } else if sfu_long {

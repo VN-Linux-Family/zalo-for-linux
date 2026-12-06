@@ -136,6 +136,17 @@ fn preferred_device<'a>(
     devices.first()
 }
 
+fn selected_camera<'a>(cameras: &'a [Value], preference: Option<&str>) -> Option<&'a Value> {
+    preference
+        .filter(|id| !id.is_empty())
+        .and_then(|id| {
+            cameras
+                .iter()
+                .find(|camera| camera["id"].as_str() == Some(id))
+        })
+        .or_else(|| cameras.first())
+}
+
 #[must_use]
 pub fn list_devices() -> Value {
     let inventory = pulse_device_inventory().unwrap_or_default();
@@ -192,17 +203,11 @@ pub fn zalo_device_list() -> Value {
     let selected_mic = preferred_device(&mics, &prefs.mic, default_mic).map(to_zalo_item);
     let selected_speaker =
         preferred_device(&speakers, &prefs.speaker, default_speaker).map(to_zalo_item);
-    // A missing camera preference means the system default, represented as
-    // null so Zalo does not pin the first enumerated device.
-    let selected_camera = prefs
-        .camera
-        .as_ref()
-        .and_then(|pref| {
-            cameras
-                .iter()
-                .find(|camera| camera["id"].as_str() == Some(pref.id.as_str()))
-        })
-        .map(to_zalo_item);
+    // Zalo's camera dropdown has no "default device" entry, so a null
+    // defaultVidDevice leaves it unselected even when a camera exists.
+    let selected_camera =
+        selected_camera(&cameras, prefs.camera.as_ref().map(|pref| pref.id.as_str()))
+            .map(to_zalo_item);
 
     json!({
         "autoAudioInput":prefs.mic.is_empty(),
@@ -259,7 +264,11 @@ fn apply_zalo_device_config(prefs: &mut DevicePrefs, data: &Value) {
             // Zalo's "no explicit camera" means the helper follows the
             // system default; a stale preference must not override it.
             prefs.camera = None;
-        } else if let Some(id) = device.get("id").and_then(Value::as_str) {
+        } else if let Some(id) = device
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        {
             prefs.camera = Some(CameraPref {
                 id: id.to_string(),
                 label: device

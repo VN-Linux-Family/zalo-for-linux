@@ -49,19 +49,19 @@ fn group_audio_header_matches_phone_layout_without_transport_cc() {
 
 #[test]
 fn group_video_header_matches_short_sfu_extension_layout() {
-    let header = build_group_video_rtp_header(
-        7,
-        9000,
-        42,
-        8,
-        true,
-        98,
-        false,
-        12,
-        3,
-        1_700_000_000_000,
-        1_700_000_000_010,
-    );
+    let header = build_group_video_rtp_header(GroupVideoHeader {
+        seq: 7,
+        ts: 9000,
+        ssrc: 42,
+        tw_seq: 8,
+        marker: true,
+        pt: 98,
+        sfu_long: false,
+        sfu_id: 12,
+        layer_seq: 3,
+        capture_ms: 1_700_000_000_000,
+        send_ms: 1_700_000_000_010,
+    });
     assert_eq!(header.len(), 36);
     assert_eq!(header[0], 0x90);
     assert_eq!(header[1], 0x80 | 0x62);
@@ -76,19 +76,19 @@ fn group_video_header_matches_short_sfu_extension_layout() {
 
 #[test]
 fn group_video_header_matches_long_sfu_extension_layout() {
-    let header = build_group_video_rtp_header(
-        9,
-        18000,
-        77,
-        10,
-        false,
-        97,
-        true,
-        14,
-        5,
-        1_700_000_000_000,
-        1_700_000_000_020,
-    );
+    let header = build_group_video_rtp_header(GroupVideoHeader {
+        seq: 9,
+        ts: 18000,
+        ssrc: 77,
+        tw_seq: 10,
+        marker: false,
+        pt: 97,
+        sfu_long: true,
+        sfu_id: 14,
+        layer_seq: 5,
+        capture_ms: 1_700_000_000_000,
+        send_ms: 1_700_000_000_020,
+    });
     assert_eq!(header.len(), 40);
     assert_eq!(header[23], (14 << 4) | 6);
     assert_eq!(header[24], 0x03);

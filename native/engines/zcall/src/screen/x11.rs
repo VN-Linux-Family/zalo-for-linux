@@ -809,24 +809,17 @@ fn capture_window_with_shm<'a>(
     }
 }
 
-// These owned values are intentionally moved into the worker's encoder thread.
-// Floating-point conversion is acceptable for approximate diagnostic FPS/timing only.
-#[expect(
-    clippy::needless_pass_by_value,
-    clippy::cast_precision_loss,
-    reason = "Worker-owned values move into the encoder thread; float conversion is only approximate diagnostic timing."
-)]
 pub(super) fn capture_worker(
-    stop: Arc<AtomicBool>,
+    stop: &Arc<AtomicBool>,
     tx: SyncSender<super::EncodedScreenFrame>,
     status: SyncSender<Result<(), String>>,
-    settings: ScreenEncodeConfig,
-    source: Option<String>,
+    settings: &ScreenEncodeConfig,
+    source: Option<&str>,
 ) -> Result<(), String> {
     if !is_x11_session() {
         return Err("X11 capture requested outside an X11 session".into());
     }
-    let target = parse_target(source.as_deref())?;
+    let target = parse_target(source)?;
     let (conn, screen_num) = connect_x11rb()?;
     let root = conn
         .setup()
@@ -839,7 +832,7 @@ pub(super) fn capture_worker(
     let raw_frames = Arc::new(super::LatestFrameQueue::default());
     let encoder_raw_frames = raw_frames.clone();
     let enc_stop = stop.clone();
-    let enc_settings = settings.clone();
+    let enc_settings = (*settings).clone();
     let enc_status = status;
     let encoded_frame_seen = Arc::new(AtomicBool::new(false));
     let encoder_encoded_frame_seen = encoded_frame_seen.clone();
@@ -893,8 +886,10 @@ pub(super) fn capture_worker(
             max_capture_ms = max_capture_ms.max(capture_ms);
             if stats_started.elapsed() >= Duration::from_secs(5) {
                 let window_seconds = stats_started.elapsed().as_secs_f64();
-                let measured_fps = captured_frames as f64 / window_seconds;
-                let average_ms = total_capture_ms / captured_frames.max(1) as f64;
+                let measured_fps =
+                    f64::from(u32::try_from(captured_frames).unwrap_or(u32::MAX)) / window_seconds;
+                let average_ms = total_capture_ms
+                    / f64::from(u32::try_from(captured_frames.max(1)).unwrap_or(u32::MAX));
                 crate::zcall_log!(
                     "[zcall-screen] X11 capture stats: fps={measured_fps:.1}, avg_ms={average_ms:.1}, max_ms={max_capture_ms:.1}, overwritten={overwritten_frames}"
                 );

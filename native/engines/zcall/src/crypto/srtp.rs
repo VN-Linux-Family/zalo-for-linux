@@ -334,10 +334,6 @@ pub fn sha1(chunks: &[&[u8]]) -> [u8; 20] {
     out
 }
 
-#[expect(
-    clippy::many_single_char_names,
-    reason = "SHA-1 state variables use the conventional names from the algorithm specification."
-)]
 fn process_sha1_block(
     block: &[u8; 64],
     h0: &mut u32,
@@ -359,37 +355,37 @@ fn process_sha1_block(
         w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
     }
 
-    let mut a = *h0;
-    let mut b = *h1;
-    let mut c = *h2;
-    let mut d = *h3;
-    let mut e = *h4;
+    let mut va = *h0;
+    let mut vb = *h1;
+    let mut vc = *h2;
+    let mut vd = *h3;
+    let mut ve = *h4;
 
     for (i, &word) in w.iter().enumerate() {
         let (f, k) = match i {
-            0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999),
-            20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
-            40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
-            _ => (b ^ c ^ d, 0xCA62_C1D6),
+            0..=19 => ((vb & vc) | ((!vb) & vd), 0x5A82_7999),
+            20..=39 => (vb ^ vc ^ vd, 0x6ED9_EBA1),
+            40..=59 => ((vb & vc) | (vb & vd) | (vc & vd), 0x8F1B_BCDC),
+            _ => (vb ^ vc ^ vd, 0xCA62_C1D6),
         };
-        let temp = a
+        let temp = va
             .rotate_left(5)
             .wrapping_add(f)
-            .wrapping_add(e)
+            .wrapping_add(ve)
             .wrapping_add(k)
             .wrapping_add(word);
-        e = d;
-        d = c;
-        c = b.rotate_left(30);
-        b = a;
-        a = temp;
+        ve = vd;
+        vd = vc;
+        vc = vb.rotate_left(30);
+        vb = va;
+        va = temp;
     }
 
-    *h0 = h0.wrapping_add(a);
-    *h1 = h1.wrapping_add(b);
-    *h2 = h2.wrapping_add(c);
-    *h3 = h3.wrapping_add(d);
-    *h4 = h4.wrapping_add(e);
+    *h0 = h0.wrapping_add(va);
+    *h1 = h1.wrapping_add(vb);
+    *h2 = h2.wrapping_add(vc);
+    *h3 = h3.wrapping_add(vd);
+    *h4 = h4.wrapping_add(ve);
 }
 
 #[cfg(test)]

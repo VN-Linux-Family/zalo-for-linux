@@ -58,8 +58,8 @@ test('audio capture/playback and Opus are integrated into the standalone zcall R
   assert.match(pipewireBackend, /pipewire_get_sink_info/);
   assert.match(pipewireBackend, /pipewire_set_sink_volume/);
   assert.match(pipewireBackend, /pipewire_set_sink_mute/);
-  assert.match(backend, /AudioBackend::Pulse => pulse\(\)/);
-  assert.match(backend, /AudioBackend::PipeWire => pipewire\(\)/);
+  assert.match(backend, /AudioBackend::Pulse => \{[\s\S]*?pulse\(\)/);
+  assert.match(backend, /AudioBackend::PipeWire => \{[\s\S]*?pipewire\(\)/);
   assert.match(backend, /AudioBackend::Auto => auto_fallback\(purpose, pulse, pipewire\)/);
   assert.doesNotMatch(pulseBackend + pipewireBackend + clipGuard + devices, /unsafe|extern \"C\"|libpulse|pa_context_|zcall_pulse|pactl/,
     'PulseAudio control and device discovery must use safe Rust and the native protocol');
