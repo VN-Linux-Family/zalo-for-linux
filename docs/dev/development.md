@@ -67,15 +67,23 @@ npm run main:build
 
 ## Development Scripts
 
-| Command                  | Description                                                    |
-| ------------------------ | -------------------------------------------------------------- |
-| `npm run main:setup`     | `SETUP=true node scripts/main.js` (check + download + prepare) |
-| `npm run main:build`     | `BUILD=true node scripts/main.js` (build AppImage)             |
-| `npm run start`          | Run the app in development mode (after setup)                  |
-| `npm run build`          | Build AppImage only (calls `scripts/build.js`)                 |
-| `npm run download-dmg`   | Download Zalo DMG                                              |
-| `npm run prepare-app`    | Extract Zalo DMG and apply Linux patches                       |
-| `npm run prepare-zadark` | Build ZaDark dark-mode assets                                  |
+| Command                  | Description                                                          |
+| ------------------------ | -------------------------------------------------------------------- |
+| `npm run main:setup`     | `SETUP=true node build/scripts/main.js` (check + download + prepare) |
+| `npm run main:build`     | `BUILD=true node build/scripts/main.js` (build AppImage)             |
+| `npm run start`          | Run the app in development mode (preflight patches `app/` if needed) |
+| `npm run build`          | Build AppImage only (calls `build/scripts/build.js`)                 |
+| `npm run download-dmg`   | Download Zalo DMG                                                    |
+| `npm run prepare-app`    | Extract Zalo DMG and apply Linux patches                             |
+| `npm run prepare-zadark` | Build ZaDark dark-mode assets                                        |
+| `npm run ts:build`       | Emit the TypeScript sources into `build/`                            |
+| `npm run typecheck`      | Type-check all TypeScript sources                                    |
+| `npm run lint`           | Lint JS/TS with `oxlint`                                             |
+| `npm test`               | Build, then run the compiled test suite                              |
+
+TypeScript is now the source of truth and Electron runs the emitted `build/`
+tree. Read the [TypeScript Migration Guide](./typescript-migration.md) before
+adding files, changing paths, or removing `// @ts-nocheck`.
 
 ## Environment Variables
 

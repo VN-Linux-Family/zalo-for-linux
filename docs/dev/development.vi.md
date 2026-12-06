@@ -73,6 +73,25 @@ npm run start
 npm run main:build
 ```
 
+## TypeScript
+
+Toàn bộ mã nguồn hiện là `.ts`; Electron chạy cây `build/` được emit từ
+TypeScript. Trước khi thêm file, đổi đường dẫn, hoặc xoá `// @ts-nocheck`, đọc
+[Hướng dẫn migrate TypeScript](./typescript-migration.vi.md).
+
+```bash
+npm run ts:build       # emit toàn bộ nguồn TS vào build/
+npm run typecheck      # type-check
+npm run lint           # oxlint
+npm run format:check   # kiểm tra format code + Markdown
+npm test               # ts:build + chạy test trong build/tests
+```
+
+`npm start` và `npm run build` gọi `build/scripts/preflight-app.js` trước để
+đảm bảo `app/` đã được patch; nếu chưa, nó tự chạy hoặc báo chạy
+`npm run prepare-app`. Không chạy Electron/electron-builder trực tiếp trên
+`app/` thô.
+
 ## Thêm một bản vá mới (Adding a New Patch)
 
 > Hướng dẫn toàn diện và quy chuẩn viết patch chống trôi minification, xem chi tiết tại [patch-guide.vi.md](./patch-guide.vi.md).
