@@ -37,12 +37,12 @@ không tick gộp khi còn file con chưa đạt.
 
 | Chỉ số                 | Giá trị                                   |
 | :--------------------- | :---------------------------------------- |
-| File `.ts`             | 178                                       |
-| File emit `build/`     | 177 JS + 35 static file                   |
-| File còn `@ts-nocheck` | 75                                        |
+| File `.ts`             | 162                                       |
+| File emit `build/`     | 161 JS + 27 static file                   |
+| File còn `@ts-nocheck` | 68                                        |
 | `@ts-expect-error`     | 0                                         |
 | `any` tường minh       | 0                                         |
-| Test                   | 434 pass                                  |
+| Test                   | 414 pass                                  |
 | Gate                   | typecheck/lint/format:check/test đều pass |
 | `strict`               | `false` toàn cục                          |
 
@@ -87,7 +87,7 @@ Mục tiêu: biết chính xác cái gì có thể vỡ trước khi sửa type.
       `webContents.executeJavaScript`, `session`)
 - [ ] 2.7 Inventory native addon boundary: zfile, zimage, zjxl, zlang,
       db-cross-v4, os-sys-info, zcall engine (input/output thực tế)
-- [ ] 2.8 Xác nhận danh sách classic renderer vẫn đúng 9 file + `extensions/content`
+- [ ] 2.8 Xác nhận danh sách classic renderer vẫn đúng 8 file plugin + `extensions/content`
 - [ ] 2.9 Scan `scripts/patches/**` tìm pattern string trỏ vào source sắp sửa;
       ghi các cặp (patch : source : pattern) có rủi ro
 - [ ] 2.10 Scan test đọc source dạng text; ghi lại những assertion cần regex
@@ -127,7 +127,7 @@ Thứ tự bắt buộc: utils/build tools trước, runtime plugins sau, test c
 - [ ] `native/builder.ts`
 - [ ] 3.3.9 `native/builder.ts` pass strict (include file vào strict config)
 
-### 3.4 `scripts/` (top-level, 17 file)
+### 3.4 `scripts/` (top-level, 16 file)
 
 - [ ] 3.4.0 Research: pipeline `main`/`prepare-app`/`extract`/`download` dùng
       env + spawn; ghi rõ input/output từng script
@@ -143,12 +143,12 @@ Thứ tự bắt buộc: utils/build tools trước, runtime plugins sau, test c
 - [ ] `scripts/check-versions.ts`
 - [ ] `scripts/clean-unused.ts`
 - [ ] `scripts/ensure-desktop-schemes.ts`
-- [ ] `scripts/extract-screenshot-assets.ts`
 - [ ] `scripts/extract-zcall-assets.ts`
+- [ ] `scripts/extract-zcap-assets.ts`
 - [ ] `scripts/trim-appdir.ts`
 - [ ] 3.4.9 `scripts/*.ts` (top-level) pass strict
 
-### 3.5 `scripts/patches/` (39 file, chia theo nhóm)
+### 3.5 `scripts/patches/` (40 file, chia theo nhóm)
 
 - [ ] 3.5.0 Research: mỗi patch là transform trên bundle Zalo; xác định kiểu
       input `{ content, root }`, kiểu trả về, patch nào text-only
@@ -164,16 +164,17 @@ Thứ tự bắt buộc: utils/build tools trước, runtime plugins sau, test c
 - [ ] 3.5.5 Network/offline: `patch-network-and-sync-fix`,
       `patch-offline-startup`, `patch-call-signal-fix`
 - [ ] 3.5.6 Platform/UX: `patch-linux-guards`, `patch-shell-open-linux`,
-      `patch-xdg-user-dirs`, `patch-flatpak-file-transfer`, `patch-devtools`,
+      `patch-xdg-user-dirs`, `patch-platform-id`, `patch-devtools`,
       `patch-auto-launch`, `patch-quit-no-show`, `patch-notification-badge`,
-      `patch-auto-theme`, `patch-zadark-keep`, `patch-pasting-img`
+      `patch-auto-theme`, `patch-zadark-keep`, `patch-screenshot-mode-menu`,
+      `patch-zcap-linux`
 - [ ] 3.5.7 OCR/registry: `patch-zocr-pc-dist`, `patch-zocr-runtime`,
       `patch-plugin-component-registry`, `patch-zwalker`
 - [ ] 3.5.8 Research: kiểm tra chữ ký `main(options)` của từng patch khớp
       caller trong `patch-groups`/`apply-patches` (không đổi runtime)
 - [ ] 3.5.9 `scripts/patches/**` pass strict
 
-### 3.6 `plugins/` (37 file)
+### 3.6 `plugins/` (34 file)
 
 - [ ] 3.6.0 Research: mỗi plugin export `register(context)`; xác định context
       field thực dùng; liệt kê IPC channel + payload; liệt kê script classic
@@ -186,8 +187,7 @@ Thứ tự bắt buộc: utils/build tools trước, runtime plugins sau, test c
 - [ ] 3.6.5 Language Core: `language-core/{index,main-transport,renderer}.ts`
 - [ ] 3.6.6 Offline: `offline/{index,renderer,store}.ts`
 - [ ] 3.6.7 Userscripts: `userscripts/index.ts`
-- [ ] 3.6.8 Screenshot: `screenshot/{index,capture}.ts`,
-      `screenshot/ui/{preload,screencap}.ts`
+- [ ] 3.6.8 Capture: `capture-delay/index.ts`
 - [ ] 3.6.9 Dev mode / recalled / zadark: `dev-mode/index.ts`,
       `recalled-messages/{index,log,renderer}.ts`,
       `zadark/{index,renderer}.ts`
@@ -197,25 +197,16 @@ Thứ tự bắt buộc: utils/build tools trước, runtime plugins sau, test c
       module; chạy test plugin tương ứng
 - [ ] 3.6.12 `plugins/**` pass strict
 
-### 3.7 Native engines & addons
+### 3.7 Native addons (TS)
 
-- [ ] 3.7.0 Research: protocol engine ↔ main (`update`, `init`, `updateLocal`,
-      socket payload); đọc `zcall-native.ts` và `engine-core.ts` trước
-- [ ] `native/engines/zcall/native-engine/zcall-native.ts`
-- [ ] `native/engines/zcall/native-engine/engine-core.ts`
-- [ ] `native/engines/zcall/native-engine/call-window.ts`
-- [ ] `native/engines/zcall/native-engine/ui-client.ts`
-- [ ] `native/engines/zcall/native-engine/rtp.ts`
-- [ ] `native/engines/zcall/native-engine/rtcp.ts`
-- [ ] `native/engines/zcall/native-engine/send-rate.ts`
-- [ ] `native/engines/zcall/native-engine/srtp-aes.ts`
-- [ ] `native/engines/zcall/native-engine/zrtp-packet.ts`
-- [ ] `native/engines/zcall/native-engine/video.ts`
-- [ ] `native/engines/zcall/native-engine/backends/stub.ts`
-- [ ] `native/engines/zcall/native-engine/backends/zrtc-media.ts`
-- [ ] `native/engines/zcall/tools/lib/callv2-crypto.ts`
+ZCall và ZCap hiện là Rust (`native/engines/zcall`, `native/engines/zcap`,
+`native/crates/pipewire-client`), không nằm trong phạm vi TypeScript. Chỉ còn
+binding JS của addon nằm trong cây TS.
+
+- [ ] 3.7.0 Research: hợp đồng JS ↔ native của `zfile-linux` (API, kiểu trả
+      về, lỗi); xác nhận `native/engines/**` không còn file `.ts`
 - [ ] `native/addons/zfile/zfile-linux.ts`
-- [ ] 3.7.9 `native/**` pass strict (trừ binding sinh tự động nếu có)
+- [ ] 3.7.9 `native/addons/**` pass strict
 
 ### 3.8 Extensions & benchmarks
 
@@ -234,23 +225,22 @@ Thứ tự bắt buộc: utils/build tools trước, runtime plugins sau, test c
       `offline`, `plugin-language-integration`, `recalled-messages-language`
 - [ ] 3.9.2 Patches A: `patch-app-lock-titlebar`, `patch-auto-launch`,
       `patch-linux-guards`, `patch-network-and-sync`, `patch-offline-startup`,
-      `patch-pasting-img`, `patch-pipeline`
+      `patch-pipeline`, `patch-platform-id`, `patch-screenshot-mode-menu`
 - [ ] 3.9.3 Patches B: `patch-quit-no-show`, `patch-runtime-26-11-20`,
       `patch-titlebar-linux-css`, `patch-titlebar-linux`, `patch-wco-react`,
-      `patch-xdg-user-dirs`, `patch-zadark-translate`, `patch-zcall-callgate`
-- [ ] 3.9.4 Plugins: `plugins-badge-icon`, `plugins-dev-mode`,
-      `plugins-orchestrator`, `plugins-recalled-messages`,
-      `plugins-screenshot`, `plugins-shell-open`, `plugins-stores`,
-      `plugins-zadark-flatpak`, `advanced-settings-native-runtime`,
-      `advanced-settings-react-behavior`
+      `patch-xdg-user-dirs`, `patch-zadark-translate`, `patch-zcall-callgate`,
+      `patch-zcap-linux`
+- [ ] 3.9.4 Plugins: `plugins-badge-icon`, `plugins-capture-delay`,
+      `plugins-dev-mode`, `plugins-orchestrator`, `plugins-recalled-messages`,
+      `plugins-shell-open`, `plugins-stores`, `plugins-zadark-flatpak`,
+      `advanced-settings-native-runtime`, `advanced-settings-react-behavior`
 - [ ] 3.9.5 Scripts/build: `scripts-build-native`, `scripts-clean-unused`,
       `scripts-decouple-pipeline`, `scripts-ensure-desktop-schemes`,
       `scripts-patches`, `scripts-paths`, `scripts-trim-appdir`,
       `generate-release-notes`, `runtime-compatibility`, `preflight-app`
-- [ ] 3.9.6 ZCall: `zcall-audio`, `zcall-crypto-srtp`, `zcall-group-audio-twcc`,
-      `zcall-group-members`, `zcall-ring-ping`, `zcall-rtp-rate`,
-      `zcall-srtp-noseq`, `zcall-status-codes`, `zcall-ui-place-self`,
-      `zcall-zrtp-packet`
+- [ ] 3.9.6 ZCall: `zcall-audio`, `zcall-group-audio-twcc`,
+      `zcall-group-members`, `zcall-srtp-noseq`, `zcall-status-codes`,
+      `zcall-ui-place-self`, `zcall-unix-socket`
 - [ ] 3.9.7 Native addons: `db-cross-v4-addon`, `zfile-addon`,
       `zimage-addon`, `zjxl-addon`, `zlang-addon`, `os-sys-info-addon`,
       `v8-profiles-mock`
