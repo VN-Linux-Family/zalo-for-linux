@@ -27,13 +27,13 @@ native/
 All native addons in `addons/` and standalone engines in `engines/` can be built using the unified builder:
 
 ```bash
-# Build any C++ or Rust addon:
+# Build any C++ or Rust addon/engine:
 node native/builder.js native/addons/<addon-name>
+node native/builder.js native/engines/<engine-name>
 
 # Examples:
 node native/builder.js native/addons/db-cross-v4
-node native/builder.js native/addons/zwalker
-node native/builder.js native/engines/zcap
+node native/builder.js native/engines/zocr
 ```
 
 The unified builder automatically detects the toolchain (`binding.gyp` for C++ node-gyp, `Cargo.toml` for Rust) and outputs the compiled `.node` artifact.

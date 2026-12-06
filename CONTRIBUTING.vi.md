@@ -73,8 +73,7 @@ Thêm test trong `tests/<area>-<topic>.test.js`.
 Kiểm thử các crate Rust:
 
 ```bash
-cargo test --manifest-path native/engines/zocr/Cargo.toml --locked
-cargo test --manifest-path native/engines/zcap/Cargo.toml --locked
+for c in native/engines/*/Cargo.toml; do cargo test --manifest-path "$c" --locked; done
 for c in native/addons/*/Cargo.toml; do cargo test --manifest-path "$c" --locked; done
 ```
 
@@ -126,7 +125,7 @@ Chúng mình hoan nghênh việc sử dụng các công cụ AI một cách có 
 
 - **Rà soát lại mọi thứ:** Bạn chịu trách nhiệm hoàn toàn cho tất cả code và nội dung do mình gửi lên. Đảm bảo đã kiểm tra kỹ, kiểm thử và hiểu rõ bất kỳ kết quả nào do AI tạo ra.
 - **Khai báo nếu sử dụng nhiều:** Nếu pull request hoặc một phần lớn của patch/tài liệu được tạo ra chủ yếu bởi AI, vui lòng đề cập ngắn gọn trong phần mô tả của pull request.
-- **Không gửi code chưa qua kiểm chứng:** Không sao chép mù quáng code do AI tạo ra, đặc biệt là đối với các addon native (`native/addons/`, `native/engines/zocr/`, `native/engines/zcap/`) để tránh lỗi an toàn bộ nhớ.
+- **Không gửi code chưa qua kiểm chứng:** Không sao chép mù quáng code do AI tạo ra, đặc biệt là đối với các addon native (`native/addons/`, `native/engines/`) để tránh lỗi an toàn bộ nhớ.
 
 ## Hướng dẫn RE và REA cho native addons
 

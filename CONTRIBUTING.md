@@ -73,8 +73,7 @@ Add tests under `tests/<area>-<topic>.test.js` — for example `scripts-patches.
 The Rust crates:
 
 ```bash
-cargo test --manifest-path native/engines/zocr/Cargo.toml --locked
-cargo test --manifest-path native/engines/zcap/Cargo.toml --locked
+for c in native/engines/*/Cargo.toml; do cargo test --manifest-path "$c" --locked; done
 for c in native/addons/*/Cargo.toml; do cargo test --manifest-path "$c" --locked; done
 ```
 
@@ -128,7 +127,7 @@ We welcome the responsible use of AI tools (such as Codex, Claude Code, etc.) to
 
 - **Review everything:** You are fully responsible for all code and content you submit. Ensure you thoroughly review, test, and understand any AI-generated output before opening a pull request.
 - **Disclose significant use:** If a pull request or a major part of a patch/documentation is heavily generated or assisted by AI, please briefly mention it in the pull request description for transparency.
-- **No unverified code:** Do not blindly copy-paste AI-generated code, especially for native addons (`native/addons/`, `native/engines/zocr/`, `native/engines/zcap/`) or security-sensitive components, as they may introduce memory safety issues or regressions.
+- **No unverified code:** Do not blindly copy-paste AI-generated code, especially for native addons (`native/addons/`, `native/engines/`) or security-sensitive components, as they may introduce memory safety issues or regressions.
 
 ## RE and REA guidelines for native addons
 
