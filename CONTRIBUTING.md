@@ -74,6 +74,7 @@ The Rust crates:
 
 ```bash
 cargo test --manifest-path native/engines/zocr/Cargo.toml --locked
+cargo test --manifest-path native/engines/zcap/Cargo.toml --locked
 for c in native/addons/*/Cargo.toml; do cargo test --manifest-path "$c" --locked; done
 ```
 
@@ -94,7 +95,7 @@ Pull requests target **`main`**.
 - Always rebase on `main` before opening the PR.
 - The `app.setName` in `main.js` and the StartupWMClass entry in the `build` section of `package.json` **must be `Zalo`**.
 - If you develop a new feature, please test it locally first, then capture a screenshot (if it contains your private infomation, please blur them, otherwise **we will delete your screenshot for your privacy**).
-- If you add/update a new Native addon, please update [architecture.md](./docs/dev/architecture.md) and [native/addons/README.md](./native/addons/README.md), so that newcomers can understand what your addon will do.
+- If you add/update a new Native addon or engine, please update [architecture.md](./docs/dev/architecture.md) and the relevant component README ([native/addons/README.md](./native/addons/README.md) or [native/README.md](./native/README.md)), so that newcomers can understand what your change will do.
 - Commit subject: follow the convention — see [this link](https://www.conventionalcommits.org/en/v1.0.0/).
 - Pull request description: what changed and why, `Closes #N` when it fixes an issue, the platform you tested (x86_64 or aarch64, X11 or Wayland), and screenshots for UI changes.
 - No reverse-engineered codes or native addons may violate our guidelines; please refer to [the guidelines below](#re-and-rea-guidelines-for-native-addons) for more information.
@@ -127,7 +128,7 @@ We welcome the responsible use of AI tools (such as Codex, Claude Code, etc.) to
 
 - **Review everything:** You are fully responsible for all code and content you submit. Ensure you thoroughly review, test, and understand any AI-generated output before opening a pull request.
 - **Disclose significant use:** If a pull request or a major part of a patch/documentation is heavily generated or assisted by AI, please briefly mention it in the pull request description for transparency.
-- **No unverified code:** Do not blindly copy-paste AI-generated code, especially for native addons (`native/addons/`, `native/engines/zocr/`) or security-sensitive components, as they may introduce memory safety issues or regressions.
+- **No unverified code:** Do not blindly copy-paste AI-generated code, especially for native addons (`native/addons/`, `native/engines/zocr/`, `native/engines/zcap/`) or security-sensitive components, as they may introduce memory safety issues or regressions.
 
 ## RE and REA guidelines for native addons
 

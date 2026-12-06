@@ -16,7 +16,7 @@ Các loại bản vá chính trong dự án:
 - **Tương thích nền tảng**: Xử lý đường dẫn XDG trên Linux, cờ sandbox và lệnh hệ thống (`patch-xdg-user-dirs.js`, `patch-shell-open-linux.js`).
 - **Quản lý cửa sổ**: Giữ titlebar tùy biến của Zalo trên Linux và dùng vùng an toàn của Window Controls Overlay (WCO) cho nút cửa sổ.
 - **Native addons**: Điều hướng các file `.node` macOS sang các module viết lại cho Linux trong `native/addons/` (`patch-sqlite3.js`, `patch-db-cross-v4.js`, `patch-zfile.js`).
-- **Tính năng mở rộng**: Tích hợp engine gọi điện native (`patch-zcall-native.js`), tự động đổi theme ZaDark (`patch-auto-theme.js`), và chế độ offline (`patch-offline-startup.js`).
+- **Tính năng mở rộng**: Tích hợp engine gọi điện native (`patch-zcall-native.js`), helper chụp màn hình native (`patch-zcap-linux.js`), tự động đổi theme ZaDark (`patch-auto-theme.js`), và chế độ offline (`patch-offline-startup.js`).
 
 ---
 

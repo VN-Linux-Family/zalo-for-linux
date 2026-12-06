@@ -18,12 +18,13 @@ native/
 │   └── zwalker/              # Media directory garbage collector (Rust)
 └── engines/                  # Standalone native subsystems
     ├── zcall/                # VoIP calling engine (signaling, ZRTP/SRTP & Rust audio)
+    ├── zcap/                 # Screenshot helper (capture, overlay, annotation & clipboard)
     └── zocr/                 # OCR engine host daemon & ONNX runtime integration (Rust)
 ```
 
-## Building Native Addons
+## Building Native Addons and Engines
 
-All native addons in `addons/` can be built using the unified builder:
+All native addons in `addons/` and standalone engines in `engines/` can be built using the unified builder:
 
 ```bash
 # Build any C++ or Rust addon:
@@ -32,6 +33,7 @@ node native/builder.js native/addons/<addon-name>
 # Examples:
 node native/builder.js native/addons/db-cross-v4
 node native/builder.js native/addons/zwalker
+node native/builder.js native/engines/zcap
 ```
 
 The unified builder automatically detects the toolchain (`binding.gyp` for C++ node-gyp, `Cargo.toml` for Rust) and outputs the compiled `.node` artifact.

@@ -134,7 +134,7 @@ File AppImage hoàn chỉnh sẽ được lưu trong thư mục `dist/`. Chi ti�
 | Tài liệu                                                          | Mục đích                                                                    |
 | :---------------------------------------------------------------- | :-------------------------------------------------------------------------- |
 | [**Lỗi thường gặp & Cách xử lý**](./known-issues.vi.md)           | Bảng tra cứu lỗi nhanh, cờ sandbox Ubuntu, và khắc phục âm thanh cuộc gọi.  |
-| [**Danh sách tính năng**](./features.vi.md)                       | Offline, khởi động ẩn, âm thanh/chụp màn hình, Userscripts và ZaDark.        |
+| [**Danh sách tính năng**](./features.vi.md)                       | Offline, khởi động ẩn, âm thanh, engine chụp màn hình, Userscripts và ZaDark. |
 | [**Kiến trúc hệ thống**](../dev/architecture.vi.md)               | Tổng quan kỹ thuật về Electron shell, patch pipeline và native addons.      |
 | [**Hướng dẫn phát triển**](../dev/development.vi.md)              | Cài đặt môi trường code, build local và debug ứng dụng.                     |
 | [**Hướng dẫn viết Patch**](../dev/patch-guide.vi.md)              | Quy chuẩn viết, kiểm thử và duy trì các bản vá JavaScript.                  |
@@ -158,6 +158,8 @@ Tìm hiểu sâu hơn về build pipeline và cách patch trong [`architecture.v
 Về các native addon (db-cross-v4, v.v.), xem [`native/addons/README.vi.md`](../../native/addons/README.vi.md).
 
 Về engine gọi điện native, xem [`native/engines/zcall/README.md`](../../native/engines/zcall/README.md).
+
+Về engine chụp màn hình native, xem [`native/engines/zcap/README.vi.md`](../../native/engines/zcap/README.vi.md).
 
 ## 🐛 Xử lý sự cố và gỡ lỗi
 
