@@ -5,9 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const logger = require('./utils/logger');
 const { buildCommit } = require('./utils/build-commit');
-const { ZADARK_VENDOR_DIR } = require('./utils/paths');
-
-const REPO_ROOT = path.resolve(__dirname, '..');
+const { ROOT, ZADARK_VENDOR_DIR } = require('./utils/paths');
 
 function zaloVersion(zaloRoot) {
     if (process.env.ZALO_VERSION) return process.env.ZALO_VERSION;
@@ -78,7 +76,7 @@ function writePackageVersion(zaloRoot) {
     return true;
 }
 
-async function main(zaloRoot = REPO_ROOT) {
+async function main(zaloRoot = ROOT) {
     await integrate(zaloRoot);
     writeBuildInfo(zaloRoot);
     if (!writePackageVersion(zaloRoot)) {
