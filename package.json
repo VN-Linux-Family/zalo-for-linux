@@ -6,6 +6,7 @@
   "scripts": {
     "prepare": "npm run ts:build",
     "typecheck": "tsc -p tsconfig.json",
+    "typecheck:strict": "tsc -p tsconfig.strict.json",
     "ts:build": "tsc -p tsconfig.tools.json && node build/tools/ts-build.js",
     "lint": "oxlint",
     "format": "oxfmt '**/*.{ts,tsx,js,jsx,mjs,cjs,md}'",

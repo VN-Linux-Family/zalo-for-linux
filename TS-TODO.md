@@ -73,11 +73,13 @@ không tick gộp khi còn file con chưa đạt.
 
 Mục tiêu: biết chính xác cái gì có thể vỡ trước khi sửa type.
 
-- [ ] 2.1 Tái tạo danh sách nợ, lưu vào PR description (75 file hiện tại)
-- [ ] 2.2 Tạo `tsconfig.strict.json` (`extends`, `strict:true`, include
-      `tools/**`, `scripts/utils/**`) + script `typecheck:strict`
-- [ ] 2.3 Quyết định nơi đặt shared type: `types/*.d.ts` (chỉ type, không import
-      runtime); ghi lại quy ước trong PR đầu tiên
+- [x] 2.1 Tái tạo danh sách nợ (68 file tại 2026-12-07; chạy lại lệnh ở
+      "Cách dùng checklist" sau mỗi upstream merge)
+- [x] 2.2 Tạo `tsconfig.strict.json` (`extends`, `strict:true`, ban đầu include
+      `tools/**` + `scripts/preflight-app.ts`) + script `typecheck:strict`;
+      pass với 2 file này
+- [x] 2.3 Quy ước shared type: `types/*.d.ts` (chỉ type, không import runtime);
+      đã ghi trong migration guide. Chỉ tạo thư mục khi module đầu tiên cần.
 - [ ] 2.4 Vẽ module graph cho `scripts/utils` → `scripts` → `plugins` → engine;
       xác định module nào load runtime, module nào chỉ build-time
 - [ ] 2.5 Inventory code động: `vm`, `eval`, `new Function`,
@@ -103,8 +105,8 @@ Thứ tự bắt buộc: utils/build tools trước, runtime plugins sau, test c
 
 - [x] `tools/ts-build.ts` (đã type)
 - [x] `scripts/preflight-app.ts` (đã type)
-- [ ] 3.1.0 Research: xác nhận `include` strict cho `tools/**` không kéo
-      `build/`; chạy `typecheck:strict`
+- [x] 3.1.0 Research: xác nhận `include` strict cho `tools/**` không kéo
+      `build/`; `typecheck:strict` pass cho tools + preflight
 
 ### 3.2 `scripts/utils/` (8 file)
 

@@ -14,7 +14,7 @@ const ZCALL_MARKER = 'process.env.TMPDIR';
  * `PLATFORM_GUARD` stops Zalo's macOS codesign probe on Linux; the ZCall marker
  * proves the whole main-dist group (calls, shell, offline hooks) ran.
  */
-function missingMarkers(content) {
+function missingMarkers(content: string) {
     const missing = [];
     if (!content.includes(PLATFORM_GUARD)) missing.push('linux-codesign-guard');
     if (!content.includes(ZCALL_MARKER)) missing.push('zcall-native');
@@ -40,9 +40,8 @@ async function ensurePatched(
     try {
         await apply();
     } catch (error) {
-        throw new Error(
-            `Patching app/ failed: ${error.message}. Run "npm run prepare-app" and retry.`,
-        );
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`Patching app/ failed: ${message}. Run "npm run prepare-app" and retry.`);
     }
     const after = missingMarkers(fs.readFileSync(MAIN_JS, 'utf8'));
     if (after.length) {
