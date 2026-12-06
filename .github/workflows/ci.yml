@@ -110,10 +110,11 @@ jobs:
       - name: Run Clippy lints
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
       - name: Security audit dependencies
-        uses: rustsec/audit-check@v2.0.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+        run: cargo audit
 
       - name: Run Node.js tests
         run: npm test
