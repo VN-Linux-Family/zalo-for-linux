@@ -13,6 +13,16 @@ const userscriptsPlugin = require('../plugins/userscripts');
 
 const pcDistDirectory = path.join(__dirname, '../app/pc-dist');
 
+async function waitForValue(read, message, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = read();
+    if (value) return value;
+    if (Date.now() >= deadline) assert.fail(message);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 function findPcDistAsset(pattern) {
   if (!fs.existsSync(pcDistDirectory)) return null;
   return fs.readdirSync(pcDistDirectory).find((name) => pattern.test(name)) || null;
@@ -274,9 +284,10 @@ test('native Settings RPC attaches to the Zalo window after DOM ready', async ()
   const largeCode = '// ==UserScript==\n// @name Main bridge large fixture\n// ==/UserScript==\n/*' + 'y'.repeat(1024 * 1024) + '*/';
   rpcRequests.set('3', { id: '3', method: 'userscripts:save', args: [{ name: 'Main bridge large fixture', code: largeCode }] });
   win.emit('page-title-updated', { preventDefault() {} }, 'LINUX_ADVANCED_SETTINGS_RPC:3');
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  const largeSaveResponse = calls.find((source) => source.includes('window.__zaloAdvancedReceive &&') && source.includes('"id":"3"'));
-  assert.ok(largeSaveResponse, 'the main process acknowledges a large renderer request');
+  const largeSaveResponse = await waitForValue(
+    () => calls.find((source) => source.includes('window.__zaloAdvancedReceive &&') && source.includes('"id":"3"')),
+    'the main process acknowledges a large renderer request'
+  );
   assert.ok(!largeSaveResponse.includes(largeCode.slice(-128)), 'the save acknowledgement omits source already held by the renderer');
   const largeSavedScript = handlers.get('userscripts:list')(managerEvent)[0];
   assert.equal(largeSavedScript.code, largeCode, 'the large source is persisted byte-for-byte');
