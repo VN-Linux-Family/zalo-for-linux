@@ -43,11 +43,12 @@ zalo-for-linux/
 │   │   └── zwalker       # Bộ dọn rác bộ nhớ đệm media
 │   └── engines/      # Các hệ thống con độc lập
 │       ├── zcall     # Engine gọi điện native (tín hiệu, ZRTP/SRTP & Rust audio)
+│       ├── zcap      # Helper chụp màn hình native (chụp X11/Wayland, overlay, chú thích & clipboard)
 │       └── zocr      # Daemon nhận diện chữ OCR & ONNX runtime (Rust)
 ├── package.json      # Metadata dự án + cấu hình electron-builder
 ├── plugins           # Các plugin/extension của Zalo for Linux
 │   ├── launcher-badge# Hiển thị số tin nhắn chưa đọc trên dock
-│   ├── screenshot    # Gọi native module để chụp màn hình
+│   ├── capture-delay # Cung cấp thời gian chờ trước khi Zalo chạy zcap
 │   ├── start-hidden  # Khởi động ẩn trong khay hệ thống
 │   ├── tray-badge    # Vẽ số tin nhắn chưa đọc lên icon khay hệ thống
 │   ├── tray-host     # Kiểm tra xem host có khay hệ thống không; nếu không thì thoát
@@ -80,7 +81,7 @@ zalo-for-linux/
 1. **check-versions**: So sánh phiên bản hiện có với bản Zalo mới nhất trên trang chủ Zalo.
 2. **download**: Tải `ZaloSetup-universal-<version>.dmg` về thư mục `temp/`.
 3. **prepare-zadark**: Build tài nguyên ZaDark từ submodule.
-4. **prepare-app**: Giải nén `app.asar` vào `app/` và áp dụng các bản vá thông qua `scripts/patches/`.
+4. **prepare-app**: Giải nén `app.asar` vào `app/`, build các module native và áp dụng các bản vá thông qua `scripts/patches/`.
 5. **build**: Đóng gói tất cả thành một AppImage trong `dist/`.
 
 ## Các bản vá cho ứng dụng đã giải nén
@@ -94,8 +95,8 @@ Sau khi giải nén `app.asar` của macOS, cần chỉnh sửa mã nguồn Java
 Ứng dụng Zalo sau khi giải nén là một ứng dụng Electron được thiết kế riêng cho macOS. Dự án:
 
 1. Cung cấp một file `main.js` tối giản để:
-   - Khởi tạo các plugin bổ sung.
-   - Nạp `app/main-dist/main.js` từ ứng dụng đã giải nén.
+    - Khởi tạo các plugin bổ sung.
+    - Nạp `app/main-dist/main.js` từ ứng dụng đã giải nén.
 2. Dùng file `package.json` riêng với cấu hình `electron-builder` chuẩn cho Linux.
 3. Đổi tên file `package.json` đã giải nén thành `package.json.bak` để tránh xung đột dependency.
 

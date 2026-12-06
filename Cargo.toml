@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "native/engines/zcap",
     "native/addons/file-utilities",
     "native/addons/file-utils",
     "native/addons/mp4thumb",

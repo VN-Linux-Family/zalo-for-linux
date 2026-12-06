@@ -23,8 +23,8 @@ We found three causes in `app/main-dist/main.js`, `app/main-dist/compact-app.js`
 
 1. Make autostart opt-in on Linux and use the OS state as the single source of truth. Zalo no longer turns on autostart by default and never recreates a missing autostart entry on startup. It reads `isEnabled()` from Portal in Flatpak or from `~/.config/autostart/zalo.desktop` on Host, and only writes or removes autostart entries when the user toggles `toggleAutoLaunch`.
 2. Separate Flatpak and Host behavior:
-   - In Flatpak, when `FLATPAK_ID` or `/.flatpak-info` exists, use `org.freedesktop.portal.Background.RequestBackground` and `PermissionStore` only. Never call `r.enable()` or `r.disable()`.
-   - On Host builds, including AppImage, `.deb`, Nix, and tarball, use XDG Autostart via `r.enable()` and `r.disable()` only. Never call `RequestBackground`.
+    - In Flatpak, when `FLATPAK_ID` or `/.flatpak-info` exists, use `org.freedesktop.portal.Background.RequestBackground` and `PermissionStore` only. Never call `r.enable()` or `r.disable()`.
+    - On Host builds, including AppImage, `.deb`, Nix, and tarball, use XDG Autostart via `r.enable()` and `r.disable()` only. Never call `RequestBackground`.
 3. Set `e.name = "zalo"` on Linux so Host autostart always uses `~/.config/autostart/zalo.desktop`, regardless of the AppImage filename. When `disable()` runs on Host, delete any leftover `Zalo.AppImage.desktop` file too.
 
 ## Good results

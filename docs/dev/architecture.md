@@ -42,12 +42,13 @@ zalo-for-linux/
 │   │   └── zwalker           # Media-cache garbage collector
 │   └── engines/              # Standalone native subsystems
 │       ├── zcall             # Native call engine (signalling, ZRTP/SRTP media & Rust audio)
+│       ├── zcap              # Native screenshot helper (X11/Wayland capture, overlay, annotation & clipboard)
 │       └── zocr              # OCR engine host daemon & ONNX runtime integration
 ├── package.json           # Project metadata + build config
 ├── package-lock.json      # Project lock files
 ├── plugins                # Zalo submodules/plugins
 │   ├── launcher-badge     # Displays the unread messages
-│   ├── screenshot         # Calls the native screenshots module to capture the screen
+│   ├── capture-delay      # Supplies the configured delay before Zalo spawns zcap
 │   ├── start-hidden       # Allows the app to start hidden in the tray
 │   ├── tray-badge         # Draws the unread count onto the tray icon
 │   ├── tray-host          # Check if the host have a system tray, if it doesn't have, quit the app immediately
@@ -61,7 +62,7 @@ zalo-for-linux/
 │   ├── zadark             # Dark mode, privacy features, and additional functionality extension
 │   └── zcall              # Engine launcher, call window (window.js + ui/call.*) and incoming notice (incoming.js + ui/incoming.*), laid out as Zalo for macOS
 ├── scripts
-│   ├── build.js 
+│   ├── build.js
 │   ├── build-stage2.sh
 │   ├── check-versions.js  # Check for newer Zalo versions
 │   ├── main.js            # Orchestrator (runs setup + build)
@@ -79,10 +80,11 @@ zalo-for-linux/
 ## Build Pipeline
 
 `npm run main` runs the full pipeline (for automated CI/CD and release details, see [ci-workflow.md](./ci-workflow.md)):
+
 1. **check-versions** — Compares local vs latest Zalo release
 2. **download** — Downloads `ZaloSetup-universal-<version>.dmg` and `ZaloSetup-<version>.exe` to `temp/`
 3. **prepare-zadark** — Builds ZaDark assets (cloned from submodule)
-4. **prepare-app** — Extracts `app.asar` to `app/` and applies patches
+4. **prepare-app** — Extracts `app.asar` to `app/`, builds the native modules, and applies patches
    via `scripts/patches/`
 5. **build** — Packages everything into an AppImage in `dist/`
 
@@ -91,13 +93,14 @@ zalo-for-linux/
 When the macOS `app.asar` is extracted, certain modifications are needed for Linux compatibility. These are applied in `scripts/prepare-app.js`. For detailed instructions on writing and maintaining patches, see [patch-guide.md](./patch-guide.md).
 
 For more details on the native addons, see [native/addons/README.md](../../native/addons/README.md).
+
 ## Why an Electron shell?
 
 The extracted Zalo app is an Electron app designed for macOS. We:
 
 1. Provide a minimal `main.js` that:
-   - Imports the plugins
-   - Loads `app/main-dist/main.js` from the extracted app
+    - Imports the plugins
+    - Loads `app/main-dist/main.js` from the extracted app
 2. Use our own `package.json` with Linux-specific `electron-builder` config
 3. Rename the extracted `package.json` to `package.json.bak` to avoid conflicts
 

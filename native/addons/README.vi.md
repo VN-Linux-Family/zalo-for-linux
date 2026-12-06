@@ -34,18 +34,18 @@ native/addons/
 
 ## Các addon hiện có
 
-| Addon                                 | Trạng thái       | Mô tả                                                                       |
-| :------------------------------------ | :--------------- | :-------------------------------------------------------------------------- |
-| [db-cross-v4](./db-cross-v4)          | ✅ Đã hoàn thành | Giải mã bản sao lưu và đồng bộ tin nhắn mã hóa đầu cuối (E2EE)              |
-| [file-utilities](./file-utilities)    | ✅ Đã hoàn thành | Quét hệ thống file bất đồng bộ và so khớp mẫu                               |
-| [file-utils](./file-utils)            | ✅ Đã hoàn thành | Các tiện ích truy cập hệ thống file và quản lý file                         |
-| [mp4thumb](./mp4thumb)                | ✅ Đã hoàn thành | Trích xuất ảnh thumbnail từ file video MP4                                  |
-| [os-sys-info](./os-sys-info)          | ✅ Đã hoàn thành | Bộ đọc thông tin hệ điều hành và ID tiến trình                              |
-| [zfile](./zfile)                      | ✅ Đã hoàn thành | Cung cấp thông tin ổ đĩa (dung lượng trống, điểm gắn)                       |
-| [zimage](./zimage)                    | ✅ Đã hoàn thành | Xử lý ảnh, thay đổi kích thước và chuyển đổi định dạng                      |
-| [zjxl](./zjxl)                        | ✅ Đã hoàn thành | Hỗ trợ giải mã và mã hóa ảnh JPEG XL (JXL)                                  |
-| [zwalker](./zwalker)                  | ✅ Đã hoàn thành | Hỗ trợ dọn rác bộ nhớ đệm phương tiện                                       |
-| [zlang](./zlang)                      | ✅ Đã hoàn thành | Nhận diện ngôn ngữ tự nhiên trên Linux (whatlang)                           |
+| Addon                              | Trạng thái       | Mô tả                                                          |
+| :--------------------------------- | :--------------- | :------------------------------------------------------------- |
+| [db-cross-v4](./db-cross-v4)       | ✅ Đã hoàn thành | Giải mã bản sao lưu và đồng bộ tin nhắn mã hóa đầu cuối (E2EE) |
+| [file-utilities](./file-utilities) | ✅ Đã hoàn thành | Quét hệ thống file bất đồng bộ và so khớp mẫu                  |
+| [file-utils](./file-utils)         | ✅ Đã hoàn thành | Các tiện ích truy cập hệ thống file và quản lý file            |
+| [mp4thumb](./mp4thumb)             | ✅ Đã hoàn thành | Trích xuất ảnh thumbnail từ file video MP4                     |
+| [os-sys-info](./os-sys-info)       | ✅ Đã hoàn thành | Bộ đọc thông tin hệ điều hành và ID tiến trình                 |
+| [zfile](./zfile)                   | ✅ Đã hoàn thành | Cung cấp thông tin ổ đĩa (dung lượng trống, điểm gắn)          |
+| [zimage](./zimage)                 | ✅ Đã hoàn thành | Xử lý ảnh, thay đổi kích thước và chuyển đổi định dạng         |
+| [zjxl](./zjxl)                     | ✅ Đã hoàn thành | Hỗ trợ giải mã và mã hóa ảnh JPEG XL (JXL)                     |
+| [zwalker](./zwalker)               | ✅ Đã hoàn thành | Hỗ trợ dọn rác bộ nhớ đệm phương tiện                          |
+| [zlang](./zlang)                   | ✅ Đã hoàn thành | Nhận diện ngôn ngữ tự nhiên trên Linux (whatlang)              |
 
 ## Build một addon
 
@@ -70,14 +70,14 @@ File nhị phân sau khi biên dịch sẽ nằm tại:
 
 1. **Tạo cấu trúc thư mục** — sao chép một addon có sẵn làm mẫu:
 
-   ```bash
-   cp -r native/addons/db-cross-v4 native/addons/<new-addon>
-   ```
+    ```bash
+    cp -r native/addons/db-cross-v4 native/addons/<new-addon>
+    ```
 
 2. **Cập nhật các file tĩnh**:
-   - `binding.gyp` — đổi `target_name` và `sources`
-   - `package.json` — đổi `name` và `description`
-   - `src/main.cc` — thay bằng phần cài đặt C++ của bạn
+    - `binding.gyp` — đổi `target_name` và `sources`
+    - `package.json` — đổi `name` và `description`
+    - `src/main.cc` — thay bằng phần cài đặt C++ của bạn
 
 3. **Cập nhật `README.md`** — mô tả addon làm gì và các lưu ý riêng cho từng nền tảng (nếu có).
 
@@ -94,17 +94,17 @@ File nhị phân sau khi biên dịch sẽ nằm tại:
 - Header phát triển của LZMA (`liblzma-dev`) — cho các addon nén dữ liệu
 
 - **Debian / Ubuntu**:
-  ```bash
-  sudo apt install -y build-essential libssl-dev liblzma-dev clang libclang-dev llvm
-  ```
+    ```bash
+    sudo apt install -y build-essential libssl-dev liblzma-dev clang libclang-dev llvm
+    ```
 - **Arch Linux**:
-  ```bash
-  sudo pacman -S base-devel openssl xz clang llvm
-  ```
+    ```bash
+    sudo pacman -S base-devel openssl xz clang llvm
+    ```
 - **Fedora / RHEL**:
-  ```bash
-  sudo dnf install @development-tools openssl-devel xz-devel clang llvm
-  ```
+    ```bash
+    sudo dnf install @development-tools openssl-devel xz-devel clang llvm
+    ```
 
 ## Mã nguồn hay file nhị phân
 

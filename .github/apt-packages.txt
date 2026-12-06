@@ -17,3 +17,8 @@ libxcb1-dev
 libxext-dev
 zlib1g-dev
 zsync
+libegl-dev
+libgles-dev
+libfontconfig1-dev
+libxkbcommon-dev
+libxkbcommon-x11-dev

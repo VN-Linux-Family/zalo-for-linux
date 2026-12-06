@@ -22,11 +22,11 @@
 ## Verification & Evidence
 
 - **Platform(s) Tested**:
-  - Architecture: [ ] x86_64  [ ] aarch64
-  - Display Server: [ ] Wayland  [ ] X11
-  - Distribution: <!-- e.g. Arch, Ubuntu 24.04, Fedora 40 -->
+    - Architecture: [ ] x86_64 [ ] aarch64
+    - Display Server: [ ] Wayland [ ] X11
+    - Distribution: <!-- e.g. Arch, Ubuntu 24.04, Fedora 40 -->
 - **Evidence**:
-  - Output / Screenshots / Test logs: <!-- Attach screenshots for UI changes, or paste npm test output -->
+    - Output / Screenshots / Test logs: <!-- Attach screenshots for UI changes, or paste npm test output -->
 
 ## Checklist
 
