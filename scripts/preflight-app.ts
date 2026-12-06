@@ -7,7 +7,7 @@ const { APP_MAIN_DIST } = require('./utils/paths');
 const { PLATFORM_GUARD } = require('./patches/patch-linux-guards');
 
 const MAIN_JS = path.join(APP_MAIN_DIST, 'main.js');
-const ZCALL_MARKER = 'ZCALL_ENGINE_JS';
+const ZCALL_MARKER = 'process.env.TMPDIR';
 
 /**
  * Markers written by apply-patches that a launchable app bundle must carry.

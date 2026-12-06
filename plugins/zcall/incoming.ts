@@ -28,6 +28,12 @@ const MARGIN_RIGHT = 10;
 let win = null;
 let ready = false;
 let pending = null;
+let onUserClose = null;
+
+/** Called when the user closes the notice without answering. */
+function setOnUserClose(handler) {
+    onUserClose = handler;
+}
 
 function size(state) {
     return { width: WIDTH, height: state.video && !state.noAnswer ? HEIGHT_VIDEO : HEIGHT_VOICE };
@@ -86,6 +92,17 @@ function show(state, assetsDir) {
         notice.moveTop();
         notice.flashFrame(true);
     });
+    notice.on('close', () => {
+        // The engine-driven close() clears `win` first; reaching here with the
+        // notice still current means the user closed it, which declines the call.
+        if (win !== notice) return;
+        const wasReady = ready;
+        win = null;
+        ready = false;
+        pending = null;
+        if (wasReady) notice.webContents.send('zcall-incoming-stop');
+        if (onUserClose) onUserClose();
+    });
     notice.on('closed', () => {
         if (win !== notice) return;
         win = null;
@@ -121,4 +138,4 @@ function isOpen() {
     return !!(win && !win.isDestroyed());
 }
 
-module.exports = { show, close, isOpen, setLocale };
+module.exports = { show, close, isOpen, setLocale, setOnUserClose };

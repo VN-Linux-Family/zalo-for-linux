@@ -559,6 +559,51 @@ test('native Settings RPC attaches to the Zalo window after DOM ready', async ()
         senderFrame: webContents.mainFrame,
     });
     assert.equal(mainSettings.zcapDelayWithZalo, 0);
+    assert.deepEqual(
+        { cameraBackend: mainSettings.cameraBackend, audioBackend: mainSettings.audioBackend },
+        { cameraBackend: 'auto', audioBackend: 'auto' },
+        'the authenticated settings snapshot includes default device backend preferences',
+    );
+
+    const devicePrefsPath = path.join(userData, 'zcall-devices.json');
+    fs.writeFileSync(devicePrefsPath, JSON.stringify({ preservedPreference: true }));
+    rpcRequests.set('6', {
+        id: '6',
+        method: 'saveDeviceBackends',
+        args: ['pipewire', 'pulse'],
+    });
+    win.emit('page-title-updated', { preventDefault() {} }, 'LINUX_ADVANCED_SETTINGS_RPC:6');
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(
+        JSON.parse(fs.readFileSync(devicePrefsPath, 'utf8')),
+        { preservedPreference: true, cameraBackend: 'pipewire', audioBackend: 'pulse' },
+        'the embedded Settings RPC atomically persists preferences without dropping other device config keys',
+    );
+    const savedDevicePrefs = await getSettings({
+        sender: webContents,
+        senderFrame: webContents.mainFrame,
+    });
+    assert.equal(savedDevicePrefs.cameraBackend, 'pipewire');
+    assert.equal(savedDevicePrefs.audioBackend, 'pulse');
+    rpcRequests.set('7', {
+        id: '7',
+        method: 'saveDeviceBackends',
+        args: ['invalid', 'pulse'],
+    });
+    win.emit('page-title-updated', { preventDefault() {} }, 'LINUX_ADVANCED_SETTINGS_RPC:7');
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    const invalidResponse = calls.filter((source) => source.includes('"id":"7"')).at(-1);
+    assert.ok(
+        invalidResponse && invalidResponse.includes('ADVANCED_SETTINGS_INVALID_VALUE'),
+        'the authenticated RPC returns a stable validation error for an unsupported backend',
+    );
+    assert.deepEqual(
+        JSON.parse(fs.readFileSync(devicePrefsPath, 'utf8')),
+        { preservedPreference: true, cameraBackend: 'pipewire', audioBackend: 'pulse' },
+        'invalid backend values leave the existing device preferences untouched',
+    );
 
     plugin.setKeepRecalledHandler((enabled) => plugin.store.setKeepRecalled(enabled));
     for (const enabled of [true, false]) {

@@ -98,23 +98,6 @@
           "!node_modules",
           "!package-lock.json"
         ]
-      },
-      {
-        "from": "build/native/engines/zcall",
-        "to": "zcall-native",
-        "filter": [
-          "**/*",
-          "!**/*.ts",
-          "!**/__pycache__/**",
-          "!**/*.pyc",
-          "!audio/**",
-          "!**/*.rs",
-          "!**/Cargo.toml",
-          "!**/Cargo.lock",
-          "!**/build.rs",
-          "!**/rust-toolchain.toml",
-          "!**/.cargo/**"
-        ]
       }
     ],
     "asarUnpack": ["**/*.node"],

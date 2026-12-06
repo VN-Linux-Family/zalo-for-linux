@@ -21,6 +21,8 @@ function createHarness({ confirmManagerAvailable = true } = {}) {
         zcapDelayWithZalo: 0,
         zcapDelayWithoutZalo: 0,
         keepRecalled: false,
+        cameraBackend: 'auto',
+        audioBackend: 'auto',
         devModeEnabled: true,
         devModeForced: false,
         locale: 'vi',
@@ -122,6 +124,14 @@ function createHarness({ confirmManagerAvailable = true } = {}) {
         switch (method) {
             case 'get':
                 return { ...settings, locale };
+            case 'saveDeviceBackends': {
+                settings.cameraBackend = args[0];
+                settings.audioBackend = args[1];
+                return {
+                    cameraBackend: settings.cameraBackend,
+                    audioBackend: settings.audioBackend,
+                };
+            }
             case 'saveScreenshotDelay': {
                 const persist = () => {
                     const key =
@@ -258,6 +268,9 @@ function createHarness({ confirmManagerAvailable = true } = {}) {
                     Toggle: function NativeToggle() {
                         return 'z-toggle z-toggle toggle-checked';
                     },
+                    Select: function NativeSelect() {
+                        return 'z-dropdown-preview popoverProps autoJumpToActive onClickPreview options checked';
+                    },
                     Header: function NativeSettingsHeader() {
                         return 'setting-menu__header activeTitle onDefaultBack onDefaultClose';
                     },
@@ -279,14 +292,23 @@ function createHarness({ confirmManagerAvailable = true } = {}) {
                               ? 'Button'
                               : spec.id.endsWith('-toggle')
                                 ? 'Toggle'
-                                : spec.id.endsWith('-header')
-                                  ? 'Header'
-                                  : spec.id.endsWith('-settings-section')
-                                    ? 'Section'
-                                    : spec.id.endsWith('-stack-page')
-                                      ? 'StackPage'
-                                      : 'Scrollbar'
+                                : spec.id.endsWith('-select')
+                                  ? 'Select'
+                                  : spec.id.endsWith('-header')
+                                    ? 'Header'
+                                    : spec.id.endsWith('-settings-section')
+                                      ? 'Section'
+                                      : spec.id.endsWith('-stack-page')
+                                        ? 'StackPage'
+                                        : 'Scrollbar'
                     ];
+                if (spec.id.endsWith('-select')) {
+                    assert.equal(
+                        spec.match(component),
+                        true,
+                        'the native Select registration matches Zalo’s Popover V3 / zmenu React component signature',
+                    );
+                }
                 spec.wrap(component, {
                     moduleId: 'test-module',
                     exports: spec.id.endsWith('-stack-page') ? { b: navigationContext } : {},
@@ -711,24 +733,39 @@ test('Advanced Settings React controls persist on debounce, blur, unmount, reset
         'the native Settings Header remains registered and available to the Settings host',
     );
     assert.equal(
+        typeof app.window.ZaloAdvancedSettingsNative.Select,
+        'function',
+        'backend selectors use Zalo’s native Select component backed by Popover V3 and zmenu',
+    );
+    assert.equal(
         typeof app.window.ZaloAdvancedSettingsNative.ConfirmManagerV2.openConfirm,
         'function',
         'the Userscripts confirmation uses the real Zalo ConfirmManagerV2 module discovered through the plugin registry',
     );
     assert.equal(
         nativeSections.length,
-        5,
+        6,
         'every Advanced Settings group uses Zalo native Section wrapper',
     );
     assert.equal(
         nativeSectionContents.length,
-        5,
+        6,
         'every group uses the native SectionContent wrapper',
     );
     assert.equal(nativeSections[0].props.titleKey, messages['advanced-settings.soundTitle'].vi);
     assert.equal(
         nativeSections[0].props.descKey,
         messages['advanced-settings.soundDescription'].vi,
+    );
+    assert.equal(
+        nativeSections[1].props.titleKey,
+        messages['advanced-settings.mediaBackendsTitle'].vi,
+        'camera/audio backend controls are placed immediately after the Call Sound section',
+    );
+    assert.equal(
+        nativeSections[2].props.titleKey,
+        messages['advanced-settings.screenshotTitle'].vi,
+        'Screenshot Delay follows the backend section rather than separating it from Call Sound',
     );
     assert.equal(
         nativeSections[0].props.isFirstSection,
@@ -830,11 +867,13 @@ test('Advanced Settings React controls persist on debounce, blur, unmount, reset
     assert.equal(
         zaloInputWrappers.length,
         4,
-        'each actual Zalo Input is nested in the native large input group wrapper',
+        'the four text/number fields use the native large input group wrapper; Select renders its own native preview and zmenu',
     );
     assert.ok(
-        zaloInputWrappers.every((node) => node.props.children[0].type.name === 'NativeInput'),
-        'native wrapper must contain the registered React Input rather than a hand-built HTML input',
+        zaloInputWrappers
+            .slice(0, 4)
+            .every((node) => node.props.children[0].type.name === 'NativeInput'),
+        'text and number wrappers must contain the registered React Input rather than a hand-built HTML input',
     );
     const delayWrappers = app.findAll(
         tree,
@@ -3697,6 +3736,166 @@ test('editing a sound invalidates an older preview request still awaiting IPC', 
     );
     app.unmount();
     await wait(10);
+});
+
+test('camera and audio backend selectors autosave through the native Settings RPC', async () => {
+    const app = createHarness();
+    app.render();
+    await wait(10);
+    let tree = app.render();
+    const selectors = () => app.findAll(tree, (node) => node.type.name === 'NativeSelect');
+    assert.equal(
+        selectors().length,
+        2,
+        'the upstream native Settings panel exposes two Zalo Select components backed by Popover V3',
+    );
+    assert.equal(selectors()[0].props.value, 'auto');
+    assert.equal(selectors()[1].props.value, 'auto');
+    assert.equal(
+        JSON.stringify(selectors()[0].props.options.map(({ value }) => value)),
+        JSON.stringify(['auto', 'v4l2', 'pipewire', 'portal']),
+    );
+    assert.equal(
+        JSON.stringify(selectors()[1].props.options.map(({ value }) => value)),
+        JSON.stringify(['auto', 'pulse', 'pipewire']),
+    );
+    assert.equal(
+        selectors()[0].props.options[2].text,
+        'PipeWire',
+        'camera PipeWire remains unmarked',
+    );
+    assert.equal(
+        selectors()[1].props.options[2].text,
+        'PipeWire (thử nghiệm)',
+        'audio PipeWire is explicitly marked experimental in Vietnamese',
+    );
+    assert.equal(
+        selectors()[0].props.expandPreview,
+        undefined,
+        'the native Zalo preview sizes to its measured content',
+    );
+    assert.equal(
+        selectors()[0].props.customPreviewWidth,
+        undefined,
+        'the test environment has no DOM to measure the shared preview width',
+    );
+    assert.equal(
+        selectors()[0].props.size,
+        'l',
+        'the native preview uses Zalo’s large dropdown sizing',
+    );
+    assert.equal(
+        JSON.stringify(selectors()[0].props.style),
+        JSON.stringify({ boxSizing: 'border-box' }),
+        'the native dropdown does not stretch to the full settings row',
+    );
+    const backendSectionContent = app.findAll(
+        tree,
+        (node) => node.type.name === 'NativeSectionContent',
+    )[1];
+    assert.equal(
+        app.findAll(backendSectionContent, (node) => node.props?.className === 'setting-seperator')
+            .length,
+        0,
+        'camera and audio backend rows have no horizontal separator between them',
+    );
+    const backendRows = app.findAll(
+        backendSectionContent,
+        (node) =>
+            node.type === 'div' &&
+            typeof node.props.className === 'string' &&
+            node.props.className.includes('setting-section-content__item no-click') &&
+            (node.props.className.endsWith(' first') || node.props.className.endsWith(' last')),
+    );
+    assert.equal(
+        backendRows[0].props.style.paddingBottom,
+        12,
+        'the 40px native preview has the same bottom inset as the final backend row instead of touching the separator',
+    );
+    assert.equal(
+        backendRows[1].props.style,
+        null,
+        'the final backend row keeps Zalo’s native last-row padding',
+    );
+    assert.equal(
+        Object.hasOwn(selectors()[0].props, 'maxHeight'),
+        false,
+        'Zalo owns the popover menu height and positioning',
+    );
+    assert.equal(
+        Object.hasOwn(selectors()[0].props.popoverProps, 'placement'),
+        false,
+        'Zalo owns popover placement',
+    );
+    assert.equal(
+        selectors()[0].props.popoverProps.identity.name,
+        'ADVANCED_SETTINGS_CAMERA_BACKEND',
+    );
+    assert.equal(
+        selectors()[1].props.popoverProps.identity.name,
+        'ADVANCED_SETTINGS_AUDIO_BACKEND',
+    );
+    assert.equal(
+        JSON.stringify(selectors()[0].props.popoverProps.deltaPosition),
+        JSON.stringify({ top: '8px', bottom: '8px' }),
+        'the native Popover V3 menu has the same small gap whether it opens below or above its dropdown preview',
+    );
+    assert.equal(
+        JSON.stringify(selectors()[1].props.popoverProps.deltaPosition),
+        JSON.stringify({ top: '8px', bottom: '8px' }),
+    );
+    assert.equal(
+        app.findAll(tree, (node) => node.type.name === 'NativeSection')[1].props.descKey,
+        '',
+        'the backend section does not show an autosave instruction beneath its title',
+    );
+    const backendInputGroups = app.findAll(
+        tree,
+        (node) =>
+            node.type === 'div' && node.props.className === 'zl-group-input zl-group-input__lg',
+    );
+    assert.equal(
+        backendInputGroups.length,
+        4,
+        'only the four sound/delay text and number fields use Zalo Input wrappers; Dropdown owns its own UI',
+    );
+
+    selectors()[0].props.onChange('pipewire');
+    await wait(450);
+    assert.equal(
+        app.settings.cameraBackend,
+        'pipewire',
+        'camera backend is persisted automatically after the debounce',
+    );
+    assert.equal(
+        app.settings.audioBackend,
+        'auto',
+        'saving camera preference preserves the current audio preference',
+    );
+
+    tree = app.render();
+    selectors()[1].props.onChange('pulse');
+    await wait(450);
+    assert.equal(
+        app.settings.cameraBackend,
+        'pipewire',
+        'saving audio preference preserves the camera preference',
+    );
+    assert.equal(
+        app.settings.audioBackend,
+        'pulse',
+        'audio backend is persisted automatically after the debounce',
+    );
+    const saves = app.calls.filter((call) => call.method === 'saveDeviceBackends');
+    assert.equal(
+        JSON.stringify(saves.map((call) => call.args)),
+        JSON.stringify([
+            ['pipewire', 'auto'],
+            ['pipewire', 'pulse'],
+        ]),
+        'each autosave writes both validated preferences as one consistent snapshot',
+    );
+    app.unmount();
 });
 
 function messagesForTest() {

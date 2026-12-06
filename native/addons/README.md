@@ -32,19 +32,18 @@ addons.
 
 ## Available Addons
 
-| Addon                                 | Status         | Description                                                   |
-| ------------------------------------- | -------------- | ------------------------------------------------------------- |
-| [db-cross-v4](./db-cross-v4)          | ✅ Implemented | Backup decryption & E2EE message synchronization              |
-| [file-utilities](./file-utilities)    | ✅ Implemented | Asynchronous filesystem scanning & pattern matching           |
-| [file-utils](./file-utils)            | ✅ Implemented | Filesystem access and file management utilities               |
-| [mp4thumb](./mp4thumb)                | ✅ Implemented | Video thumbnail extraction from MP4 files                     |
-| [os-sys-info](./os-sys-info)          | ✅ Implemented | Operating system and process information reader               |
-| [zfile](./zfile)                      | ✅ Implemented | Disk/volume info (free space, mount points)                   |
-| [zimage](./zimage)                    | ✅ Implemented | Image processing, resizing, and format conversions            |
-| [zjxl](./zjxl)                        | ✅ Implemented | JPEG XL (JXL) image decoding and encoding support             |
-| [zwalker](./zwalker)                  | ✅ Implemented | Media-cache garbage collecting support                        |
-| [zcall-audio](../engines/zcall-audio) | ✅ Implemented | Native PulseAudio/PipeWire low-latency audio engine for calls |
-| [zlang](./zlang)                      | ✅ Implemented | Natural language identification for Linux (whatlang)          |
+| Addon                              | Status         | Description                                          |
+| ---------------------------------- | -------------- | ---------------------------------------------------- |
+| [db-cross-v4](./db-cross-v4)       | ✅ Implemented | Backup decryption & E2EE message synchronization     |
+| [file-utilities](./file-utilities) | ✅ Implemented | Asynchronous filesystem scanning & pattern matching  |
+| [file-utils](./file-utils)         | ✅ Implemented | Filesystem access and file management utilities      |
+| [mp4thumb](./mp4thumb)             | ✅ Implemented | Video thumbnail extraction from MP4 files            |
+| [os-sys-info](./os-sys-info)       | ✅ Implemented | Operating system and process information reader      |
+| [zfile](./zfile)                   | ✅ Implemented | Disk/volume info (free space, mount points)          |
+| [zimage](./zimage)                 | ✅ Implemented | Image processing, resizing, and format conversions   |
+| [zjxl](./zjxl)                     | ✅ Implemented | JPEG XL (JXL) image decoding and encoding support    |
+| [zwalker](./zwalker)               | ✅ Implemented | Media-cache garbage collecting support               |
+| [zlang](./zlang)                   | ✅ Implemented | Natural language identification for Linux (whatlang) |
 
 ## Building an Addon
 

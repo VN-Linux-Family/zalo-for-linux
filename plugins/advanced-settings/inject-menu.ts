@@ -20,6 +20,7 @@
         Button: null,
         Input: null,
         Toggle: null,
+        Select: null,
         Header: null,
         Scrollbar: null,
         StackPage: null,
@@ -320,6 +321,21 @@
                 },
             },
             {
+                id: 'advanced-settings-zalo-menu-select',
+                key: 'Select',
+                match: (component) => {
+                    const source = componentSource(component);
+                    return (
+                        source.includes('z-dropdown-preview') &&
+                        source.includes('popoverProps') &&
+                        source.includes('autoJumpToActive') &&
+                        source.includes('onClickPreview') &&
+                        source.includes('options') &&
+                        source.includes('checked')
+                    );
+                },
+            },
+            {
                 id: 'advanced-settings-zalo-settings-header',
                 key: 'Header',
                 match: (component) => {
@@ -484,8 +500,17 @@
         }, []);
 
         const create = React.createElement;
-        const { Button, Input, Toggle, Header, Scrollbar, StackPage, Section, SectionContent } =
-            components;
+        const {
+            Button,
+            Input,
+            Toggle,
+            Select,
+            Header,
+            Scrollbar,
+            StackPage,
+            Section,
+            SectionContent,
+        } = components;
         const navigationContextFallback = React.useRef(null);
         if (!navigationContextFallback.current)
             navigationContextFallback.current = React.createContext({
@@ -541,6 +566,7 @@
             !Input ||
             !Button ||
             !Toggle ||
+            !Select ||
             !Header ||
             !Scrollbar ||
             !StackPage ||
@@ -1741,6 +1767,27 @@
                 if (saveVersions.current[statusKey] === version) setBusy(statusKey, false);
             }
         };
+        const saveDeviceBackends = async (value) => {
+            const statusKey = 'device-backends';
+            const version = (saveVersions.current[statusKey] || 0) + 1;
+            saveVersions.current[statusKey] = version;
+            setBusy(statusKey, true);
+            try {
+                const saved = await rpc(
+                    'saveDeviceBackends',
+                    value.cameraBackend,
+                    value.audioBackend,
+                );
+                if (saveVersions.current[statusKey] !== version) return;
+                if (mounted.current) setSettings((old) => ({ ...old, ...saved }));
+                setStatus(statusKey, '');
+            } catch (error) {
+                if (saveVersions.current[statusKey] === version)
+                    setStatus(statusKey, errorKey(error), true);
+            } finally {
+                if (saveVersions.current[statusKey] === version) setBusy(statusKey, false);
+            }
+        };
         const browseSound = async (kind) => {
             const lockKey = 'browse-' + kind;
             // Native Button can deliver another click before React commits the
@@ -1983,6 +2030,43 @@
             );
         };
 
+        const backendRow = (kind, label, options, edge, style = null) => {
+            const valueKey = kind === 'camera' ? 'cameraBackend' : 'audioBackend';
+            const control = create(Select, {
+                value: settings[valueKey] || 'auto',
+                options: options.map(([value, text]) => ({ value, text })),
+                onChange: (value) => {
+                    if (!options.some(([optionValue]) => optionValue === value)) return;
+                    const next = {
+                        cameraBackend: settings.cameraBackend || 'auto',
+                        audioBackend: settings.audioBackend || 'auto',
+                    };
+                    next[valueKey] = value;
+                    setSettings((old) => ({ ...old, ...next }));
+                    saveVersions.current['device-backends'] =
+                        (saveVersions.current['device-backends'] || 0) + 1;
+                    scheduleSave('device-backends', saveDeviceBackends, next);
+                },
+                type: 'square',
+                size: 'l',
+                menuSize: 'md',
+                popoverProps: {
+                    identity: {
+                        windowId: '1',
+                        name:
+                            kind === 'camera'
+                                ? 'ADVANCED_SETTINGS_CAMERA_BACKEND'
+                                : 'ADVANCED_SETTINGS_AUDIO_BACKEND',
+                    },
+                    // Keep the same visual gap whichever side Popover V3 chooses:
+                    // `top` offsets a menu opened below, `bottom` one opened above.
+                    deltaPosition: { top: '8px', bottom: '8px' },
+                },
+                style: { boxSizing: 'border-box' },
+            });
+            return row(label, control, null, edge, '', '', style);
+        };
+
         const recalledToggle = create(Toggle, {
             checked: settings.keepRecalled === true,
             size: 'm',
@@ -2059,6 +2143,36 @@
                 ),
                 tr('soundDescription'),
                 true,
+            ),
+            section(
+                tr('mediaBackendsTitle'),
+                create(
+                    React.Fragment,
+                    null,
+                    backendRow(
+                        'camera',
+                        tr('cameraBackend'),
+                        [
+                            ['auto', tr('backendAuto')],
+                            ['v4l2', 'V4L2'],
+                            ['pipewire', 'PipeWire'],
+                            ['portal', 'Portal'],
+                        ],
+                        'first',
+                        { paddingBottom: 12 },
+                    ),
+                    backendRow(
+                        'audio',
+                        tr('audioBackend'),
+                        [
+                            ['auto', tr('backendAuto')],
+                            ['pulse', 'PulseAudio'],
+                            ['pipewire', tr('audioPipewireExperimental')],
+                        ],
+                        'last',
+                    ),
+                    status('device-backends'),
+                ),
             ),
             section(
                 tr('screenshotTitle'),

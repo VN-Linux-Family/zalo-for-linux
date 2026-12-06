@@ -45,10 +45,56 @@ function register({ app, ipcMain, dialog, devMode, appDir }) {
         assertSender(event);
     }
 
+    const devicePrefsPath = path.join(app.getPath('userData'), 'zcall-devices.json');
+    function readDeviceBackends() {
+        try {
+            const saved = JSON.parse(fs.readFileSync(devicePrefsPath, 'utf8'));
+            return {
+                cameraBackend: ['auto', 'v4l2', 'pipewire', 'portal'].includes(saved.cameraBackend)
+                    ? saved.cameraBackend
+                    : 'auto',
+                audioBackend: ['auto', 'pulse', 'pipewire'].includes(saved.audioBackend)
+                    ? saved.audioBackend
+                    : 'auto',
+            };
+        } catch {
+            return { cameraBackend: 'auto', audioBackend: 'auto' };
+        }
+    }
+
+    function saveDeviceBackends(cameraBackend, audioBackend) {
+        if (
+            !['auto', 'v4l2', 'pipewire', 'portal'].includes(cameraBackend) ||
+            !['auto', 'pulse', 'pipewire'].includes(audioBackend)
+        ) {
+            throw createError(ERROR_CODES.INVALID_VALUE);
+        }
+        fs.mkdirSync(path.dirname(devicePrefsPath), { recursive: true });
+        let current = {};
+        try {
+            const saved = JSON.parse(fs.readFileSync(devicePrefsPath, 'utf8'));
+            if (saved && typeof saved === 'object' && !Array.isArray(saved)) current = saved;
+        } catch {
+            /* A missing or malformed preference file uses defaults. */
+        }
+        const next = { ...current, cameraBackend, audioBackend };
+        const temporary = devicePrefsPath + '.tmp';
+        fs.writeFileSync(temporary, JSON.stringify(next, null, 2), { mode: 0o600 });
+        fs.renameSync(temporary, devicePrefsPath);
+        return { cameraBackend, audioBackend };
+    }
+
     function dispatchRpc(method, args) {
         switch (method) {
             case 'get':
-                return { ...store.read(), ...devMode.getStatus(), locale: currentLocale };
+                return {
+                    ...store.read(),
+                    ...devMode.getStatus(),
+                    ...readDeviceBackends(),
+                    locale: currentLocale,
+                };
+            case 'saveDeviceBackends':
+                return saveDeviceBackends(args[0], args[1]);
             case 'saveSound':
                 return store.save(args[0], args[1]);
             case 'saveScreenshotDelay':

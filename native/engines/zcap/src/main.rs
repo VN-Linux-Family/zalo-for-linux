@@ -15,6 +15,7 @@ mod log;
 mod ocr;
 mod os_events;
 mod protocol;
+mod runtime;
 mod save;
 mod session;
 mod ui;

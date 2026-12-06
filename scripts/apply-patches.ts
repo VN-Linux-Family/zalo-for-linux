@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const logger = require('./utils/logger');
-const { APP_DIR, APP_MAIN_DIST } = require('./utils/paths');
+const { APP_DIR } = require('./utils/paths');
 const { runBoundedPool } = require('./utils/patch-pipeline');
 
 const PATCHES = [
@@ -45,6 +45,7 @@ const PATCHES = [
     'patch-zwalker',
     'patch-linux-guards',
     'patch-zlang',
+    'patch-platform-id',
 ];
 
 // Each group owns its target bundle; patches may be registered in several groups
@@ -193,6 +194,8 @@ const CROSS_CUTTING_PATCHES = [
     // Only the ungrouped SQLite support bundles remain here; main.js, PC workers
     // and the lazy main-startup bundle receive this transform in their groups.
     'patch-network-and-sync-fix',
+    // Only main.js (the call-engine bundle) gets the macOS platform ID.
+    'patch-platform-id',
 ];
 
 function runPatch(name, args = [], task = false) {
@@ -262,12 +265,6 @@ async function main() {
 
     const wave2Tasks = createWave2Tasks();
     await runBoundedPool(wave2Tasks, { maxWorkers: 1, verbose });
-
-    // Without it Zalo would look for ZaloCall.exe / ZaloHelper.app: no calls at all.
-    const mainJs = path.join(APP_MAIN_DIST, 'main.js');
-    if (!fs.existsSync(mainJs) || !fs.readFileSync(mainJs, 'utf8').includes('ZCALL_ENGINE_JS')) {
-        throw new Error('native call patch missing from app/main-dist/main.js');
-    }
 
     logger.success('All platform patches applied successfully');
 }

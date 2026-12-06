@@ -25,13 +25,13 @@ function makeApp(mainContent) {
 }
 
 function patchedContent() {
-    return `${PLATFORM_GUARD}global.ZCALL_ENGINE_JS = 'patched';`;
+    return `${PLATFORM_GUARD}process.env.TMPDIR = 'patched';`;
 }
 
 test('missingMarkers reports the Linux guard and native-call patch', () => {
     const { missingMarkers } = loadPreflight(process.cwd());
     assert.deepEqual(missingMarkers('raw bundle'), ['linux-codesign-guard', 'zcall-native']);
-    assert.deepEqual(missingMarkers(`${PLATFORM_GUARD} ZCALL_ENGINE_JS`), []);
+    assert.deepEqual(missingMarkers(`${PLATFORM_GUARD} process.env.TMPDIR`), []);
 });
 
 test('ensurePatched applies patches once and is idempotent afterwards', async () => {

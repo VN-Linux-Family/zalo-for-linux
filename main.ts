@@ -28,7 +28,7 @@ const iconPath = path.join(appDir, 'pc-dist', 'favicon-512x512.png');
 const MAIN_BUNDLE = path.join(appDir, 'main-dist', 'main.js');
 const REQUIRED_APP_MARKERS = [
     'if("darwin"!==process.platform){this.isAppSigned=!1;return!1;}',
-    'ZCALL_ENGINE_JS',
+    'process.env.TMPDIR',
 ];
 if (
     fs.existsSync(MAIN_BUNDLE) &&

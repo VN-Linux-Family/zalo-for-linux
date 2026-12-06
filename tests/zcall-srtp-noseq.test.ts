@@ -1,44 +1,33 @@
+// @ts-nocheck
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const {
-    sessionKeys,
-    protectRtp,
-    unprotectRtp,
-} = require('../native/engines/zcall/native-engine/srtp-aes');
+const fs = require('node:fs');
+const path = require('node:path');
+const { ROOT: root } = require('../scripts/utils/paths');
+const cryptoTests = fs.readFileSync(
+    path.join(root, 'native/engines/zcall/src/tests/crypto/srtp.rs'),
+    'utf8',
+);
+const mediaTests = fs.readFileSync(
+    path.join(root, 'native/engines/zcall/src/tests/media/video_transport.rs'),
+    'utf8',
+);
+const media = fs.readFileSync(path.join(root, 'native/engines/zcall/src/media/mod.rs'), 'utf8');
+const crypto = fs.readFileSync(path.join(root, 'native/engines/zcall/src/crypto/srtp.rs'), 'utf8');
 
-const keys = sessionKeys(Buffer.from('0123456789abcdefghijklmnopqrst'));
-const hdr = (seq) =>
-    Buffer.from(
-        `90f0${seq.toString(16).padStart(4, '0')}6520edc207642455bede00032050d6b35d374de7429a0000`,
-        'hex',
+test('Rust SRTP tests cover no-sequence wire compatibility and IV behavior', () => {
+    assert.match(
+        cryptoTests,
+        /group_no_seq_matches_upstream_node_wire_vector_without_authentication_tag/,
     );
-
-test('noSeq: AES-CM with seq 0, no tag; the header keeps the real seq', () => {
-    const opus = Buffer.from('opus frame');
-    const pkt = protectRtp(hdr(0x3bcd), opus, keys, 0x3bcd, 0x07642455, 5, true);
-    assert.strictEqual(pkt.readUInt16BE(2), 0x3bcd);
-    assert.strictEqual(pkt.length, hdr(0).length + opus.length, 'null auth: no tag');
-    // Same keystream for every seq: only the SSRC and the salt enter the IV.
-    const other = protectRtp(hdr(0x0001), opus, keys, 0x0001, 0x07642455, 0, true);
-    assert.deepStrictEqual(pkt.subarray(4), other.subarray(4));
-    const got = unprotectRtp(pkt, keys, 0, true);
-    assert.strictEqual(got.seq, 0x3bcd);
-    assert.strictEqual(got.opus.toString(), 'opus frame');
-    assert.strictEqual(pkt.readUInt16BE(2), 0x3bcd, 'input untouched');
+    assert.match(cryptoTests, /group_no_seq_uses_ssrc_but_not_rtp_sequence_for_the_packet_iv/);
+    assert.match(crypto, /pub fn protect_rtp_no_seq\s*\(/);
+    assert.match(crypto, /pub fn unprotect_rtp_no_seq\s*\(/);
 });
 
-test('group camera goes out with an SRTP group key, not only in plain RTP calls', () => {
-    const {
-        ZrtcMediaBackend,
-    } = require('../native/engines/zcall/native-engine/backends/zrtc-media');
-    const b = new ZrtcMediaBackend({});
-    b.group = true;
-    b.plainMedia = false;
-    b.srtpContext = keys;
-    assert.strictEqual(b._groupCameraSend(), true);
-    b.srtpContext = null;
-    assert.strictEqual(b._groupCameraSend(), false);
-    b.plainMedia = true;
-    assert.strictEqual(b._groupCameraSend(), true);
+test('group camera and screen share use the native SRTP transport', () => {
+    assert.match(mediaTests, /group_camera_media_is_bidirectional_and_reports_remote_ssrc/);
+    assert.match(mediaTests, /remote_group_share_no_seq_is_decrypted_with_camera_group_srtp_keys/);
+    assert.match(media, /protect_rtp_no_seq\(/);
 });
