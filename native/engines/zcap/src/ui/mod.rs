@@ -1,7 +1,7 @@
 //! Screenshot overlay UI: state, theme, icons, toolbar and shortcuts.
 //!
-//! The protocol/session code below stays independent of GPUI; everything that
-//! touches a window lives in this module.
+//! The protocol/session code below stays independent of the window toolkit;
+//! everything that touches a window lives in this module.
 
 pub mod icons;
 mod loupe;
@@ -15,12 +15,11 @@ mod tooltip;
 use std::sync::{Arc, atomic::AtomicBool};
 
 use ab_glyph::FontArc;
-use gpui::{FocusHandle, RenderImage, SharedString};
-use image::RgbaImage;
-use smallvec::SmallVec;
+use eframe::egui::{self, Color32, FontFamily, TextureHandle};
 
 use crate::{
     annotate::{PointF, Selection, Tool},
+    capture::MonitorInfo,
     clipboard::Clipboard,
     ocr::OcrClient,
     protocol::Writer,
@@ -114,6 +113,10 @@ impl RectF {
     pub(crate) fn right(self) -> f32 {
         self.x + self.w
     }
+
+    pub(crate) fn to_rect(self) -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(self.x, self.y), egui::vec2(self.w, self.h))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -133,6 +136,12 @@ impl Chrome {
             || self.palette.contains(p)
             || self.ocr.contains(p)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Popover {
+    ShapeMenu,
+    Palette,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,36 +181,41 @@ pub(crate) struct TextEdit {
     pub pos: PointF,
     pub text: String,
     pub font_size: f32,
-    /// Byte range of the input method's uncommitted text, if composing.
-    pub marked: Option<std::ops::Range<usize>>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-struct WindowState {
-    removed: bool,
-    x11_ready: bool,
+pub(crate) struct WindowState {
+    pub removed: bool,
+    pub x11_ready: bool,
+    pub wayland_ready: bool,
 }
 
 pub struct Overlay {
-    pub focus: FocusHandle,
-    display: Arc<RenderImage>,
+    pub ctx: egui::Context,
+    pub display: TextureHandle,
     image_w: u32,
     image_h: u32,
-    blurred: Option<Arc<RenderImage>>,
+    base: Arc<egui::ColorImage>,
+    monitor: MonitorInfo,
+    blurred: Option<TextureHandle>,
     options: CaptureOptions,
     standalone: bool,
     writer: Writer,
     clipboard: Clipboard,
     busy: Arc<AtomicBool>,
     icons: icons::Icons,
+    icon_cache: icons::IconCache,
     theme: theme::Theme,
     hint_index: usize,
-    ui_font: SharedString,
+    ui_font: FontFamily,
+    ui_font_medium: FontFamily,
     text_font: Option<Arc<FontArc>>,
     ocr: Option<OcrClient>,
     ocr_text: Option<String>,
     ocr_status: Option<String>,
+    ocr_rx: Option<std::sync::mpsc::Receiver<anyhow::Result<String>>>,
     toast: Option<String>,
+    toast_deadline: Option<std::time::Instant>,
 
     win_w: f32,
     win_h: f32,
@@ -226,9 +240,11 @@ pub struct Overlay {
     undo: Vec<Vec<crate::annotate::Annotation>>,
     redo: Vec<Vec<crate::annotate::Annotation>>,
     chrome: Chrome,
-    menu_open: bool,
-    palette_open: bool,
+    popover: Option<Popover>,
     window_state: WindowState,
+    press_chrome: Option<toolbar::Hit>,
+    last_press: Option<(f64, egui::Pos2)>,
+    tooltip: Option<(egui::Rect, String)>,
 }
 
 /// The action bar carries a Done (accept) button only when Zalo enables it:
@@ -247,37 +263,13 @@ pub(crate) fn action_bar_actions(options: &CaptureOptions) -> Vec<Action> {
     actions
 }
 
-#[must_use]
-pub fn to_render_image(image: &RgbaImage) -> Arc<RenderImage> {
-    to_render_image_owned(image.clone())
+pub(crate) fn annotation_rgba(color: Color32) -> image::Rgba<u8> {
+    let [red, green, blue, alpha] = color.to_srgba_unmultiplied();
+    image::Rgba([red, green, blue, alpha])
 }
 
-pub fn to_render_image_owned(mut image: RgbaImage) -> Arc<RenderImage> {
-    for pixel in image.as_mut().as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    Arc::new(RenderImage::new(SmallVec::from_elem(
-        image::Frame::new(image),
-        1,
-    )))
-}
-
-pub(crate) fn annotation_rgba(color: gpui::Hsla) -> image::Rgba<u8> {
-    let rgb = gpui::hsla_to_rgba(color);
-    image::Rgba([
-        (rgb.color.red * 255.0).round().clamp(0.0, 255.0) as u8,
-        (rgb.color.green * 255.0).round().clamp(0.0, 255.0) as u8,
-        (rgb.color.blue * 255.0).round().clamp(0.0, 255.0) as u8,
-        (rgb.alpha * 255.0).round().clamp(0.0, 255.0) as u8,
-    ])
-}
-
-pub(crate) fn hsla_from(color: image::Rgba<u8>) -> gpui::Hsla {
-    let packed = (u32::from(color[0]) << 24)
-        | (u32::from(color[1]) << 16)
-        | (u32::from(color[2]) << 8)
-        | u32::from(color[3]);
-    gpui::rgb_to_hsla(gpui::rgba(packed))
+pub(crate) fn color32_from(color: image::Rgba<u8>) -> Color32 {
+    Color32::from_rgba_unmultiplied(color[0], color[1], color[2], color[3])
 }
 
 #[cfg(test)]

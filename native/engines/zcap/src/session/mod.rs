@@ -34,7 +34,7 @@ pub struct OcrAvailability {
 
 #[derive(Debug)]
 pub enum UiCommand {
-    /// Warm GPUI and asset loading while the screenshot is being taken.
+    /// Warm the egui event loop and asset loading while the screenshot is being taken.
     Prepare,
     Show {
         base: RgbaImage,
@@ -229,7 +229,7 @@ fn handle_capture(
         Err(error) => {
             busy.store(false, Ordering::Relaxed);
             report_capture_error(writer, &error);
-            // GPUI may already be warming up for this request; leave no idle
+            // The UI may already be warming up for this request; leave no idle
             // helper behind once the task is over.
             let _ = ui.try_send(UiCommand::Quit);
         }

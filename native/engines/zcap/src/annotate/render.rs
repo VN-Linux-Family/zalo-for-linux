@@ -1,6 +1,7 @@
 //! CPU rasterization of a cropped, annotated selection.
 
 use ab_glyph::{FontArc, PxScale};
+use eframe::egui::{Color32, ColorImage};
 use image::{Rgba, RgbaImage, imageops};
 use imageproc::drawing::{draw_filled_rect_mut, draw_line_segment_mut, draw_text_mut, text_size};
 use imageproc::rect::Rect;
@@ -32,6 +33,52 @@ pub fn render_crop(
         .clamp(1.0, f64::from(base.height() - y) as f32) as u32;
     let mut out = imageops::crop_imm(base, x, y, w, h).to_image();
 
+    for annotation in annotations {
+        draw_annotation(&mut out, annotation, sel, scale_x, scale_y, font);
+    }
+    out
+}
+
+/// Crop and rasterize from premultiplied RGBA bytes, such as egui's
+/// `ColorImage::as_raw()`. Only the selected region is copied.
+#[must_use]
+pub fn render_crop_premultiplied(
+    base: &ColorImage,
+    sel: Selection,
+    scale_x: f32,
+    scale_y: f32,
+    annotations: &[Annotation],
+    font: Option<&FontArc>,
+) -> RgbaImage {
+    let base_w = base.width() as u32;
+    let base_h = base.height() as u32;
+    let sel = sel.normalized();
+    let x = (sel.x * scale_x)
+        .round()
+        .clamp(0.0, f64::from(base_w) as f32) as u32;
+    let y = (sel.y * scale_y)
+        .round()
+        .clamp(0.0, f64::from(base_h) as f32) as u32;
+    let w = (sel.w * scale_x)
+        .round()
+        .clamp(1.0, f64::from(base_w - x) as f32) as u32;
+    let h = (sel.h * scale_y)
+        .round()
+        .clamp(1.0, f64::from(base_h - y) as f32) as u32;
+    let raw = base.as_raw();
+    let mut out = RgbaImage::new(w, h);
+    for row in 0..h {
+        for column in 0..w {
+            let index = ((y + row) * base_w + x + column) as usize * 4;
+            let pixel = Color32::from_rgba_premultiplied(
+                raw[index],
+                raw[index + 1],
+                raw[index + 2],
+                raw[index + 3],
+            );
+            out.put_pixel(column, row, Rgba(pixel.to_srgba_unmultiplied()));
+        }
+    }
     for annotation in annotations {
         draw_annotation(&mut out, annotation, sel, scale_x, scale_y, font);
     }
@@ -187,30 +234,42 @@ fn fill_blended_rect(img: &mut RgbaImage, x: i32, y: i32, w: u32, h: u32, color:
     }
 }
 
-/// Pixelate the whole image; used by the live overlay preview.
+/// Pixelate premultiplied RGBA bytes; the result is premultiplied too, so it can
+/// be uploaded with `ColorImage::from_rgba_premultiplied`.
 #[must_use]
-pub fn mosaic(image: &RgbaImage, block: u32) -> RgbaImage {
-    let mut out = image.clone();
-    let (w, h) = out.dimensions();
-    mosaic_region(
+pub fn mosaic_premultiplied(base: &[u8], width: u32, height: u32, block: u32) -> Vec<u8> {
+    let mut out = base.to_vec();
+    mosaic_region_bytes(
         &mut out,
+        width,
+        height,
         (0.0, 0.0),
-        (f64::from(w) as f32, f64::from(h) as f32),
+        (f64::from(width) as f32, f64::from(height) as f32),
         f64::from(block) as f32,
     );
     out
 }
 
 fn mosaic_region(img: &mut RgbaImage, start: (f32, f32), end: (f32, f32), block: f32) {
+    let width = img.width();
+    let height = img.height();
+    mosaic_region_bytes(img.as_mut(), width, height, start, end, block);
+}
+
+fn mosaic_region_bytes(
+    bytes: &mut [u8],
+    width: u32,
+    height: u32,
+    start: (f32, f32),
+    end: (f32, f32),
+    block: f32,
+) {
     let left = start.0.min(end.0).floor().max(0.0) as u32;
     let top = start.1.min(end.1).floor().max(0.0) as u32;
-    let right = start.0.max(end.0).ceil().min(f64::from(img.width()) as f32) as u32;
-    let bottom = start
-        .1
-        .max(end.1)
-        .ceil()
-        .min(f64::from(img.height()) as f32) as u32;
+    let right = start.0.max(end.0).ceil().min(f64::from(width) as f32) as u32;
+    let bottom = start.1.max(end.1).ceil().min(f64::from(height) as f32) as u32;
     let block = block.round().clamp(2.0, 32.0) as u32;
+    let index = |x: u32, y: u32| ((y * width + x) * 4) as usize;
     let mut y = top;
     while y < bottom {
         let mut x = left;
@@ -221,22 +280,23 @@ fn mosaic_region(img: &mut RgbaImage, start: (f32, f32), end: (f32, f32), block:
             let mut count = 0u64;
             for py in y..y_end {
                 for px in x..bx {
-                    let p = img.get_pixel(px, py);
-                    for channel in 0..4 {
-                        sum[channel] += u64::from(p.0[channel]);
+                    let base = index(px, py);
+                    for (channel, total) in sum.iter_mut().enumerate() {
+                        *total += u64::from(bytes[base + channel]);
                     }
                     count += 1;
                 }
             }
-            let avg = Rgba([
+            let average = [
                 (sum[0] / count) as u8,
                 (sum[1] / count) as u8,
                 (sum[2] / count) as u8,
                 (sum[3] / count) as u8,
-            ]);
+            ];
             for py in y..y_end {
                 for px in x..bx {
-                    *img.get_pixel_mut(px, py) = avg;
+                    let base = index(px, py);
+                    bytes[base..base + 4].copy_from_slice(&average);
                 }
             }
             x = bx;

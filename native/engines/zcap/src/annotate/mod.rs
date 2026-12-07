@@ -4,4 +4,4 @@ mod model;
 mod render;
 
 pub use model::{Annotation, PointF, Selection, Tool};
-pub use render::{mosaic, render_crop};
+pub use render::{mosaic_premultiplied, render_crop, render_crop_premultiplied};

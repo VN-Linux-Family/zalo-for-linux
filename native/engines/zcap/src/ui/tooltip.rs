@@ -1,37 +1,33 @@
 //! Small dark tooltip used by the capture chrome.
 
-use gpui::prelude::*;
-use gpui::{AnyView, App, AppContext, Render, SharedString, Styled, Window, div, hsla, px};
+use eframe::egui::{Align2, Color32, FontFamily, FontId, Painter, Rect, Stroke, pos2, vec2};
 
-struct TooltipView {
-    text: SharedString,
-    font: SharedString,
-}
+use super::theme;
 
-impl Render for TooltipView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(4.0))
-            .bg(hsla(0.0, 0.0, 0.0, 0.86))
-            .font_family(self.font.clone())
-            .text_size(px(12.0))
-            .text_color(hsla(0.0, 0.0, 1.0, 1.0))
-            .child(self.text.clone())
+/// Paint the tooltip centred above `anchor`, flipping below when there is no
+/// room. The panel metrics match the reference tooltip (8x4 padding, 12 px text).
+pub(super) fn paint(painter: &Painter, font: &FontFamily, anchor: Rect, text: &str, win: Rect) {
+    let galley = painter.layout_no_wrap(
+        text.to_owned(),
+        FontId::new(12.0, font.clone()),
+        theme::WHITE,
+    );
+    let panel = Rect::from_min_size(pos2(0.0, 0.0), galley.size() + vec2(16.0, 8.0));
+    let mut x = anchor.center().x - panel.width() / 2.0;
+    x = x.clamp(
+        win.left() + 4.0,
+        (win.right() - panel.width() - 4.0).max(win.left() + 4.0),
+    );
+    let mut y = anchor.top() - panel.height() - 6.0;
+    if y < win.top() + 4.0 {
+        y = anchor.bottom() + 6.0;
     }
-}
-
-pub(super) fn view(
-    text: impl Into<SharedString>,
-    font: SharedString,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let text = text.into();
-    move |_, cx| {
-        cx.new(|_| TooltipView {
-            text: text.clone(),
-            font: font.clone(),
-        })
-        .into()
-    }
+    let panel = Rect::from_min_size(pos2(x, y), panel.size());
+    painter.rect_filled(panel, 4.0, Color32::from_rgba_unmultiplied(0, 0, 0, 219));
+    painter.galley(
+        pos2(panel.left() + 8.0, panel.top() + 4.0),
+        galley,
+        theme::WHITE,
+    );
+    let _ = (Align2::LEFT_TOP, Stroke::NONE);
 }

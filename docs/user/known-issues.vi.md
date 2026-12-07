@@ -62,7 +62,7 @@ Bảng tra cứu nhanh các lỗi phổ biến khi cài đặt và sử dụng Z
 
 - **Công cụ chụp màn hình trong ứng dụng:**
     - **Lỗi:** Tính năng chụp màn hình gốc của Zalo không hoạt động trên Linux (do phụ thuộc vào tiến trình nhị phân `ZaloCap` của Windows/macOS). Giải pháp tạm thời trước đây phụ thuộc vào các công cụ bên thứ ba (`spectacle`, `flameshot`, `gnome-screenshot`,...), đòi hỏi người dùng phải cài thêm phần mềm ngoài và trải nghiệm giao diện không đồng nhất.
-    - **Khắc phục:** Xây dựng helper chụp màn hình native độc lập (`zcap`, [`native/engines/zcap/`](../../native/engines/zcap/README.vi.md), Rust + GPUI) tích hợp sẵn trong ứng dụng, hoàn toàn không phụ thuộc vào ứng dụng chụp màn hình bên thứ ba:
+    - **Khắc phục:** Xây dựng helper chụp màn hình native độc lập (`zcap`, [`native/engines/zcap/`](../../native/engines/zcap/README.vi.md), Rust + egui) tích hợp sẵn trong ứng dụng, hoàn toàn không phụ thuộc vào ứng dụng chụp màn hình bên thứ ba:
         - **Hỗ trợ Wayland & X11:** Trên X11 dùng XRandR; trên Wayland dùng `wl_output` và API chụp màn hình của XDG Desktop Portal. Không dùng Electron hay fallback qua tiện ích ngoài.
         - **Giao diện nguyên bản từ Zalo PC:** Overlay chụp màn hình sử dụng đúng bộ icon font gốc `zalo-pc-screencap` và phong cách Zalo, hỗ trợ kính lúp phóng to pixel, vùng chọn với 8 điểm neo tùy chỉnh, đầy đủ công cụ vẽ chú thích (chữ nhật, elip, mũi tên, đường thẳng, vẽ tự do, văn bản, làm mờ/mosaic), hoàn tác/làm lại (Undo/Redo), bảng màu, và tự động dán ảnh chụp vào khung chat khi hoàn tất.
         - **Không cần công cụ ngoài:** Helper tự xử lý chụp, vẽ overlay, chú thích, điều phối OCR và chuyển ảnh sang clipboard/file; không cần tiện ích chụp màn hình, `xclip`/`wl-copy` hay runtime Qt.

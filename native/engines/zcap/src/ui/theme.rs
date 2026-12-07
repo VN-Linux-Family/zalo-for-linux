@@ -1,28 +1,30 @@
 //! Colors and metrics from the `ZaloCap` UI specification.
 
-use gpui::{BoxShadow, FontWeight, Hsla, hsla, point, px};
+use eframe::egui::{Color32, FontFamily, epaint::Shadow};
 
-pub const UI_FONT: &str = "Segoe UI Variable Static Text";
+pub const UI_FONT_MEDIUM: &str = "zcap-ui-medium";
+pub const UI_FONT_REGULAR: &str = "zcap-ui";
 
-pub const ACCENT: Hsla = hsla(0.6, 1.0, 0.5, 1.0);
-pub const ACCENT_SOFT: Hsla = hsla(0.6, 1.0, 0.951, 1.0);
-pub const ICON: Hsla = hsla(0.0, 0.0, 0.227, 1.0);
-pub const ICON_MUTED: Hsla = hsla(0.0, 0.0, 0.643, 1.0);
-pub const SURFACE: Hsla = hsla(0.0, 0.0, 1.0, 1.0);
-pub const BORDER: Hsla = hsla(0.0, 0.0, 0.898, 1.0);
-pub const DARK: Hsla = hsla(0.0, 0.0, 0.133, 1.0);
-pub const DONE: Hsla = hsla(0.404, 1.0, 0.357, 1.0);
-pub const DIM: Hsla = hsla(0.0, 0.0, 0.2, 0.502);
-pub const MOVE_BORDER: Hsla = hsla(0.0, 0.0, 0.796, 1.0);
-pub const HINT_BG: Hsla = hsla(0.0, 0.0, 0.2, 0.88);
-pub const TOAST_BG: Hsla = hsla(0.0, 0.0, 0.0, 0.784);
-pub const WHITE: Hsla = hsla(0.0, 0.0, 1.0, 1.0);
-pub const HOVER_DARK: Hsla = hsla(0.0, 0.0, 1.0, 0.12);
-pub const TEXT: Hsla = hsla(0.0, 0.0, 0.1, 1.0);
+pub const ACCENT: Color32 = Color32::from_rgb(0, 102, 255);
+pub const ACCENT_SOFT: Color32 = Color32::from_rgb(230, 240, 255);
+pub const ICON: Color32 = Color32::from_rgb(58, 58, 58);
+pub const ICON_MUTED: Color32 = Color32::from_rgb(164, 164, 164);
+pub const SURFACE: Color32 = Color32::from_rgb(255, 255, 255);
+pub const BORDER: Color32 = Color32::from_rgb(229, 229, 229);
+pub const DARK: Color32 = Color32::from_rgb(34, 34, 34);
+pub const DONE: Color32 = Color32::from_rgb(0, 182, 77);
+pub const DIM: Color32 = Color32::from_rgba_unmultiplied_const(51, 51, 51, 128);
+pub const MOVE_BORDER: Color32 = Color32::from_rgb(203, 203, 203);
+pub const HINT_BG: Color32 = Color32::from_rgba_unmultiplied_const(51, 51, 51, 224);
+pub const TOAST_BG: Color32 = Color32::from_rgba_unmultiplied_const(0, 0, 0, 200);
+pub const WHITE: Color32 = Color32::from_rgb(255, 255, 255);
+pub const HOVER_DARK: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 31);
+pub const TEXT: Color32 = Color32::from_rgb(26, 26, 26);
+pub const TEXT_BG: Color32 = Color32::from_rgba_unmultiplied_const(255, 253, 204, 161);
 
-pub const OCR_BG: Hsla = hsla(0.611, 0.143, 0.961, 1.0);
-pub const OCR_TITLE: Hsla = hsla(0.611, 0.757, 0.129, 1.0);
-pub const OCR_LINK: Hsla = hsla(0.6, 1.0, 0.439, 1.0);
+pub const OCR_BG: Color32 = Color32::from_rgb(244, 245, 246);
+pub const OCR_TITLE: Color32 = Color32::from_rgb(8, 25, 58);
+pub const OCR_LINK: Color32 = Color32::from_rgb(0, 90, 224);
 
 pub const TOOL_BUTTON: f32 = 45.0;
 pub const TOOL_BUTTON_HEIGHT: f32 = 45.0;
@@ -33,26 +35,30 @@ pub const TOOL_ICON: f32 = 32.0;
 pub const ACTION_ICON: f32 = 45.0;
 pub const ACTION_BAR_HEIGHT: f32 = 45.0;
 
-pub const RED: Hsla = hsla(0.0, 1.0, 0.5, 1.0);
-pub const GREEN: Hsla = hsla(0.246, 0.729, 0.478, 1.0);
-pub const BLUE: Hsla = hsla(0.667, 1.0, 0.5, 1.0);
-pub const BLACK: Hsla = hsla(0.0, 0.0, 0.0, 1.0);
-pub const PALETTE: [Hsla; 4] = [RED, GREEN, BLUE, BLACK];
+pub const RED: Color32 = Color32::from_rgb(255, 0, 0);
+pub const GREEN: Color32 = Color32::from_rgb(126, 211, 33);
+pub const BLUE: Color32 = Color32::from_rgb(1, 0, 255);
+pub const BLACK: Color32 = Color32::from_rgb(0, 0, 0);
+pub const PALETTE: [Color32; 4] = [RED, GREEN, BLUE, BLACK];
 
 #[must_use]
-pub fn panel_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, 0.22),
-        offset: point(px(0.0), px(1.0)),
-        blur_radius: px(5.0),
-        spread_radius: px(0.0),
-        inset: false,
-    }]
+pub fn panel_shadow() -> Shadow {
+    Shadow {
+        offset: [0, 1],
+        blur: 5,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 56),
+    }
 }
 
 #[must_use]
-pub fn medium() -> FontWeight {
-    FontWeight::MEDIUM
+pub fn regular() -> FontFamily {
+    FontFamily::Name(UI_FONT_REGULAR.into())
+}
+
+#[must_use]
+pub fn medium() -> FontFamily {
+    FontFamily::Name(UI_FONT_MEDIUM.into())
 }
 
 #[cfg(test)]
@@ -72,15 +78,15 @@ mod tests {
 /// light/dark signal is not consulted.
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
-    pub border: Hsla,
-    pub selected_bg: Hsla,
+    pub border: Color32,
+    pub selected_bg: Color32,
 }
 
 impl Theme {
     #[must_use]
     pub fn dark() -> Self {
         Self {
-            border: hsla(0.0, 0.0, 0.24, 1.0),
+            border: Color32::from_rgb(61, 61, 61),
             selected_bg: BLACK,
         }
     }

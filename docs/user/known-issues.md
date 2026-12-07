@@ -62,7 +62,7 @@ Quick diagnostic lookup table for common runtime and configuration issues on Lin
 
 - **In-App Screenshot Tool:**
     - **Issue:** Built-in screen capture failed on Linux (originally depended on a Windows/macOS helper binary `ZaloCap`). An earlier workaround delegated capture to third-party desktop utilities (`spectacle`, `flameshot`, `gnome-screenshot`, etc.), which required external packages and provided an inconsistent user experience.
-    - **Solution:** Built a standalone native screenshot helper (`zcap`, [`native/engines/zcap/`](../../native/engines/zcap/README.md), Rust + GPUI) directly into the application with no third-party screenshot software dependencies:
+    - **Solution:** Built a standalone native screenshot helper (`zcap`, [`native/engines/zcap/`](../../native/engines/zcap/README.md), Rust + egui) directly into the application with no third-party screenshot software dependencies:
         - **Wayland & X11 capture:** X11 capture uses XRandR; Wayland uses `wl_output` and the XDG Desktop Portal screenshot API. No Electron or external-utility fallback is used.
         - **Native Zalo PC UI:** Built-in screenshot overlay utilizing the original `zalo-pc-screencap` icon font and UI design, complete with magnification loupe, region selection with 8 resize handles, annotation tools (rectangle, ellipse, arrow, line, freehand doodle, text, and mosaic blur), undo/redo history, stroke/color palette, and direct auto-paste into chat.
         - **No external tools:** The helper performs capture, overlay rendering, annotation, OCR orchestration and clipboard/file handoff itself; no screenshot utility, `xclip`/`wl-copy` or Qt runtime is required.

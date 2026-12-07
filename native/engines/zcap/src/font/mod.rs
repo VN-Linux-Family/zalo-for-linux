@@ -4,50 +4,35 @@ use std::{path::Path, sync::Arc};
 
 use ab_glyph::FontArc;
 
-const UI_FACES: &[&str] = &[
-    "Segoe-UI-Variable-Static-Text.ttf",
-    "Segoe-UI-Variable-Static-Text-Semibold.ttf",
-];
 const TEXT_FACE: &str = "Segoe-UI-Variable-Static-Text.ttf";
+const SEMIBOLD_FACE: &str = "Segoe-UI-Variable-Static-Text-Semibold.ttf";
 
 fn font_path(exe_dir: &Path, name: &str) -> Option<std::path::PathBuf> {
     let path = crate::assets::root(exe_dir).join("fonts").join(name);
     path.is_file().then_some(path)
 }
 
-/// Register the bundled Segoe UI faces the overlay actually uses.
+/// Load exactly the two faces the overlay uses: Segoe UI Text for body text and
+/// Semibold for medium labels. The annotation font is parsed from the same Text
+/// bytes instead of reading that file a second time.
 #[must_use]
-pub fn load_ui_fonts(exe_dir: &Path) -> Vec<Vec<u8>> {
-    UI_FACES
-        .iter()
-        .filter_map(|name| std::fs::read(font_path(exe_dir, name)?).ok())
-        .collect()
-}
-
-/// Pick the body family from the bundled faces.
-#[must_use]
-pub fn ui_family(fonts: &[Vec<u8>]) -> Option<String> {
-    let mut db = fontdb::Database::new();
-    for bytes in fonts {
-        db.load_font_data(bytes.clone());
+pub fn load_overlay_fonts(exe_dir: &Path) -> (Vec<Vec<u8>>, Option<Arc<FontArc>>) {
+    let text_bytes = font_path(exe_dir, TEXT_FACE).and_then(|path| std::fs::read(path).ok());
+    let semibold_bytes =
+        font_path(exe_dir, SEMIBOLD_FACE).and_then(|path| std::fs::read(path).ok());
+    let text_font = text_bytes
+        .as_deref()
+        .and_then(|bytes| FontArc::try_from_vec(bytes.to_vec()).ok())
+        .map(Arc::new)
+        .or_else(system_text_font);
+    let mut ui = Vec::with_capacity(2);
+    if let Some(bytes) = text_bytes {
+        ui.push(bytes);
     }
-    let mut fallback = None;
-    for face in db.faces() {
-        let Some((name, _)) = face.families.first() else {
-            continue;
-        };
-        if name == crate::ui::theme::UI_FONT {
-            return Some(name.clone());
-        }
-        if fallback.is_none()
-            && name.contains("Text")
-            && !name.contains("Light")
-            && !name.contains("Bold")
-        {
-            fallback = Some(name.clone());
-        }
+    if let Some(bytes) = semibold_bytes {
+        ui.push(bytes);
     }
-    fallback
+    (ui, text_font)
 }
 
 /// A normal text face for annotations. Zalo bundles Segoe UI; the system sans
@@ -90,7 +75,6 @@ mod tests {
     fn discovery_is_empty_without_assets() {
         let dir = std::env::temp_dir().join(format!("zcap-fonts-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        assert_eq!(load_ui_fonts(&dir).len(), 0);
-        assert!(ui_family(&[]).is_none());
+        assert_eq!(load_overlay_fonts(&dir).0.len(), 0);
     }
 }

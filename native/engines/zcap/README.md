@@ -2,7 +2,7 @@
 
 **English** | [Tiếng Việt](./README.vi.md)
 
-Native Linux screen-capture helper for Zalo. `zcap` is a single Rust binary built on GPUI. It implements Zalo's screenshot request protocol, captures the screen, renders the selection overlay, edits and annotates the image, and writes the result to the clipboard or to a file.
+Native Linux screen-capture helper for Zalo. `zcap` is a single Rust binary built on egui (eframe with the glow/OpenGL renderer). It implements Zalo's screenshot request protocol, captures the screen, renders the selection overlay, edits and annotates the image, and writes the result to the clipboard or to a file.
 
 Nothing is delegated to external programs: no screenshot utility, no `xclip`/`wl-copy`, no XWayland screenshot path and no Qt runtime.
 
@@ -11,7 +11,7 @@ Nothing is delegated to external programs: no screenshot utility, no `xclip`/`wl
 | Item                                 | Value                                                         |
 | ------------------------------------ | ------------------------------------------------------------- |
 | Binary                               | `zcap`                                                        |
-| Language / UI                        | Rust, GPUI (`gpui-ce`)                                        |
+| Language / UI                        | Rust, egui (`eframe` + glow/OpenGL)                           |
 | Zalo entry point                     | `zcap zalo2017 <log-dir>`                                     |
 | IPC                                  | newline JSON on stdin, framed JSON on stdout                  |
 | X11 capture                          | XRandR through `x11rb`                                        |
@@ -114,13 +114,13 @@ Capture options:
 
 ## Helper lifecycle
 
-At startup the helper writes `cap:initSuccess` and `cap:ocrRequest`, then blocks on stdin. GPUI, wgpu, GPU drivers, fonts and icons are **not** loaded yet, so an idle helper waiting for a clipboard request stays small.
+At startup the helper writes `cap:initSuccess` and `cap:ocrRequest`, then blocks on stdin. egui/eframe, the GPU drivers, fonts and icons are **not** loaded yet, so an idle helper waiting for a clipboard request stays small.
 
-The first `zalo:capture` or `zalo:editPhoto` starts the GPUI event loop. Asset loading (icons, fonts, OCR client, desktop theme) runs on a side thread while GPUI initialises its platform. Assets are reused for the lifetime of that helper, so a capture that starts shortly after a previous one reuses the warm context.
+The first `zalo:capture` or `zalo:editPhoto` starts the egui event loop. Asset loading (icons, fonts, OCR client, desktop theme) runs on a side thread while eframe initialises its window and OpenGL context. Assets are reused for the lifetime of that helper, so a capture that starts shortly after a previous one reuses the warm context.
 
 Exit behaviour depends on the last action:
 
-- Clipboard-only requests never start GPUI. `zalo:getDataClipboard` exits as soon as its response is written.
+- Clipboard-only requests never start egui/eframe. `zalo:getDataClipboard` exits as soon as its response is written.
 - `zalo:convertBitmap` and `zalo:changeDataClipboard` exit after 100 ms without a newer request, leaving the renderer time to read the clipboard.
 - **Cancel** and **Forward** exit immediately after their response.
 - **Copy**, **Send to My Cloud** and **Done** publish the image, then exit after a 100 ms clipboard grace.
@@ -190,9 +190,9 @@ The buttons are built from the host flags for each capture:
 - Right-click discards the annotation or text being edited; otherwise it cancels the capture. Double-click outside the chrome accepts the selection when **Done** is enabled.
 - Arrow keys move the selection by 1 px; with `Shift`, by 10 px.
 - With the Text tool, clicking an existing text annotation reopens it for editing. Other tools always create a new annotation.
-- Text is entered through `zwp_text_input_v3` on Wayland and XIM on X11 (`EntityInputHandler`), so fcitx5 and ibus preedit, candidate windows and Vietnamese composition work whenever the compositor/XIM server provides an input context. The candidate popup is anchored to the caret.
+- Text is edited in an egui `TextEdit`, so backspace, delete, arrows, selection, clipboard shortcuts and IME composition belong to the widget instead of a custom input handler. egui-winit forwards `zwp_text_input_v3` on Wayland and XIM on X11, so fcitx5 and ibus preedit, candidate windows and Vietnamese composition work whenever the compositor/XIM server provides an input context. The candidate popup is anchored to the caret the widget reports.
 - `Esc` unwinds state in order: close a menu or palette, close the OCR panel, discard the annotation being drawn, cancel the capture.
-- `Enter` accepts only when the **Done** action is present. Numpad Enter is not distinguishable through GPUI and behaves like Return.
+- `Enter` accepts only when the **Done** action is present. Numpad Enter is not distinguishable through the window toolkit and behaves like Return.
 
 ### Shortcuts
 
@@ -290,9 +290,9 @@ Only transitions are sent. If logind or its manager/session proxy is unavailable
 
 Assets live in one directory: `<binary dir>/assets`.
 
-Icons are read from `assets/icons` by the exact filenames the overlay uses: the macOS helper set `light-*-icon.svg`, `ocr.svg`, `zoom-in.svg`, `Close.svg` and `zalo.ico`.
+Icons are read from `assets/icons` by the exact filenames the overlay uses: the macOS helper set `light-*-icon.svg`, `ocr.svg`, `zoom-in.svg`, `Close.svg` and `zalo.ico`. Only files that exist are recorded; each SVG is rasterized when first painted and cached per size and tint, and `zalo.ico` is decoded only on X11 because Wayland takes the icon from the app id.
 
-Fonts are read from `assets/fonts`: the two Segoe UI Text faces for the overlay UI; the annotation text uses `Segoe-UI-Variable-Static-Text.ttf` and falls back to the system sans-serif face. The build-time extractor requires `fonts/Segoe-UI-Variable-Static-Small.ttf`, `icons/ocr.svg` and `msc_icons/crop-icon.svg`, and fails if Zalo's helper no longer provides them.
+Fonts are read from `assets/fonts`: the two Segoe UI Text faces for the overlay UI; the annotation text is parsed from the same `Segoe-UI-Variable-Static-Text.ttf` bytes, so that file is read once, and falls back to the system sans-serif face. The build-time extractor requires `fonts/Segoe-UI-Variable-Static-Small.ttf`, `icons/ocr.svg` and `msc_icons/crop-icon.svg`, and fails if Zalo's helper no longer provides them.
 
 ## Logging
 
@@ -310,35 +310,22 @@ Startup logs the arguments; capture, clipboard, OCR, save, scroll limits, unknow
 
 | Variable                                                                | Purpose                                                                                    |
 | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `ZCAP_GPU_PREF`                                                         | `default` skips the OpenGL re-exec, leaving Vulkan available.                              |
-| `ZCAP_GPU_PREPARED`                                                     | Internal marker set on the OpenGL re-exec; prevents a loop.                                |
 | `ZCAP_FLATPAK`                                                          | `1` forces the Flatpak clipboard/portal path.                                              |
 | `ZCAP_PARENT_PID`                                                       | `--overlay` exits when this process disappears.                                            |
-| `MALLOC_TRIM_THRESHOLD_`                                                | Set to `65536` on re-exec when unset, so freed upload buffers return to the kernel sooner. |
-| `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `__EGL_VENDOR_LIBRARY_FILENAMES` | Set internally on the OpenGL re-exec; not user settings.                                   |
 
-## GPU selection
+## OpenGL
 
-OpenGL is the only backend used. Before GPUI creates its wgpu instance, the helper re-executes itself with:
-
-- `VK_ICD_FILENAMES` / `VK_DRIVER_FILES` pointed at a missing file, so the Vulkan loader finds no driver and wgpu enumerates no Vulkan adapter,
-- `__EGL_VENDOR_LIBRARY_FILENAMES` with Mesa first, so Intel/AMD integrated GPUs are enumerated before a discrete NVIDIA device and Mesa's llvmpipe device stays available. An existing list, such as the one Flatpak provides for host GL extensions, is kept and reordered; otherwise `/usr/share/glvnd/egl_vendor.d` is used,
-- `MALLOC_TRIM_THRESHOLD_=65536` when it is not already set.
-
-GPUI tests adapters in order (discrete, integrated, other, then CPU). If the hardware GL device cannot create a surface or device, it selects the llvmpipe software adapter instead, so the overlay still renders when the hardware GL driver fails. Systems without an EGL vendor directory keep the default EGL search path.
-
-The re-exec runs only for helper and `--overlay` modes, and not when `ZCAP_GPU_PREPARED` is set. `ZCAP_GPU_PREF=default` skips it entirely.
+The overlay is built with eframe's glow renderer, so it always uses OpenGL; wgpu and Vulkan are not compiled in. eframe asks EGL (or GLX) for a context, and the driver may fall back to Mesa's llvmpipe when no hardware GL context is available. No re-exec and no vendor override are used.
 
 ## Source layout
 
 | Module              | Role                                                                                                       |
 | ------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `main.rs`           | CLI modes, helper startup, GPUI lifecycle, overlay window options, selftest.                               |
+| `main.rs`           | CLI modes, helper startup, egui lifecycle, overlay window options, selftest.                              |
 | `protocol/`         | Request parsing, response framing, field helpers, paced stdout writer.                                     |
 | `session/`          | stdin loop, command dispatch, capture worker, scrolling session.                                           |
 | `session/scroll.rs` | Page limits, overlap detection and vertical stitching.                                                     |
 | `capture/`          | Monitor discovery (XRandR/`wl_output`), portal screenshot, region scaling and cropping.                    |
-| `gpu.rs`            | OpenGL re-exec and EGL vendor list.                                                                        |
 | `ui/`               | Overlay state, window integration, theme, icons, strings, tooltips, loupe, toolbar, action bar, shortcuts. |
 | `ui/overlay.rs`     | Interaction state machine, live rendering, text editing, export.                                           |
 | `annotate/`         | Annotation model, crop, CPU rasterisation and mosaic.                                                      |
@@ -391,6 +378,6 @@ The unit tests cover protocol framing and request parsing, capture option mappin
 - Wayland capture depends on the desktop screenshot portal and its permission prompt; a denied request ends as `cap:noPermission` or `cap:cancelScrs`.
 - A capture requested while the overlay is already open is ignored.
 - Scrolling is capped at 200 pages / 60,000 px.
-- Numpad Enter behaves like Return because GPUI does not distinguish it.
+- Numpad Enter behaves like Return because the window toolkit does not distinguish it.
 - OCR needs `zocr-host` at `<binary dir>/../ocr/zocr-host`; otherwise OCR actions are unavailable.
 - Icons and fonts are not embedded in the binary; deploy them beside it in `<binary dir>/assets`.
