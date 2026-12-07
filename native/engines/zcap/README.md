@@ -308,10 +308,10 @@ Startup logs the arguments; capture, clipboard, OCR, save, scroll limits, unknow
 
 ## Environment variables
 
-| Variable                                                                | Purpose                                                                                    |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `ZCAP_FLATPAK`                                                          | `1` forces the Flatpak clipboard/portal path.                                              |
-| `ZCAP_PARENT_PID`                                                       | `--overlay` exits when this process disappears.                                            |
+| Variable          | Purpose                                         |
+| ----------------- | ----------------------------------------------- |
+| `ZCAP_FLATPAK`    | `1` forces the Flatpak clipboard/portal path.   |
+| `ZCAP_PARENT_PID` | `--overlay` exits when this process disappears. |
 
 ## OpenGL
 
@@ -321,7 +321,7 @@ The overlay is built with eframe's glow renderer, so it always uses OpenGL; wgpu
 
 | Module              | Role                                                                                                       |
 | ------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `main.rs`           | CLI modes, helper startup, egui lifecycle, overlay window options, selftest.                              |
+| `main.rs`           | CLI modes, helper startup, egui lifecycle, overlay window options, selftest.                               |
 | `protocol/`         | Request parsing, response framing, field helpers, paced stdout writer.                                     |
 | `session/`          | stdin loop, command dispatch, capture worker, scrolling session.                                           |
 | `session/scroll.rs` | Page limits, overlap detection and vertical stitching.                                                     |

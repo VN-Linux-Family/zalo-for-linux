@@ -308,10 +308,10 @@ Khởi động ghi tham số; chụp, clipboard, OCR, lưu, giới hạn cuộn,
 
 ## Biến môi trường
 
-| Biến                                                                    | Mục đích                                                                                 |
-| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `ZCAP_FLATPAK`                                                          | `1` buộc dùng đường clipboard/portal của Flatpak.                                        |
-| `ZCAP_PARENT_PID`                                                       | `--overlay` thoát khi tiến trình này biến mất.                                           |
+| Biến              | Mục đích                                          |
+| ----------------- | ------------------------------------------------- |
+| `ZCAP_FLATPAK`    | `1` buộc dùng đường clipboard/portal của Flatpak. |
+| `ZCAP_PARENT_PID` | `--overlay` thoát khi tiến trình này biến mất.    |
 
 ## OpenGL
 
@@ -321,7 +321,7 @@ Lớp phủ dùng renderer glow của eframe, nên luôn dùng OpenGL; wgpu và 
 
 | Module              | Vai trò                                                                                                              |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `main.rs`           | Các chế độ CLI, khởi động helper, vòng đời egui, tùy chọn cửa sổ lớp phủ, selftest.                                 |
+| `main.rs`           | Các chế độ CLI, khởi động helper, vòng đời egui, tùy chọn cửa sổ lớp phủ, selftest.                                  |
 | `protocol/`         | Phân tích yêu cầu, đóng khung phản hồi, trợ giúp trường dữ liệu, writer stdout có nhịp.                              |
 | `session/`          | Vòng lặp stdin, điều phối lệnh, worker chụp, phiên cuộn.                                                             |
 | `session/scroll.rs` | Giới hạn trang, phát hiện chồng lấn và ghép dọc.                                                                     |
