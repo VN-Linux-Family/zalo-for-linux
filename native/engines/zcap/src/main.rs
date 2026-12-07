@@ -30,7 +30,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ab_glyph::FontArc;
 use anyhow::Context;
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, IconData, ViewportCommand};
 use image::RgbaImage;
@@ -182,7 +181,7 @@ fn run_helper(exe_dir: &Path) {
 struct Preloaded {
     icons: ui::icons::Icons,
     fonts: Vec<Vec<u8>>,
-    text_font: Option<Arc<FontArc>>,
+    text_font: Option<font::TextFont>,
     ocr_client: Option<ocr::OcrClient>,
     window_icon: Option<Arc<RgbaImage>>,
     theme: ui::theme::Theme,
@@ -404,6 +403,19 @@ impl eframe::App for OverlayApp {
         [0.0, 0.0, 0.0, 1.0]
     }
 
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // eframe advertises GL_MAX_TEXTURE_SIZE, so egui builds a 16k-wide glyph
+        // atlas (64 MiB per 1024 rows). Keep it near the screenshot size instead.
+        let cap = self
+            .overlay
+            .base_max_side()
+            .max(1024)
+            .next_power_of_two()
+            .min(16 * 1024);
+        raw_input.max_texture_side =
+            Some(raw_input.max_texture_side.map_or(cap, |side| side.min(cap)));
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if self.quit.load(Ordering::Relaxed) {
             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
@@ -521,7 +533,7 @@ fn overlay_viewport(monitor: &MonitorInfo, icon: Option<&RgbaImage>) -> egui::Vi
     }
 }
 
-fn selftest(has_icons: bool, text_font: Option<&ab_glyph::FontArc>) -> anyhow::Result<()> {
+fn selftest(has_icons: bool, text_font: Option<&[u8]>) -> anyhow::Result<()> {
     anyhow::ensure!(has_icons, "UI icons missing beside the binary");
     anyhow::ensure!(text_font.is_some(), "no text font for annotations");
 

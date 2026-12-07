@@ -14,7 +14,6 @@ mod tooltip;
 
 use std::sync::{Arc, atomic::AtomicBool};
 
-use ab_glyph::FontArc;
 use eframe::egui::{self, Color32, FontFamily, TextureHandle};
 
 use crate::{
@@ -209,7 +208,7 @@ pub struct Overlay {
     hint_index: usize,
     ui_font: FontFamily,
     ui_font_medium: FontFamily,
-    text_font: Option<Arc<FontArc>>,
+    text_font: Option<crate::font::TextFont>,
     ocr: Option<OcrClient>,
     ocr_text: Option<String>,
     ocr_status: Option<String>,

@@ -8,7 +8,6 @@ use std::{
     time::Instant,
 };
 
-use ab_glyph::FontArc;
 use eframe::egui::{
     self, Color32, ColorImage, Context, CursorIcon, Event, FontFamily, FontId, Frame, ImageData,
     Key, Margin, Modifiers, Painter, PointerButton, Pos2, Rect, Shape, Stroke, StrokeKind,
@@ -93,12 +92,17 @@ pub struct Config {
     pub icons: Icons,
     pub ui_font: FontFamily,
     pub ui_font_medium: FontFamily,
-    pub text_font: Option<Arc<FontArc>>,
+    pub text_font: Option<crate::font::TextFont>,
     pub ocr: Option<OcrClient>,
     pub theme: theme::Theme,
 }
 
 impl Overlay {
+    /// Largest side of the screenshot texture; bounds the glyph atlas size.
+    pub(crate) fn base_max_side(&self) -> usize {
+        self.base.width().max(self.base.height())
+    }
+
     pub fn new(ctx: &Context, config: Config) -> Self {
         let (image_w, image_h) = config.base.dimensions();
         let base = color_image(config.base);
