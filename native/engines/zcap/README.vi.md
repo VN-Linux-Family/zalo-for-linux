@@ -2,7 +2,7 @@
 
 [English](./README.md) | **Tiếng Việt**
 
-Công cụ chụp màn hình native cho Linux của Zalo. `zcap` là một binary Rust duy nhất dùng GPUI. Công cụ này hiện thực giao thức yêu cầu chụp màn hình của Zalo, chụp màn hình, vẽ lớp phủ chọn vùng, chỉnh sửa và chú thích ảnh, rồi ghi kết quả vào clipboard hoặc ra file.
+Công cụ chụp màn hình native cho Linux của Zalo. `zcap` là một binary Rust duy nhất dùng egui (eframe với renderer glow/OpenGL). Công cụ này hiện thực giao thức yêu cầu chụp màn hình của Zalo, chụp màn hình, vẽ lớp phủ chọn vùng, chỉnh sửa và chú thích ảnh, rồi ghi kết quả vào clipboard hoặc ra file.
 
 Không có bước nào được giao cho chương trình bên ngoài: không dùng tiện ích chụp màn hình, không dùng `xclip`/`wl-copy`, không dùng đường chụp qua XWayland và không cần runtime Qt.
 
@@ -11,7 +11,7 @@ Không có bước nào được giao cho chương trình bên ngoài: không d�
 | Hạng mục                              | Giá trị                                                   |
 | ------------------------------------- | --------------------------------------------------------- |
 | Binary                                | `zcap`                                                    |
-| Ngôn ngữ / UI                         | Rust, GPUI (`gpui-ce`)                                    |
+| Ngôn ngữ / UI                         | Rust, egui (`eframe` + glow/OpenGL)                       |
 | Điểm vào từ Zalo                      | `zcap zalo2017 <log-dir>`                                 |
 | IPC                                   | JSON theo dòng trên stdin, JSON có khung trên stdout      |
 | Chụp trên X11                         | XRandR qua `x11rb`                                        |
@@ -114,13 +114,13 @@ Tùy chọn chụp:
 
 ## Vòng đời helper
 
-Khi khởi động, helper ghi `cap:initSuccess` và `cap:ocrRequest`, rồi chờ trên stdin. GPUI, wgpu, driver GPU, font và icon **chưa** được nạp, nên một helper đang chờ yêu cầu clipboard vẫn nhỏ.
+Khi khởi động, helper ghi `cap:initSuccess` và `cap:ocrRequest`, rồi chờ trên stdin. egui/eframe, driver GPU, font và icon **chưa** được nạp, nên một helper đang chờ yêu cầu clipboard vẫn nhỏ.
 
-Lệnh `zalo:capture` hoặc `zalo:editPhoto` đầu tiên khởi động vòng lặp sự kiện GPUI. Việc nạp tài nguyên (icon, font, client OCR, theme desktop) chạy trên một thread phụ trong lúc GPUI khởi tạo nền tảng. Tài nguyên được dùng lại trong suốt vòng đời helper đó, nên lần chụp bắt đầu ngay sau lần trước dùng lại ngữ cảnh đã ấm.
+Lệnh `zalo:capture` hoặc `zalo:editPhoto` đầu tiên khởi động vòng lặp sự kiện egui. Việc nạp tài nguyên (icon, font, client OCR, theme desktop) chạy trên một thread phụ trong lúc eframe khởi tạo cửa sổ và ngữ cảnh OpenGL. Tài nguyên được dùng lại trong suốt vòng đời helper đó, nên lần chụp bắt đầu ngay sau lần trước dùng lại ngữ cảnh đã ấm.
 
 Hành vi thoát phụ thuộc thao tác cuối:
 
-- Yêu cầu chỉ liên quan clipboard không khởi động GPUI. `zalo:getDataClipboard` thoát ngay khi phản hồi được ghi.
+- Yêu cầu chỉ liên quan clipboard không khởi động egui/eframe. `zalo:getDataClipboard` thoát ngay khi phản hồi được ghi.
 - `zalo:convertBitmap` và `zalo:changeDataClipboard` thoát sau 100 ms nếu không có yêu cầu mới, để renderer kịp đọc clipboard.
 - **Thoát** và **Chuyển tiếp** thoát ngay sau phản hồi.
 - **Sao chép**, **Gửi vào My Cloud** và **Xong** đưa ảnh lên clipboard rồi thoát sau 100 ms ân hạn clipboard.
@@ -189,10 +189,10 @@ Các nút được tạo theo cờ của từng lần chụp:
 - Lăn chuột phóng to từ 1× đến 8× quanh con trỏ; `Ctrl++`/`Ctrl+-` phóng to quanh tâm. Giữ nút giữa và kéo để di chuyển khung nhìn khi đã phóng to.
 - Phím mũi tên di chuyển vùng chọn 1 px; giữ `Shift` thì 10 px.
 - Với công cụ Văn bản, nhấp vào một chú thích văn bản có sẵn để mở lại để chỉnh sửa. Các công cụ khác luôn tạo chú thích mới.
-- Văn bản được nhập qua `zwp_text_input_v3` trên Wayland và XIM trên X11 (`EntityInputHandler`), nên preedit, cửa sổ ứng viên và bộ gõ tiếng Việt của fcitx5 và ibus hoạt động khi compositor/XIM server cấp input context. Cửa sổ ứng viên bám theo con trỏ.
+- Văn bản được sửa trong `TextEdit` của egui, nên backspace, delete, phím mũi tên, chọn vùng, phím tắt clipboard và composition IME do widget xử lý thay vì bộ nhập tự viết. egui-winit chuyển tiếp `zwp_text_input_v3` trên Wayland và XIM trên X11, nên preedit, cửa sổ ứng viên và bộ gõ tiếng Việt của fcitx5 và ibus hoạt động khi compositor/XIM server cấp input context. Cửa sổ ứng viên bám theo con trỏ mà widget báo.
 - Nhấp phải bỏ chú thích hoặc văn bản đang sửa; nếu không thì hủy lần chụp. Nhấp đúp ngoài vùng chrome chấp nhận vùng chọn khi **Xong** được bật.
 - `Esc` gỡ trạng thái theo thứ tự: đóng menu hoặc bảng màu, đóng bảng OCR, bỏ chú thích đang vẽ, hủy lần chụp.
-- `Enter` chỉ chấp nhận khi thao tác **Xong** có mặt. Enter ở numpad không phân biệt được qua GPUI và hành xử như Return.
+- `Enter` chỉ chấp nhận khi thao tác **Xong** có mặt. Enter ở numpad không phân biệt được qua bộ công cụ cửa sổ và hành xử như Return.
 
 ### Phím tắt
 
@@ -290,9 +290,9 @@ Chỉ các lần chuyển trạng thái được gửi. Nếu logind hoặc prox
 
 Tài nguyên nằm trong một thư mục duy nhất: `<thư mục binary>/assets`.
 
-Icon được đọc từ `assets/icons` theo đúng tên file mà lớp phủ dùng: bộ icon của helper macOS `light-*-icon.svg`, `ocr.svg`, `zoom-in.svg`, `Close.svg` và `zalo.ico`.
+Icon được đọc từ `assets/icons` theo đúng tên file mà lớp phủ dùng: bộ icon của helper macOS `light-*-icon.svg`, `ocr.svg`, `zoom-in.svg`, `Close.svg` và `zalo.ico`. Chỉ các file tồn tại được ghi nhận; mỗi SVG được rasterize ở lần vẽ đầu và cache theo kích thước cùng màu, còn `zalo.ico` chỉ được giải mã trên X11 vì Wayland lấy icon từ app id.
 
-Font được đọc từ `assets/fonts`: hai mặt Segoe UI Text cho giao diện lớp phủ; chú thích dùng `Segoe-UI-Variable-Static-Text.ttf` và lùi về font sans-serif của hệ thống. Bộ trích lúc build yêu cầu `fonts/Segoe-UI-Variable-Static-Small.ttf`, `icons/ocr.svg` và `msc_icons/crop-icon.svg`, và báo lỗi nếu helper của Zalo không còn cung cấp chúng.
+Font được đọc từ `assets/fonts`: hai mặt Segoe UI Text cho giao diện lớp phủ; font chú thích được parse từ chính byte của `Segoe-UI-Variable-Static-Text.ttf`, nên file này chỉ đọc một lần, và lùi về font sans-serif của hệ thống. Bộ trích lúc build yêu cầu `fonts/Segoe-UI-Variable-Static-Small.ttf`, `icons/ocr.svg` và `msc_icons/crop-icon.svg`, và báo lỗi nếu helper của Zalo không còn cung cấp chúng.
 
 ## Ghi log
 
@@ -308,37 +308,24 @@ Khởi động ghi tham số; chụp, clipboard, OCR, lưu, giới hạn cuộn,
 
 ## Biến môi trường
 
-| Biến                                                                    | Mục đích                                                                                 |
-| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `ZCAP_GPU_PREF`                                                         | `default` bỏ qua bước re-exec OpenGL, nên Vulkan vẫn khả dụng.                           |
-| `ZCAP_GPU_PREPARED`                                                     | Dấu nội bộ đặt khi re-exec OpenGL; ngăn lặp.                                             |
-| `ZCAP_FLATPAK`                                                          | `1` buộc dùng đường clipboard/portal của Flatpak.                                        |
-| `ZCAP_PARENT_PID`                                                       | `--overlay` thoát khi tiến trình này biến mất.                                           |
-| `MALLOC_TRIM_THRESHOLD_`                                                | Đặt thành `65536` khi re-exec nếu chưa có, để bộ đệm tải lên được trả về kernel sớm hơn. |
-| `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `__EGL_VENDOR_LIBRARY_FILENAMES` | Được đặt nội bộ khi re-exec OpenGL; không phải thiết lập người dùng.                     |
+| Biến              | Mục đích                                          |
+| ----------------- | ------------------------------------------------- |
+| `ZCAP_FLATPAK`    | `1` buộc dùng đường clipboard/portal của Flatpak. |
+| `ZCAP_PARENT_PID` | `--overlay` thoát khi tiến trình này biến mất.    |
 
-## Chọn GPU
+## OpenGL
 
-OpenGL là backend duy nhất được dùng. Trước khi GPUI tạo instance wgpu, helper re-exec chính nó với:
-
-- `VK_ICD_FILENAMES` / `VK_DRIVER_FILES` trỏ tới một file không tồn tại, nên loader Vulkan không tìm thấy driver và wgpu không liệt kê adapter Vulkan nào,
-- `__EGL_VENDOR_LIBRARY_FILENAMES` với Mesa đứng đầu, nên GPU tích hợp Intel/AMD được liệt kê trước GPU rời NVIDIA và thiết bị llvmpipe của Mesa vẫn có mặt. Danh sách có sẵn, ví dụ danh sách Flatpak cung cấp cho extension GL của host, được giữ lại và sắp xếp lại; nếu không có thì dùng `/usr/share/glvnd/egl_vendor.d`,
-- `MALLOC_TRIM_THRESHOLD_=65536` khi chưa được đặt.
-
-GPUI thử adapter theo thứ tự (rời, tích hợp, khác, rồi CPU). Nếu thiết bị GL phần cứng không tạo được surface hoặc device, nó chọn adapter phần mềm llvmpipe, nên lớp phủ vẫn render khi driver GL phần cứng lỗi. Hệ thống không có thư mục EGL vendor giữ đường tìm EGL mặc định.
-
-Bước re-exec chỉ chạy cho chế độ helper và `--overlay`, và không chạy khi `ZCAP_GPU_PREPARED` đã được đặt. `ZCAP_GPU_PREF=default` bỏ qua hoàn toàn.
+Lớp phủ dùng renderer glow của eframe, nên luôn dùng OpenGL; wgpu và Vulkan không được biên dịch vào. eframe yêu cầu EGL (hoặc GLX) cấp ngữ cảnh, và driver có thể lùi về llvmpipe của Mesa khi không có ngữ cảnh GL phần cứng. Không dùng re-exec hay ghi đè vendor.
 
 ## Bố cục mã nguồn
 
 | Module              | Vai trò                                                                                                              |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `main.rs`           | Các chế độ CLI, khởi động helper, vòng đời GPUI, tùy chọn cửa sổ lớp phủ, selftest.                                  |
+| `main.rs`           | Các chế độ CLI, khởi động helper, vòng đời egui, tùy chọn cửa sổ lớp phủ, selftest.                                  |
 | `protocol/`         | Phân tích yêu cầu, đóng khung phản hồi, trợ giúp trường dữ liệu, writer stdout có nhịp.                              |
 | `session/`          | Vòng lặp stdin, điều phối lệnh, worker chụp, phiên cuộn.                                                             |
 | `session/scroll.rs` | Giới hạn trang, phát hiện chồng lấn và ghép dọc.                                                                     |
 | `capture/`          | Dò màn hình (XRandR/`wl_output`), chụp qua portal, chia tỉ lệ và cắt vùng.                                           |
-| `gpu.rs`            | Re-exec OpenGL và danh sách EGL vendor.                                                                              |
 | `ui/`               | Trạng thái lớp phủ, tích hợp cửa sổ, theme, icon, chuỗi, tooltip, kính lúp, thanh công cụ, thanh thao tác, phím tắt. |
 | `ui/overlay.rs`     | Máy trạng thái tương tác, vẽ trực tiếp, sửa văn bản, xuất ảnh.                                                       |
 | `annotate/`         | Mô hình chú thích, cắt ảnh, vẽ trên CPU và mosaic.                                                                   |
@@ -391,6 +378,6 @@ Unit test bao phủ đóng khung và phân tích giao thức, ánh xạ tùy ch�
 - Chụp trên Wayland phụ thuộc portal chụp màn hình của desktop và hộp thoại cấp quyền của nó; yêu cầu bị từ chối kết thúc bằng `cap:noPermission` hoặc `cap:cancelScrs`.
 - Yêu cầu chụp khi lớp phủ đang mở bị bỏ qua.
 - Chụp cuộn giới hạn 200 trang / 60.000 px.
-- Enter ở numpad hành xử như Return vì GPUI không phân biệt được.
+- Enter ở numpad hành xử như Return vì bộ công cụ cửa sổ không phân biệt được.
 - OCR cần `zocr-host` tại `<thư mục binary>/../ocr/zocr-host`; nếu không, thao tác OCR không khả dụng.
 - Icon và font không nhúng trong binary; triển khai chúng cạnh binary trong `<thư mục binary>/assets`.

@@ -1,6 +1,6 @@
 //! User-facing `ZaloCap` shortcuts (Windows key map).
 
-use gpui::Modifiers;
+use eframe::egui::Modifiers;
 
 use crate::annotate::Tool;
 
@@ -21,7 +21,7 @@ pub(super) enum KeyAction {
 
 pub(super) fn resolve(key: &str, modifiers: Modifiers, accept: bool) -> Option<KeyAction> {
     let key = key.to_ascii_lowercase();
-    let control = modifiers.control || modifiers.platform;
+    let control = modifiers.ctrl || modifiers.command;
     if control {
         return match key.as_str() {
             "z" if modifiers.shift => Some(KeyAction::Redo),
@@ -70,7 +70,7 @@ mod tests {
 
     fn with_ctrl_shift() -> Modifiers {
         Modifiers {
-            control: true,
+            ctrl: true,
             shift: true,
             ..Modifiers::default()
         }
@@ -78,7 +78,7 @@ mod tests {
 
     fn with_ctrl() -> Modifiers {
         Modifiers {
-            control: true,
+            ctrl: true,
             ..Modifiers::default()
         }
     }

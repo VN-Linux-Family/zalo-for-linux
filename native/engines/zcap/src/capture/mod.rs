@@ -36,7 +36,7 @@ pub struct Capture {
 
 #[must_use]
 pub fn is_wayland() -> bool {
-    // Match GPUI's backend choice: without a Wayland socket the process (and
+    // Match the window backend's choice: without a Wayland socket the process (and
     // its overlay child) runs through X11/XWayland.
     std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty())
 }

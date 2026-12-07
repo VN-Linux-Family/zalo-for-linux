@@ -1,9 +1,8 @@
 //! Floating toolbar, action bar and popovers drawn beside the selection.
 
-use gpui::prelude::*;
-use gpui::{
-    AnyElement, Bounds, ColorExt, Context, Hsla, IntoElement, PathBuilder, SharedString, Styled,
-    canvas, div, hsla, point, px,
+use eframe::egui::{
+    self, Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind,
+    pos2, vec2,
 };
 use serde_json::json;
 
@@ -14,7 +13,7 @@ use super::{
 };
 use crate::annotate::{Selection, Tool};
 
-fn stroke_at(position: f32, track_x: f32, track_w: f32) -> f32 {
+pub(super) fn stroke_at(position: f32, track_x: f32, track_w: f32) -> f32 {
     let fraction = ((position - track_x) / track_w).clamp(0.0, 1.0);
     if fraction < 0.25 {
         2.0
@@ -42,16 +41,82 @@ const SHAPES: [(Tool, &str); 4] = [
     (Tool::Line, "line"),
 ];
 
-struct ToolCell {
-    id: &'static str,
-    icon: &'static str,
-    active: bool,
-    icon_color: Hsla,
-    tip: SharedString,
+#[derive(Clone, Copy)]
+struct ToolCell<'a> {
+    index: u8,
+    icon: &'a str,
+    size: f32,
+    tool: Option<Tool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Hit {
+    Tool(u8),
+    Action(Action),
+    Shape(Tool),
+    Color(usize),
+    Pen(u8),
+    OcrClose,
+    OcrCopy,
+    OcrShare,
 }
 
 fn count_f32(count: usize) -> f32 {
     u32::try_from(count).map_or(f32::MAX, |value| f64::from(value) as f32)
+}
+
+pub(super) fn pen_geometry(rect: Rect) -> (f32, f32, f32) {
+    let track_w = rect.width() - 52.0;
+    let track_x = rect.left() + 26.0;
+    let slider_y = rect.top() + 75.0;
+    (track_x, track_w, slider_y)
+}
+
+fn tool_cell(bar: Rect, index: u8) -> Rect {
+    Rect::from_min_size(
+        bar.min + vec2(0.0, count_f32(index as usize) * theme::TOOL_BUTTON_HEIGHT),
+        vec2(theme::TOOL_BUTTON, theme::TOOL_BUTTON_HEIGHT),
+    )
+}
+
+fn action_cell(rect: Rect, index: usize) -> Rect {
+    Rect::from_min_size(
+        pos2(
+            rect.left() + 4.0 + count_f32(index) * (theme::ACTION_BUTTON + 4.0),
+            rect.top(),
+        ),
+        vec2(theme::ACTION_BUTTON, theme::ACTION_BUTTON),
+    )
+}
+
+fn shape_cell(rect: Rect, index: usize) -> Rect {
+    Rect::from_min_size(
+        pos2(
+            rect.left() + 4.0 + count_f32(index) * theme::ACTION_BUTTON,
+            rect.top(),
+        ),
+        vec2(theme::ACTION_BUTTON, theme::ACTION_BUTTON),
+    )
+}
+
+fn marker_center(index: usize, track_w: f32) -> f32 {
+    match index {
+        0 => 0.0,
+        2 => track_w,
+        _ => track_w / 2.0,
+    }
+}
+
+fn color_cells(rect: Rect) -> [Rect; 4] {
+    let inner_x = rect.left() + 10.0;
+    let inner_w = rect.width() - 20.0;
+    let step = (inner_w - 44.0) / 3.0;
+    std::array::from_fn(|index| {
+        Rect::from_min_size(
+            pos2(inner_x + step * count_f32(index), rect.top() + 10.0),
+            vec2(44.0, 44.0),
+        )
+    })
 }
 
 impl Overlay {
@@ -122,617 +187,661 @@ impl Overlay {
         }
     }
 
-    fn tool_cell(
-        &self,
-        cx: &mut Context<Self>,
-        cell: ToolCell,
-        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let ToolCell {
-            id,
-            icon,
-            active,
-            icon_color,
-            tip,
-        } = cell;
-        let mut view = div()
-            .id(SharedString::from(format!("tool-{id}")))
-            .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(theme::TOOL_BUTTON))
-            .h(px(theme::TOOL_BUTTON_HEIGHT))
-            .rounded(px(2.0))
-            .cursor_pointer()
-            .hover(|this| this.bg(theme::HOVER_DARK))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                on_click(this, cx);
-                cx.notify();
-            }))
-            .tooltip(tooltip::view(tip, self.ui_font.clone()))
-            .child(self.icons.element(
-                icon,
-                if id == "ocr" { 36.0 } else { theme::TOOL_ICON },
-                icon_color,
-            ));
-        if active {
-            view = view.bg(self.theme.selected_bg);
+    /// Which chrome control is under `p`. The layout mirrors the painted
+    /// cells so a press only starts a selection when no control was hit.
+    pub(super) fn hit_test(&self, ctx: &egui::Context, p: Pos2) -> Option<Hit> {
+        self.hit_toolbar(p)
+            .or_else(|| self.hit_actions(p))
+            .or_else(|| self.hit_shape_menu(p))
+            .or_else(|| self.hit_palette(p))
+            .or_else(|| self.hit_ocr(ctx, p))
+    }
+
+    fn hit_toolbar(&self, p: Pos2) -> Option<Hit> {
+        let point = super::PointF::new(p.x, p.y);
+        if !self.chrome.toolbar.contains(point) {
+            return None;
         }
-        if id == "shape" {
-            view = view.child(Self::corner_triangle(theme::WHITE));
+        let index = ((p.y - self.chrome.toolbar.y) / theme::TOOL_BUTTON_HEIGHT)
+            .floor()
+            .clamp(0.0, 6.0) as u8;
+        Some(Hit::Tool(index))
+    }
+
+    fn hit_actions(&self, p: Pos2) -> Option<Hit> {
+        let point = super::PointF::new(p.x, p.y);
+        if !self.chrome.actions.contains(point) {
+            return None;
         }
-        view.into_any_element()
-    }
-
-    fn toggle_cell(
-        &self,
-        cx: &mut Context<Self>,
-        id: &'static str,
-        icon: &'static str,
-        tool: Tool,
-        tip: SharedString,
-    ) -> AnyElement {
-        let active = self.tool == Some(tool);
-        self.tool_cell(
-            cx,
-            ToolCell {
-                id,
-                icon,
-                active,
-                icon_color: if active { theme::ACCENT } else { theme::WHITE },
-                tip,
-            },
-            move |this, _| this.toggle_tool(tool),
-        )
-    }
-
-    pub(super) fn build_toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let rect = self.chrome.toolbar;
-        let mut bar = div()
-            .absolute()
-            .left(px(rect.x))
-            .top(px(rect.y))
-            .w(px(rect.w))
-            .h(px(rect.h))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(0.0))
-            .py(px(0.0))
-            .bg(theme::DARK)
-            .rounded(px(4.0))
-            .shadow(theme::panel_shadow());
-
-        bar = bar.child(self.toggle_cell(
-            cx,
-            "text",
-            "text",
-            Tool::Text,
-            t(&self.options.locale, "Text (Alt+T)", "Văn bản (Alt+T)").into(),
-        ));
-        bar = bar.child(self.toggle_cell(
-            cx,
-            "draw",
-            "draw",
-            Tool::Doodle,
-            t(&self.options.locale, "Draw (Alt+D)", "Vẽ (Alt+D)").into(),
-        ));
-
-        let shape_active = self.tool == Some(self.shape);
-        bar = bar.child(self.tool_cell(
-            cx,
-            ToolCell {
-                id: "shape",
-                icon: self.shape_icon(),
-                active: shape_active,
-                icon_color: if shape_active {
-                    theme::ACCENT
-                } else {
-                    theme::WHITE
-                },
-                tip: self.shape_tooltip(),
-            },
-            |this, _| {
-                this.menu_open = !this.menu_open;
-                this.palette_open = false;
-                this.tool = Some(this.shape);
-            },
-        ));
-
-        bar = bar.child(self.toggle_cell(
-            cx,
-            "blur",
-            "blur",
-            Tool::Mosaic,
-            t(&self.options.locale, "Blur (Alt+B)", "Làm mờ (Alt+B)").into(),
-        ));
-
-        bar = bar.child(self.color_cell(cx));
-
-        let can_undo = !self.undo.is_empty();
-        bar = bar.child(self.tool_cell(
-            cx,
-            ToolCell {
-                id: "undo",
-                icon: "undo",
-                active: false,
-                icon_color: if can_undo {
-                    theme::WHITE
-                } else {
-                    hsla(0.0, 0.0, 1.0, 0.45)
-                },
-                tip: t(&self.options.locale, "Undo (Ctrl+Z)", "Hoàn tác (Ctrl+Z)").into(),
-            },
-            |this, _| this.undo(),
-        ));
-
-        if self.ocr_available() {
-            bar = bar.child(self.tool_cell(
-                cx,
-                ToolCell {
-                    id: "ocr",
-                    icon: "ocr",
-                    active: false,
-                    icon_color: theme::WHITE,
-                    tip: SharedString::from("OCR"),
-                },
-                super::Overlay::run_ocr,
-            ));
+        for (index, action) in action_bar_actions(&self.options).into_iter().enumerate() {
+            let cell = action_cell(self.chrome.actions.to_rect(), index);
+            if cell.contains(p) {
+                return Some(Hit::Action(action));
+            }
         }
-
-        bar.into_any_element()
+        None
     }
 
-    fn color_cell(&self, cx: &mut Context<Self>) -> AnyElement {
-        let color = theme::PALETTE[self.color_index];
-        let dot = pen_dot_size(self.stroke);
-        let swatch = div()
-            .w(px(30.0))
-            .h(px(30.0))
-            .rounded(px(15.0))
-            .bg(theme::WHITE)
-            .border(px(1.0))
-            .border_color(theme::BORDER)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(div().w(px(dot)).h(px(dot)).rounded(px(dot / 2.0)).bg(color));
-        div()
-            .id("tool-color")
-            .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(theme::TOOL_BUTTON))
-            .h(px(theme::TOOL_BUTTON_HEIGHT))
-            .rounded(px(2.0))
-            .cursor_pointer()
-            .hover(|this| this.bg(theme::HOVER_DARK))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.palette_open = !this.palette_open;
-                this.menu_open = false;
-                cx.notify();
-            }))
-            .tooltip(tooltip::view(
-                t(
-                    &self.options.locale,
-                    "Pick colors/pen size",
-                    "Chọn màu/cỡ bút",
-                ),
-                self.ui_font.clone(),
-            ))
-            .child(swatch)
-            .child(Self::corner_triangle(theme::WHITE))
-            .into_any_element()
+    fn hit_shape_menu(&self, p: Pos2) -> Option<Hit> {
+        let point = super::PointF::new(p.x, p.y);
+        if self.popover != Some(super::Popover::ShapeMenu) || !self.chrome.menu.contains(point) {
+            return None;
+        }
+        for (index, (tool, _)) in SHAPES.into_iter().enumerate() {
+            if shape_cell(self.chrome.menu.to_rect(), index).contains(p) {
+                return Some(Hit::Shape(tool));
+            }
+        }
+        None
     }
 
-    pub(super) fn build_shape_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let rect = self.chrome.menu;
-        let mut menu = div()
-            .absolute()
-            .left(px(rect.x))
-            .top(px(rect.y))
-            .w(px(rect.w))
-            .h(px(rect.h))
-            .flex()
-            .items_center()
-            .gap(px(0.0))
-            .px(px(4.0))
-            .h(px(theme::ACTION_BUTTON))
-            .bg(theme::SURFACE)
-            .rounded(px(2.0))
-            .border(px(1.0))
-            .border_color(theme::BORDER)
-            .shadow(theme::panel_shadow());
-        for (tool, icon) in SHAPES {
-            let active = self.shape == tool;
-            let tip = match tool {
-                Tool::Arrow => t(&self.options.locale, "Arrow (Alt+A)", "Mũi tên (Alt+A)"),
-                Tool::Ellipse => t(&self.options.locale, "Circle (Alt+C)", "Hình tròn (Alt+C)"),
-                Tool::Line => t(&self.options.locale, "Line", "Đường thẳng"),
-                _ => t(
-                    &self.options.locale,
-                    "Rectangle (Alt+R)",
-                    "Hình chữ nhật (Alt+R)",
-                ),
+    fn hit_palette(&self, p: Pos2) -> Option<Hit> {
+        let point = super::PointF::new(p.x, p.y);
+        if self.popover != Some(super::Popover::Palette) || !self.chrome.palette.contains(point) {
+            return None;
+        }
+        let rect = self.chrome.palette.to_rect();
+        for (index, cell) in color_cells(rect).into_iter().enumerate() {
+            if cell.contains(p) {
+                return Some(Hit::Color(index));
+            }
+        }
+        self.hit_pen(rect, p)
+    }
+
+    fn hit_pen(&self, rect: Rect, p: Pos2) -> Option<Hit> {
+        let (track_x, track_w, slider_y) = pen_geometry(rect);
+        let marker_y = slider_y + 14.0;
+        for (index, stroke) in [2.0_f32, 4.0, 8.0].into_iter().enumerate() {
+            let size: f32 = if (self.stroke - stroke).abs() < 0.1 {
+                26.0
+            } else if stroke <= 2.0 {
+                8.0
+            } else if stroke <= 4.0 {
+                14.0
+            } else {
+                20.0
             };
-            menu = menu.child(
-                div()
-                    .id(SharedString::from(format!("shape-{icon}")))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(theme::ACTION_BUTTON))
-                    .h(px(theme::ACTION_BUTTON))
-                    .rounded(px(2.0))
-                    .cursor_pointer()
-                    .when(active, |this| this.bg(theme::ACCENT_SOFT))
-                    .hover(|this| this.bg(theme::ACCENT_SOFT))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.shape = tool;
-                        this.tool = Some(tool);
-                        this.menu_open = false;
-                        cx.notify();
-                    }))
-                    .tooltip(tooltip::view(tip, self.ui_font.clone()))
-                    .child(self.icons.element(
-                        icon,
-                        theme::TOOL_ICON,
-                        if active { theme::ACCENT } else { theme::ICON },
-                    )),
+            let center = marker_center(index, track_w);
+            let hit = Rect::from_center_size(
+                pos2(track_x + center, marker_y),
+                vec2(size.max(12.0), size.max(12.0)),
             );
+            if hit.contains(p) {
+                return Some(Hit::Pen(index as u8));
+            }
         }
-        menu.into_any_element()
+        Rect::from_min_size(pos2(track_x, slider_y), vec2(track_w, 28.0))
+            .contains(p)
+            .then_some(Hit::Pen(255))
     }
 
-    pub(super) fn build_palette(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let rect = self.chrome.palette;
-        let mut panel = div()
-            .absolute()
-            .left(px(rect.x))
-            .top(px(rect.y))
-            .w(px(rect.w))
-            .h(px(rect.h))
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .p(px(10.0))
-            .bg(theme::SURFACE)
-            .rounded(px(2.0))
-            .border(px(1.0))
-            .border_color(theme::BORDER)
-            .shadow(theme::panel_shadow());
-
-        panel = panel.child(self.palette_colors(cx));
-        panel = panel.child(div().h(px(1.0)).w_full().bg(theme::BORDER));
-        panel = panel.child(self.pen_slider(cx));
-        panel.into_any_element()
-    }
-
-    fn palette_colors(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut colors = div().flex().items_center().justify_between().w_full();
-        for (index, color) in theme::PALETTE.into_iter().enumerate() {
-            colors = colors.child(
-                div()
-                    .id(SharedString::from(format!("color-{index}")))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(44.0))
-                    .h(px(44.0))
-                    .rounded(px(3.0))
-                    .cursor_pointer()
-                    .when(index == self.color_index, |this| {
-                        this.bg(theme::ACCENT_SOFT)
-                    })
-                    .hover(|this| this.bg(theme::ACCENT_SOFT))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.color_index = index;
-                        cx.notify();
-                    }))
-                    .child(div().w(px(24.0)).h(px(24.0)).rounded(px(12.0)).bg(color)),
-            );
+    fn hit_ocr(&self, ctx: &egui::Context, p: Pos2) -> Option<Hit> {
+        let point = super::PointF::new(p.x, p.y);
+        if (self.ocr_text.is_none() && self.ocr_status.is_none())
+            || !self.chrome.ocr.contains(point)
+        {
+            return None;
         }
-        colors.into_any_element()
+        let rect = self.chrome.ocr.to_rect();
+        let close = Rect::from_min_size(
+            pos2(rect.right() - 38.0, rect.top() + 14.0),
+            vec2(24.0, 24.0),
+        );
+        if close.contains(p) {
+            return Some(Hit::OcrClose);
+        }
+        self.ocr_text.as_ref()?;
+        let footer_y = rect.bottom() - 14.0 - 18.0;
+        let copy = t(&self.options.locale, "Copy", "Sao chép");
+        let share = t(&self.options.locale, "Share", "Chia sẻ");
+        let copy_w = text_width(ctx, copy, 13.0, &self.ui_font);
+        let share_w = text_width(ctx, share, 13.0, &self.ui_font);
+        let mut right = rect.right() - 14.0;
+        let share_rect = Rect::from_min_size(pos2(right - share_w, footer_y), vec2(share_w, 18.0));
+        right -= share_w + 18.0;
+        let copy_rect = Rect::from_min_size(pos2(right - copy_w, footer_y), vec2(copy_w, 18.0));
+        if self.options.ocr.can_share && share_rect.contains(p) {
+            return Some(Hit::OcrShare);
+        }
+        copy_rect.contains(p).then_some(Hit::OcrCopy)
     }
 
-    fn pen_slider(&self, cx: &mut Context<Self>) -> AnyElement {
-        let rect = self.chrome.palette;
-        let track_w = rect.w - 52.0;
-        let track_x = rect.x + 26.0;
-        let sizes = [
-            (2.0_f32, 8.0, 16.0, "Small pen", "Cỡ bút nhỏ"),
-            (4.0_f32, 14.0, 20.0, "Medium pen", "Cỡ bút vừa"),
-            (8.0_f32, 20.0, 24.0, "Large pen", "Cỡ bút lớn"),
-        ];
-        let mut slider = div()
-            .id("pen-size")
-            .relative()
-            .w(px(track_w))
-            .ml(px(16.0))
-            .h(px(28.0))
-            .cursor_pointer()
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.stroke = stroke_at(f32::from(event.position.x), track_x, track_w);
-                    cx.notify();
-                }),
+    pub(super) fn execute_hit(&mut self, hit: Hit, ctx: &egui::Context) {
+        match hit {
+            Hit::Tool(index) => match index {
+                0 => self.toggle_tool(Tool::Text),
+                1 => self.toggle_tool(Tool::Doodle),
+                2 => {
+                    self.popover = if self.popover == Some(super::Popover::ShapeMenu) {
+                        None
+                    } else {
+                        Some(super::Popover::ShapeMenu)
+                    };
+                    self.tool = Some(self.shape);
+                }
+                3 => self.toggle_tool(Tool::Mosaic),
+                4 => {
+                    self.popover = if self.popover == Some(super::Popover::Palette) {
+                        None
+                    } else {
+                        Some(super::Popover::Palette)
+                    };
+                }
+                5 => self.undo(),
+                6 => self.run_ocr(ctx),
+                _ => {}
+            },
+            Hit::Action(action) => self.action(action, ctx),
+            Hit::Shape(tool) => {
+                self.shape = tool;
+                self.tool = Some(tool);
+                self.popover = None;
+            }
+            Hit::Color(index) => self.color_index = index,
+            Hit::Pen(255) => {}
+            Hit::Pen(index) => {
+                self.stroke = [2.0, 4.0, 8.0][index as usize];
+            }
+            Hit::OcrClose => {
+                self.ocr_text = None;
+                self.ocr_status = None;
+            }
+            Hit::OcrCopy => {
+                if let Some(text) = self.ocr_text.clone() {
+                    self.copy_text(text);
+                }
+                self.toast(t(&self.options.locale, "Copied", "Đã sao chép"), ctx);
+            }
+            Hit::OcrShare => self.action(Action::ForwardText, ctx),
+        }
+    }
+
+    fn tool_tip(&self, index: u8) -> Option<String> {
+        Some(match index {
+            0 => t(&self.options.locale, "Text (Alt+T)", "Văn bản (Alt+T)").into(),
+            1 => t(&self.options.locale, "Draw (Alt+D)", "Vẽ (Alt+D)").into(),
+            2 => self.shape_tooltip(),
+            3 => t(&self.options.locale, "Blur (Alt+B)", "Làm mờ (Alt+B)").into(),
+            4 => t(
+                &self.options.locale,
+                "Pick colors/pen size",
+                "Chọn màu/cỡ bút",
             )
-            .on_mouse_move(
-                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                    if event.pressed_button != Some(gpui::MouseButton::Left) {
-                        return;
-                    }
-                    let next = stroke_at(f32::from(event.position.x), track_x, track_w);
-                    if (this.stroke - next).abs() > 0.01 {
-                        this.stroke = next;
-                        cx.notify();
-                    }
-                }),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(0.0))
-                    .top(px(13.0))
-                    .w(px(track_w))
-                    .h(px(2.0))
-                    .bg(theme::BORDER),
-            );
-        for (index, (stroke, dot, _knob, en_tip, vi_tip)) in sizes.into_iter().enumerate() {
-            // Keep the three marker centres on the track ends and its midpoint,
-            // so the middle knob stays centred between the two end circles.
-            let center = match index {
-                0 => 0.0,
-                2 => track_w,
-                _ => track_w / 2.0,
-            };
-            slider =
-                slider.child(self.pen_marker(cx, index, stroke, dot, (en_tip, vi_tip), center));
-        }
-        slider.into_any_element()
+            .into(),
+            5 => t(&self.options.locale, "Undo (Ctrl+Z)", "Hoàn tác (Ctrl+Z)").into(),
+            6 => "OCR".into(),
+            _ => return None,
+        })
     }
 
-    fn pen_marker(
-        &self,
-        cx: &mut Context<Self>,
-        index: usize,
-        stroke: f32,
-        dot: f32,
-        tip: (&'static str, &'static str),
-        center: f32,
-    ) -> AnyElement {
-        let selected = (self.stroke - stroke).abs() < 0.1;
-        let size = if selected { 26.0 } else { dot };
-        let left = center - size / 2.0;
-        let mut marker = div()
-            .id(SharedString::from(format!("pen-{index}")))
-            .absolute()
-            .left(px(left))
-            .top(px(14.0 - size / 2.0))
-            .w(px(size))
-            .h(px(size))
-            .rounded(px(size / 2.0))
-            .cursor_pointer()
-            .tooltip(tooltip::view(
-                t(&self.options.locale, tip.0, tip.1),
-                self.ui_font.clone(),
-            ))
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.stroke = stroke;
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            );
-        if selected {
-            // Same inner/outer ratio as the toolbar preview (30 px).
-            let inner = pen_dot_size(stroke) * size / 30.0;
-            marker = marker
-                .bg(theme::SURFACE)
-                .shadow(theme::panel_shadow())
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .w(px(inner))
-                        .h(px(inner))
-                        .rounded(px(inner / 2.0))
-                        .bg(theme::PALETTE[self.color_index.min(theme::PALETTE.len() - 1)]),
+    pub(super) fn tip_for(&self, hit: Hit) -> Option<(Rect, String)> {
+        match hit {
+            Hit::Tool(index) => {
+                let cell = Rect::from_min_size(
+                    pos2(
+                        self.chrome.toolbar.x,
+                        self.chrome.toolbar.y
+                            + count_f32(index as usize) * theme::TOOL_BUTTON_HEIGHT,
+                    ),
+                    vec2(theme::TOOL_BUTTON, theme::TOOL_BUTTON_HEIGHT),
                 );
-        } else {
-            marker = marker.bg(theme::ICON_MUTED);
+                self.tool_tip(index).map(|tip| (cell, tip))
+            }
+            Hit::Action(action) => {
+                let actions = action_bar_actions(&self.options);
+                let index = actions.iter().position(|candidate| *candidate == action)?;
+                let cell = Rect::from_min_size(
+                    pos2(
+                        self.chrome.actions.x
+                            + 4.0
+                            + count_f32(index) * (theme::ACTION_BUTTON + 4.0),
+                        self.chrome.actions.y,
+                    ),
+                    vec2(theme::ACTION_BUTTON, theme::ACTION_BUTTON),
+                );
+                let tip = match action {
+                    Action::Cancel => {
+                        t(&self.options.locale, "Exit (ESC)", "Thoát (ESC)").to_owned()
+                    }
+                    Action::Forward => t(&self.options.locale, "Forward", "Chuyển tiếp").to_owned(),
+                    Action::Send2me => strings::my_cloud(&self.options),
+                    Action::Save => {
+                        t(&self.options.locale, "Save (Ctrl+S)", "Lưu (Ctrl+S)").to_owned()
+                    }
+                    Action::Copy => {
+                        t(&self.options.locale, "Copy (Ctrl+C)", "Sao chép (Ctrl+C)").to_owned()
+                    }
+                    Action::Accept => {
+                        t(&self.options.locale, "Done (Enter)", "Xong (Enter)").to_owned()
+                    }
+                    Action::ForwardText => return None,
+                };
+                Some((cell, tip))
+            }
+            Hit::Shape(tool) => {
+                let index = SHAPES
+                    .iter()
+                    .position(|(candidate, _)| *candidate == tool)?;
+                let cell = Rect::from_min_size(
+                    pos2(
+                        self.chrome.menu.x + 4.0 + count_f32(index) * theme::ACTION_BUTTON,
+                        self.chrome.menu.y,
+                    ),
+                    vec2(theme::ACTION_BUTTON, theme::ACTION_BUTTON),
+                );
+                let tip = match tool {
+                    Tool::Arrow => t(&self.options.locale, "Arrow (Alt+A)", "Mũi tên (Alt+A)"),
+                    Tool::Ellipse => t(&self.options.locale, "Circle (Alt+C)", "Hình tròn (Alt+C)"),
+                    Tool::Line => t(&self.options.locale, "Line", "Đường thẳng"),
+                    _ => t(
+                        &self.options.locale,
+                        "Rectangle (Alt+R)",
+                        "Hình chữ nhật (Alt+R)",
+                    ),
+                };
+                Some((cell, tip.to_owned()))
+            }
+            Hit::Color(_) | Hit::OcrClose | Hit::OcrCopy | Hit::OcrShare | Hit::Pen(255) => None,
+            Hit::Pen(index) => {
+                let rect = self.chrome.palette.to_rect();
+                let (track_x, track_w, slider_y) = pen_geometry(rect);
+                let center = match index {
+                    0 => 0.0,
+                    2 => track_w,
+                    _ => track_w / 2.0,
+                };
+                let cell =
+                    Rect::from_min_size(pos2(track_x + center - 8.0, slider_y), vec2(16.0, 28.0));
+                let tips = [
+                    ("Small pen", "Cỡ bút nhỏ"),
+                    ("Medium pen", "Cỡ bút vừa"),
+                    ("Large pen", "Cỡ bút lớn"),
+                ];
+                let (en, vi) = tips[(index as usize).min(2)];
+                Some((cell, t(&self.options.locale, en, vi).to_owned()))
+            }
         }
-        marker.into_any_element()
     }
 
-    pub(super) fn build_action_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let rect = self.chrome.actions;
-        let mut bar = div()
-            .absolute()
-            .left(px(rect.x))
-            .top(px(rect.y))
-            .w(px(rect.w))
-            .h(px(rect.h))
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .px(px(4.0))
-            .bg(theme::DARK)
-            .rounded(px(4.0))
-            .shadow(theme::panel_shadow());
-        for action in action_bar_actions(&self.options) {
-            let (id, icon, color, tip) = match action {
-                Action::Cancel => (
-                    "cancel",
-                    "cancel",
-                    theme::WHITE,
-                    t(&self.options.locale, "Exit (ESC)", "Thoát (ESC)").to_owned(),
+    pub(super) fn paint_toolbar(&mut self, ctx: &egui::Context, painter: &Painter) {
+        let rect = self.chrome.toolbar.to_rect();
+        let hover = self.hit_test(ctx, self.mouse_screen());
+        Self::shadow(painter, rect, 4.0);
+        painter.rect_filled(rect, 4.0, theme::DARK);
+        self.paint_tool_cell(
+            ctx,
+            painter,
+            rect,
+            ToolCell {
+                index: 0,
+                icon: "text",
+                size: 32.0,
+                tool: Some(Tool::Text),
+            },
+            hover,
+        );
+        self.paint_tool_cell(
+            ctx,
+            painter,
+            rect,
+            ToolCell {
+                index: 1,
+                icon: "draw",
+                size: 32.0,
+                tool: Some(Tool::Doodle),
+            },
+            hover,
+        );
+        self.paint_shape_cell(ctx, painter, rect, hover);
+        self.paint_tool_cell(
+            ctx,
+            painter,
+            rect,
+            ToolCell {
+                index: 3,
+                icon: "blur",
+                size: 32.0,
+                tool: Some(Tool::Mosaic),
+            },
+            hover,
+        );
+        self.paint_color_cell(painter, rect, hover);
+        self.paint_undo_cell(ctx, painter, rect, hover);
+        if self.ocr_available() {
+            self.paint_tool_cell(
+                ctx,
+                painter,
+                rect,
+                ToolCell {
+                    index: 6,
+                    icon: "ocr",
+                    size: 36.0,
+                    tool: None,
+                },
+                hover,
+            );
+        }
+    }
+
+    fn paint_tool_cell(
+        &mut self,
+        ctx: &egui::Context,
+        painter: &Painter,
+        bar: Rect,
+        cell: ToolCell<'_>,
+        hover: Option<Hit>,
+    ) {
+        let rect = tool_cell(bar, cell.index);
+        let active = cell.tool.is_some_and(|tool| self.tool == Some(tool));
+        Self::hover_cell(painter, rect, hover == Some(Hit::Tool(cell.index)));
+        self.paint_active_bg(painter, rect, active);
+        let color = if active { theme::ACCENT } else { theme::WHITE };
+        self.paint_icon(ctx, painter, cell.icon, rect.center(), cell.size, color);
+    }
+
+    fn paint_active_bg(&self, painter: &Painter, cell: Rect, active: bool) {
+        if active {
+            painter.rect_filled(cell, 2.0, self.theme.selected_bg);
+        }
+    }
+
+    fn paint_shape_cell(
+        &mut self,
+        ctx: &egui::Context,
+        painter: &Painter,
+        bar: Rect,
+        hover: Option<Hit>,
+    ) {
+        let cell = tool_cell(bar, 2);
+        Self::hover_cell(painter, cell, hover == Some(Hit::Tool(2)));
+        let active = self.tool == Some(self.shape);
+        self.paint_active_bg(painter, cell, active);
+        self.paint_icon(
+            ctx,
+            painter,
+            self.shape_icon(),
+            cell.center(),
+            theme::TOOL_ICON,
+            if active { theme::ACCENT } else { theme::WHITE },
+        );
+        Self::corner_triangle(painter, cell);
+    }
+
+    fn paint_color_cell(&mut self, painter: &Painter, bar: Rect, hover: Option<Hit>) {
+        let cell = tool_cell(bar, 4);
+        Self::hover_cell(painter, cell, hover == Some(Hit::Tool(4)));
+        let color = theme::PALETTE[self.color_index.min(theme::PALETTE.len() - 1)];
+        painter.circle_filled(cell.center(), 15.0, theme::WHITE);
+        painter.circle_stroke(cell.center(), 15.0, Stroke::new(1.0, theme::BORDER));
+        painter.circle_filled(cell.center(), pen_dot_size(self.stroke) / 2.0, color);
+        Self::corner_triangle(painter, cell);
+    }
+
+    fn paint_undo_cell(
+        &mut self,
+        ctx: &egui::Context,
+        painter: &Painter,
+        bar: Rect,
+        hover: Option<Hit>,
+    ) {
+        let cell = tool_cell(bar, 5);
+        Self::hover_cell(painter, cell, hover == Some(Hit::Tool(5)));
+        let color = if self.undo.is_empty() {
+            Color32::from_rgba_unmultiplied_const(255, 255, 255, 115)
+        } else {
+            theme::WHITE
+        };
+        self.paint_icon(ctx, painter, "undo", cell.center(), theme::TOOL_ICON, color);
+    }
+
+    pub(super) fn paint_shape_menu(&mut self, ctx: &egui::Context, painter: &Painter) {
+        let rect = self.chrome.menu.to_rect();
+        let hover = self.hit_test(ctx, self.mouse_screen());
+        Self::shadow(painter, rect, 2.0);
+        painter.rect_filled(rect, 2.0, theme::SURFACE);
+        painter.rect_stroke(
+            rect,
+            2.0,
+            Stroke::new(1.0, theme::BORDER),
+            StrokeKind::Inside,
+        );
+        for (index, (tool, icon)) in SHAPES.into_iter().enumerate() {
+            let cell = Rect::from_min_size(
+                pos2(
+                    rect.left() + 4.0 + count_f32(index) * theme::ACTION_BUTTON,
+                    rect.top(),
                 ),
-                Action::Forward => (
-                    "forward",
-                    "forward",
-                    theme::WHITE,
-                    t(&self.options.locale, "Forward", "Chuyển tiếp").to_owned(),
-                ),
-                Action::Send2me => (
-                    "send2me",
-                    "truyenfile",
-                    theme::WHITE,
-                    strings::my_cloud(&self.options),
-                ),
-                Action::Save => (
-                    "save",
-                    "save",
-                    theme::WHITE,
-                    t(&self.options.locale, "Save (Ctrl+S)", "Lưu (Ctrl+S)").to_owned(),
-                ),
-                Action::Copy => (
-                    "copy",
-                    "copy",
-                    theme::WHITE,
-                    t(&self.options.locale, "Copy (Ctrl+C)", "Sao chép (Ctrl+C)").to_owned(),
-                ),
-                Action::Accept => (
-                    "done",
-                    "done",
-                    theme::DONE,
-                    t(&self.options.locale, "Done (Enter)", "Xong (Enter)").to_owned(),
-                ),
+                vec2(theme::ACTION_BUTTON, theme::ACTION_BUTTON),
+            );
+            let selected = self.shape == tool;
+            if selected || hover == Some(Hit::Shape(tool)) {
+                painter.rect_filled(cell, 2.0, theme::ACCENT_SOFT);
+            }
+            self.paint_icon(
+                ctx,
+                painter,
+                icon,
+                cell.center(),
+                theme::TOOL_ICON,
+                if selected { theme::ACCENT } else { theme::ICON },
+            );
+        }
+    }
+
+    pub(super) fn paint_palette(&mut self, ctx: &egui::Context, painter: &Painter) {
+        let rect = self.chrome.palette.to_rect();
+        let hover = self.hit_test(ctx, self.mouse_screen());
+        Self::shadow(painter, rect, 2.0);
+        painter.rect_filled(rect, 2.0, theme::SURFACE);
+        painter.rect_stroke(
+            rect,
+            2.0,
+            Stroke::new(1.0, theme::BORDER),
+            StrokeKind::Inside,
+        );
+
+        for (index, cell) in color_cells(rect).into_iter().enumerate() {
+            if index == self.color_index || hover == Some(Hit::Color(index)) {
+                painter.rect_filled(cell, 3.0, theme::ACCENT_SOFT);
+            }
+            painter.circle_filled(
+                cell.center(),
+                12.0,
+                theme::PALETTE[index.min(theme::PALETTE.len() - 1)],
+            );
+        }
+
+        painter.rect_filled(
+            Rect::from_min_size(
+                pos2(rect.left() + 10.0, rect.top() + 64.0),
+                vec2(rect.width() - 20.0, 1.0),
+            ),
+            0.0,
+            theme::BORDER,
+        );
+
+        let (track_x, track_w, slider_y) = pen_geometry(rect);
+        painter.rect_filled(
+            Rect::from_min_size(pos2(track_x, slider_y + 13.0), vec2(track_w, 2.0)),
+            0.0,
+            theme::BORDER,
+        );
+        for (index, (stroke, dot, center)) in [
+            (2.0_f32, 8.0_f32, 0.0_f32),
+            (4.0, 14.0, track_w / 2.0),
+            (8.0, 20.0, track_w),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let selected = (self.stroke - stroke).abs() < 0.1;
+            let size = if selected { 26.0 } else { dot };
+            let center = pos2(track_x + center, slider_y + 14.0);
+            if selected {
+                Self::shadow(
+                    painter,
+                    Rect::from_center_size(center, vec2(size, size)),
+                    size / 2.0,
+                );
+                painter.circle_filled(center, size / 2.0, theme::SURFACE);
+                let inner = pen_dot_size(stroke) * size / 30.0;
+                painter.circle_filled(
+                    center,
+                    inner / 2.0,
+                    theme::PALETTE[self.color_index.min(theme::PALETTE.len() - 1)],
+                );
+            } else {
+                painter.circle_filled(center, size / 2.0, theme::ICON_MUTED);
+            }
+            let _ = index;
+        }
+    }
+
+    pub(super) fn paint_action_bar(&mut self, ctx: &egui::Context, painter: &Painter) {
+        let rect = self.chrome.actions.to_rect();
+        let hover = self.hit_test(ctx, self.mouse_screen());
+        Self::shadow(painter, rect, 4.0);
+        painter.rect_filled(rect, 4.0, theme::DARK);
+        for (index, action) in action_bar_actions(&self.options).into_iter().enumerate() {
+            let (icon, color) = match action {
+                Action::Cancel => ("cancel", theme::WHITE),
+                Action::Forward => ("forward", theme::WHITE),
+                Action::Send2me => ("truyenfile", theme::WHITE),
+                Action::Save => ("save", theme::WHITE),
+                Action::Copy => ("copy", theme::WHITE),
+                Action::Accept => ("done", theme::DONE),
                 Action::ForwardText => continue,
             };
-            bar = bar.child(
-                div()
-                    .id(SharedString::from(format!("action-{id}")))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(theme::ACTION_BUTTON))
-                    .h(px(theme::ACTION_BUTTON))
-                    .rounded(px(3.0))
-                    .cursor_pointer()
-                    .hover(|this| this.bg(theme::WHITE.opacity(0.12)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.action(action, window, cx);
-                    }))
-                    .tooltip(tooltip::view(tip, self.ui_font.clone()))
-                    .child(self.icons.element(icon, theme::ACTION_ICON, color)),
-            );
-        }
-        bar.into_any_element()
-    }
-
-    pub(super) fn build_hint(&self) -> AnyElement {
-        let width = 440.0_f32.min(self.win_w - 32.0);
-        div()
-            .absolute()
-            .left(px((self.win_w - width) / 2.0))
-            .top(px(28.0))
-            .w(px(width))
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .p(px(24.0))
-            .bg(theme::HINT_BG)
-            .rounded(px(4.0))
-            .font_family(self.ui_font.clone())
-            .text_size(px(16.0))
-            .text_color(theme::WHITE)
-            .child(t(
-                &self.options.locale,
-                "- Click & drag to select captured region",
-                "- Nhấn và kéo chuột để chọn vùng màn hình cần chụp",
-            ))
-            .child(t(
-                &self.options.locale,
-                "- Hold Shift to move drawing",
-                "- Giữ Shift và di chuột để di chuyển hình",
-            ))
-            .child(
-                div()
-                    .italic()
-                    .text_size(px(12.0))
-                    .child(strings::hint(&self.options.locale, self.hint_index)),
-            )
-            .child(div().mt(px(8.0)).text_size(px(18.0)).child(t(
-                &self.options.locale,
-                "Press ESC to exit",
-                "Nhấn ESC để thoát",
-            )))
-            .into_any_element()
-    }
-
-    pub(super) fn build_toast(&self, text: String) -> AnyElement {
-        div()
-            .absolute()
-            .left(px((self.win_w - 240.0) / 2.0))
-            .top(px(self.win_h / 2.0 - 24.0))
-            .w(px(240.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .px(px(20.0))
-            .py(px(14.0))
-            .rounded(px(8.0))
-            .bg(theme::TOAST_BG)
-            .font_family(self.ui_font.clone())
-            .text_size(px(14.0))
-            .font_weight(theme::medium())
-            .text_color(theme::WHITE)
-            .child(text)
-            .into_any_element()
-    }
-
-    pub(super) fn build_ocr_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let rect = self.chrome.ocr;
-        let mut panel = div()
-            .absolute()
-            .left(px(rect.x))
-            .top(px(rect.y))
-            .w(px(rect.w))
-            .h(px(rect.h))
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .p(px(14.0))
-            .bg(theme::OCR_BG)
-            .rounded(px(8.0))
-            .shadow(theme::panel_shadow())
-            .font_family(self.ui_font.clone());
-        panel = panel.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(theme::medium())
-                        .text_color(theme::OCR_TITLE)
-                        .child(t(&self.options.locale, "Content", "Nội dung")),
-                )
-                .child(
-                    div()
-                        .id("ocr-close")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(24.0))
-                        .h(px(24.0))
-                        .cursor_pointer()
-                        .rounded(px(12.0))
-                        .hover(|this| this.bg(self.theme.border))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.ocr_text = None;
-                            this.ocr_status = None;
-                            cx.notify();
-                        }))
-                        .child(self.icons.element("close", 18.0, theme::OCR_TITLE)),
+            let cell = Rect::from_min_size(
+                pos2(
+                    rect.left() + 4.0 + count_f32(index) * (theme::ACTION_BUTTON + 4.0),
+                    rect.top(),
                 ),
+                vec2(theme::ACTION_BUTTON, theme::ACTION_BUTTON),
+            );
+            if hover == Some(Hit::Action(action)) {
+                painter.rect_filled(
+                    cell,
+                    3.0,
+                    Color32::from_rgba_unmultiplied_const(255, 255, 255, 31),
+                );
+            }
+            self.paint_icon(ctx, painter, icon, cell.center(), theme::ACTION_ICON, color);
+        }
+    }
+
+    pub(super) fn paint_hint(&mut self, painter: &Painter) {
+        let width = 440.0_f32.min(self.win_w - 32.0);
+        let left = (self.win_w - width) / 2.0;
+        let top = 28.0;
+        let rect = Rect::from_min_size(pos2(left, top), vec2(width, 0.0));
+        let lines = [
+            (
+                t(
+                    &self.options.locale,
+                    "- Click & drag to select captured region",
+                    "- Nhấn và kéo chuột để chọn vùng màn hình cần chụp",
+                ),
+                16.0_f32,
+            ),
+            (
+                t(
+                    &self.options.locale,
+                    "- Hold Shift to move drawing",
+                    "- Giữ Shift và di chuột để di chuyển hình",
+                ),
+                16.0,
+            ),
+            (strings::hint(&self.options.locale, self.hint_index), 12.0),
+            (
+                t(
+                    &self.options.locale,
+                    "Press ESC to exit",
+                    "Nhấn ESC để thoát",
+                ),
+                18.0,
+            ),
+        ];
+        let wrap = width - 48.0;
+        let mut galleys = Vec::with_capacity(lines.len());
+        for (text, size) in lines {
+            galleys.push(painter.layout(
+                text.to_owned(),
+                FontId::new(size, self.ui_font.clone()),
+                theme::WHITE,
+                wrap,
+            ));
+        }
+        let mut height = 48.0;
+        for galley in &galleys {
+            height += galley.size().y;
+        }
+        height += 16.0 * 3.0 + 8.0;
+        let panel = Rect::from_min_size(rect.min, vec2(width, height));
+        painter.rect_filled(panel, 4.0, theme::HINT_BG);
+        let mut y = panel.top() + 24.0;
+        for (index, galley) in galleys.into_iter().enumerate() {
+            if index == 3 {
+                y += 8.0;
+            }
+            let line_height = galley.size().y;
+            painter.galley(pos2(panel.left() + 24.0, y), galley, theme::WHITE);
+            y += line_height;
+            if index < 3 {
+                y += 16.0;
+            }
+        }
+    }
+
+    pub(super) fn paint_toast(&mut self, painter: &Painter, text: &str) {
+        let width = 240.0;
+        let left = (self.win_w - width) / 2.0;
+        let top = self.win_h / 2.0 - 24.0;
+        let galley = painter.layout(
+            text.to_owned(),
+            FontId::new(14.0, self.ui_font_medium.clone()),
+            theme::WHITE,
+            width - 40.0,
+        );
+        let height = galley.size().y + 28.0;
+        let rect = Rect::from_min_size(pos2(left, top), vec2(width, height));
+        painter.rect_filled(rect, 8.0, theme::TOAST_BG);
+        painter.galley(
+            pos2(rect.left() + 20.0, rect.top() + 14.0),
+            galley,
+            theme::WHITE,
+        );
+    }
+
+    pub(super) fn paint_ocr_panel(&mut self, ctx: &egui::Context, painter: &Painter) {
+        let rect = self.chrome.ocr.to_rect();
+        let hover = self.hit_test(ctx, self.mouse_screen());
+        Self::shadow(painter, rect, 8.0);
+        painter.rect_filled(rect, 8.0, theme::OCR_BG);
+
+        let title = t(&self.options.locale, "Content", "Nội dung");
+        painter.text(
+            pos2(rect.left() + 14.0, rect.top() + 14.0),
+            Align2::LEFT_TOP,
+            title,
+            FontId::new(14.0, self.ui_font_medium.clone()),
+            theme::OCR_TITLE,
+        );
+        let close = Rect::from_min_size(
+            pos2(rect.right() - 38.0, rect.top() + 14.0),
+            vec2(24.0, 24.0),
+        );
+        if hover == Some(Hit::OcrClose) {
+            painter.circle_filled(close.center(), 12.0, self.theme.border);
+        }
+        self.paint_icon(
+            ctx,
+            painter,
+            "close",
+            close.center(),
+            18.0,
+            theme::OCR_TITLE,
         );
 
         let body = self
@@ -740,82 +849,97 @@ impl Overlay {
             .clone()
             .or_else(|| self.ocr_status.clone())
             .unwrap_or_default();
-        panel = panel.child(
-            div()
-                .flex_1()
-                .w_full()
-                .overflow_hidden()
-                .text_size(px(13.0))
-                .text_color(theme::TEXT)
-                .child(body),
+        let body_rect = Rect::from_min_max(
+            pos2(rect.left() + 14.0, rect.top() + 40.0),
+            pos2(rect.right() - 14.0, rect.bottom() - 44.0),
         );
+        let clipped = painter.with_clip_rect(body_rect);
+        let galley = clipped.layout(
+            body,
+            FontId::new(13.0, self.ui_font.clone()),
+            theme::TEXT,
+            body_rect.width(),
+        );
+        clipped.galley(body_rect.min, galley, theme::TEXT);
 
-        let mut footer = div().flex().items_center().justify_end().gap(px(18.0));
         if self.ocr_text.is_some() {
-            footer = footer.child(
-                div()
-                    .id("ocr-copy")
-                    .cursor_pointer()
-                    .text_size(px(13.0))
-                    .text_color(theme::OCR_LINK)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(text) = this.ocr_text.clone() {
-                            this.copy_text(text);
-                        }
-                        this.toast(t(&this.options.locale, "Copied", "Đã sao chép"), cx);
-                        cx.notify();
-                    }))
-                    .child(t(&self.options.locale, "Copy", "Sao chép")),
-            );
+            let copy = t(&self.options.locale, "Copy", "Sao chép");
+            let share = t(&self.options.locale, "Share", "Chia sẻ");
+            let copy_w = text_width(ctx, copy, 13.0, &self.ui_font);
+            let share_w = text_width(ctx, share, 13.0, &self.ui_font);
+            let footer_y = rect.bottom() - 14.0 - 13.0;
+            let mut right = rect.right() - 14.0;
             if self.options.ocr.can_share {
-                footer = footer.child(
-                    div()
-                        .id("ocr-share")
-                        .cursor_pointer()
-                        .text_size(px(13.0))
-                        .text_color(theme::OCR_LINK)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.action(Action::ForwardText, window, cx);
-                        }))
-                        .child(t(&self.options.locale, "Share", "Chia sẻ")),
+                painter.text(
+                    pos2(right - share_w, footer_y),
+                    Align2::LEFT_TOP,
+                    share,
+                    FontId::new(13.0, self.ui_font.clone()),
+                    theme::OCR_LINK,
                 );
+                right -= share_w + 18.0;
             }
+            painter.text(
+                pos2(right - copy_w, footer_y),
+                Align2::LEFT_TOP,
+                copy,
+                FontId::new(13.0, self.ui_font.clone()),
+                theme::OCR_LINK,
+            );
         }
-        panel = panel.child(footer);
-        panel.into_any_element()
     }
 
-    pub(super) fn ocr_available(&self) -> bool {
-        self.options.ocr.enabled && self.ocr.is_some()
+    fn hover_cell(painter: &Painter, cell: Rect, hovered: bool) {
+        if hovered {
+            painter.rect_filled(cell, 2.0, theme::HOVER_DARK);
+        }
     }
 
-    fn corner_triangle(color: Hsla) -> AnyElement {
-        canvas(
-            |_, _, _| (),
-            move |bounds: Bounds<gpui::Pixels>, (), window, _| {
-                let w = f32::from(bounds.size.width);
-                let h = f32::from(bounds.size.height);
-                let x = bounds.origin.x;
-                let y = bounds.origin.y;
-                let mut builder = PathBuilder::fill();
-                builder.move_to(point(x + px(w), y + px(h)));
-                builder.line_to(point(x, y + px(h)));
-                builder.line_to(point(x + px(w), y));
-                builder.close();
-                if let Ok(path) = builder.build() {
-                    window.paint_path(path, color);
-                }
+    fn shadow(painter: &Painter, rect: Rect, corner: f32) {
+        painter.add(Shape::from(theme::panel_shadow().as_shape(rect, corner)));
+    }
+
+    fn paint_icon(
+        &mut self,
+        ctx: &egui::Context,
+        painter: &Painter,
+        name: &str,
+        center: Pos2,
+        size: f32,
+        color: Color32,
+    ) {
+        let rect = Rect::from_center_size(center, vec2(size, size));
+        let icons = self.icons.clone();
+        icons.paint(
+            painter,
+            ctx,
+            &mut self.icon_cache,
+            super::icons::IconSpec {
+                name,
+                rect,
+                size,
+                color,
             },
-        )
-        .absolute()
-        .right(px(0.0))
-        .bottom(px(0.0))
-        .w(px(10.0))
-        .h(px(10.0))
-        .into_any_element()
+            &self.ui_font,
+        );
     }
 
-    fn shape_tooltip(&self) -> SharedString {
+    fn corner_triangle(painter: &Painter, cell: Rect) {
+        // The reference overlay used a 10x10 corner marker, not the whole cell.
+        let right = cell.right();
+        let bottom = cell.bottom();
+        painter.add(Shape::convex_polygon(
+            vec![
+                pos2(right, bottom),
+                pos2(right - 10.0, bottom),
+                pos2(right, bottom - 10.0),
+            ],
+            theme::WHITE,
+            Stroke::NONE,
+        ));
+    }
+
+    fn shape_tooltip(&self) -> String {
         let key = match self.shape {
             Tool::Arrow => ("Arrow (Alt+A)", "Mũi tên (Alt+A)"),
             Tool::Ellipse => ("Circle (Alt+C)", "Hình tròn (Alt+C)"),
@@ -834,7 +958,7 @@ impl Overlay {
         }
     }
 
-    pub(super) fn run_ocr(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn run_ocr(&mut self, ctx: &egui::Context) {
         let Some(sel) = self.selection() else { return };
         if !self.ocr_available() {
             self.ocr_status = Some(
@@ -849,11 +973,14 @@ impl Overlay {
         }
         self.ocr_text = None;
         self.ocr_status = Some(t(&self.options.locale, "Recognizing…", "Đang nhận dạng…").into());
-        let Some(base_image) = self.rgba_image() else {
-            return;
-        };
-        let base =
-            crate::annotate::render_crop(&base_image, sel, self.scale_x, self.scale_y, &[], None);
+        let base = crate::annotate::render_crop_premultiplied(
+            &self.base,
+            sel,
+            self.scale_x,
+            self.scale_y,
+            &[],
+            None,
+        );
         let Some(ocr) = self.ocr.clone() else {
             self.ocr_status = Some(
                 t(
@@ -865,26 +992,36 @@ impl Overlay {
             );
             return;
         };
-        let writer = self.writer.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { ocr.recognize(&base) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let repaint = ctx.clone();
+        std::thread::Builder::new()
+            .name("zcap-ocr".into())
+            .spawn(move || {
+                let _ = tx.send(ocr.recognize(&base));
+                repaint.request_repaint();
+            })
+            .ok();
+        self.ocr_rx = Some(rx);
+    }
+
+    pub(super) fn poll_ocr(&mut self) {
+        let Some(rx) = &self.ocr_rx else { return };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.ocr_rx = None;
                 match result {
                     Ok(text) if !text.trim().is_empty() => {
-                        this.ocr_text = Some(text.clone());
-                        this.ocr_status = None;
-                        writer.send(
+                        self.ocr_text = Some(text.clone());
+                        self.ocr_status = None;
+                        self.writer.send(
                             "cap:logActionOcr",
                             json!({ "action": "ocr", "length": text.len() }),
                         );
                     }
                     Ok(_) => {
-                        this.ocr_status = Some(
+                        self.ocr_status = Some(
                             t(
-                                &this.options.locale,
+                                &self.options.locale,
                                 "No text detected in this image",
                                 "Không tìm thấy văn bản trong ảnh này",
                             )
@@ -893,9 +1030,9 @@ impl Overlay {
                     }
                     Err(error) => {
                         crate::log::error(format!("OCR failed: {error:#}"));
-                        this.ocr_status = Some(
+                        self.ocr_status = Some(
                             t(
-                                &this.options.locale,
+                                &self.options.locale,
                                 "An error occurred. Try again later.",
                                 "Đã xảy ra lỗi. Vui lòng thử lại sau.",
                             )
@@ -903,11 +1040,49 @@ impl Overlay {
                         );
                     }
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.ocr_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
     }
+
+    pub(super) fn ocr_available(&self) -> bool {
+        self.options.ocr.enabled && self.ocr.is_some()
+    }
+
+    pub(super) fn paint_tooltip(&mut self, painter: &Painter) {
+        if let Some((anchor, text)) = self.tooltip.clone() {
+            tooltip::paint(
+                painter,
+                &self.ui_font,
+                anchor,
+                &text,
+                Rect::from_min_size(Pos2::ZERO, vec2(self.win_w, self.win_h)),
+            );
+        }
+    }
+
+    fn mouse_screen(&self) -> Pos2 {
+        pos2(
+            self.mouse.x * self.zoom + self.pan.x,
+            self.mouse.y * self.zoom + self.pan.y,
+        )
+    }
+}
+
+pub(super) fn text_width(ctx: &egui::Context, text: &str, size: f32, font: &FontFamily) -> f32 {
+    ctx.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(
+                text.to_owned(),
+                FontId::new(size, font.clone()),
+                theme::WHITE,
+            )
+            .size()
+            .x
+    })
 }
 
 #[cfg(test)]
@@ -919,5 +1094,12 @@ mod tests {
     fn panel_buttons_use_the_spec_icons() {
         let options = CaptureOptions::default();
         assert_eq!(action_bar_actions(&options).len(), 6);
+    }
+
+    #[test]
+    fn stroke_slider_has_three_stops() {
+        assert_eq!(stroke_at(0.0, 0.0, 100.0), 2.0);
+        assert_eq!(stroke_at(50.0, 0.0, 100.0), 4.0);
+        assert_eq!(stroke_at(100.0, 0.0, 100.0), 8.0);
     }
 }

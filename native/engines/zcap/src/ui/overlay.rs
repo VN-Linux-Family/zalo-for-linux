@@ -1,33 +1,33 @@
 //! Overlay state, editing and rendering.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
 };
 
-use ab_glyph::FontArc;
-use gpui::prelude::*;
-use gpui::{
-    AnyElement, App, BorderStyle, Bounds, Context, Corners, CursorStyle, Element,
-    ElementInputHandler, Entity, EntityInputHandler, Hsla, KeyDownEvent, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, ScrollDelta,
-    ScrollWheelEvent, SharedString, Style, UTF16Selection, Window, canvas, div, hsla, point, px,
-    quad, size,
+use eframe::egui::{
+    self, Color32, ColorImage, Context, CursorIcon, Event, FontFamily, FontId, Frame, ImageData,
+    Key, Margin, Modifiers, Painter, PointerButton, Pos2, Rect, Shape, Stroke, StrokeKind,
+    TextEdit as EguiTextEdit, TextureOptions, ViewportCommand, pos2, vec2,
 };
 use image::RgbaImage;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::json;
+use winit::window::{Fullscreen, Window};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::ConnectionExt as _;
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::{
-    Action, CaptureOptions, Chrome, Handle, Overlay, Phase, RectF, TextEdit, WindowState,
-    hsla_from, icons::Icons, loupe, shortcuts, strings, theme, to_render_image,
-    to_render_image_owned,
+    Action, CaptureOptions, Chrome, Handle, Overlay, Phase, Popover, RectF, TextEdit, WindowState,
+    color32_from, icons::Icons, loupe, shortcuts, strings, theme,
 };
 use crate::{
     annotate::{Annotation, PointF, Selection, Tool},
+    capture::MonitorInfo,
     clipboard::Clipboard,
     log,
     ocr::OcrClient,
@@ -36,30 +36,87 @@ use crate::{
     ui::annotation_rgba,
 };
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ButtonFrame {
+    #[default]
+    Idle,
+    Pressed,
+    Held,
+    Released,
+}
+
+impl ButtonFrame {
+    fn of(pressed: bool, down: bool, released: bool) -> Self {
+        if pressed {
+            Self::Pressed
+        } else if released {
+            Self::Released
+        } else if down {
+            Self::Held
+        } else {
+            Self::Idle
+        }
+    }
+
+    fn pressed(self) -> bool {
+        self == Self::Pressed
+    }
+
+    fn down(self) -> bool {
+        matches!(self, Self::Pressed | Self::Held)
+    }
+
+    fn released(self) -> bool {
+        self == Self::Released
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PointerInput {
+    pos: Option<Pos2>,
+    primary: ButtonFrame,
+    middle: ButtonFrame,
+    right: ButtonFrame,
+    modifiers: Modifiers,
+    time: f64,
+}
+
 pub struct Config {
     pub base: RgbaImage,
+    pub monitor: MonitorInfo,
     pub options: CaptureOptions,
     pub standalone: bool,
     pub writer: Writer,
     pub clipboard: Clipboard,
     pub busy: Arc<AtomicBool>,
     pub icons: Icons,
-    pub ui_font: SharedString,
-    pub text_font: Option<Arc<FontArc>>,
+    pub ui_font: FontFamily,
+    pub ui_font_medium: FontFamily,
+    pub text_font: Option<crate::font::TextFont>,
     pub ocr: Option<OcrClient>,
     pub theme: theme::Theme,
 }
 
 impl Overlay {
-    pub fn new(cx: &mut Context<Self>, config: Config) -> Self {
-        let image_w = config.base.width();
-        let image_h = config.base.height();
-        let display = to_render_image_owned(config.base);
+    /// Largest side of the screenshot texture; bounds the glyph atlas size.
+    pub(crate) fn base_max_side(&self) -> usize {
+        self.base.width().max(self.base.height())
+    }
+
+    pub fn new(ctx: &Context, config: Config) -> Self {
+        let (image_w, image_h) = config.base.dimensions();
+        let base = color_image(config.base);
+        let display = ctx.load_texture(
+            "zcap-base",
+            ImageData::Color(Arc::clone(&base)),
+            TextureOptions::LINEAR,
+        );
         Self {
-            focus: cx.focus_handle(),
+            ctx: ctx.clone(),
             display,
             image_w,
             image_h,
+            base,
             blurred: None,
             options: config.options,
             standalone: config.standalone,
@@ -67,14 +124,18 @@ impl Overlay {
             clipboard: config.clipboard,
             busy: config.busy,
             icons: config.icons,
+            icon_cache: super::icons::IconCache::default(),
             theme: config.theme,
             hint_index: strings::random_hint_index(),
             ui_font: config.ui_font,
+            ui_font_medium: config.ui_font_medium,
             text_font: config.text_font,
             ocr: config.ocr,
             ocr_text: None,
             ocr_status: None,
+            ocr_rx: None,
             toast: None,
+            toast_deadline: None,
             win_w: 1.0,
             win_h: 1.0,
             scale_x: 1.0,
@@ -103,83 +164,97 @@ impl Overlay {
             undo: Vec::new(),
             redo: Vec::new(),
             chrome: Chrome::default(),
-            menu_open: false,
-            palette_open: false,
+            popover: None,
             window_state: WindowState::default(),
+            press_chrome: None,
+            last_press: None,
+            tooltip: None,
+            monitor: config.monitor,
         }
     }
 
-    /// On X11, make the overlay a managed fullscreen window: the WM then owns
-    /// focus (needed for XIM/fcitx5) and fullscreen state covers panels. The
-    /// WM is allowed to drop fullscreen at any time, so a guard puts it back
-    /// and the size hints stop the window from shrinking in the meantime.
-    fn configure_x11(&mut self, window: &Window) {
-        use x11rb::protocol::xproto;
-
-        if self.window_state.x11_ready || crate::capture::is_wayland() {
-            return;
-        }
-        self.window_state.x11_ready = true;
-        let Ok(handle) = HasWindowHandle::window_handle(window) else {
-            return;
-        };
-        let xid = match handle.as_raw() {
-            RawWindowHandle::Xlib(handle) => handle.window as u32,
-            RawWindowHandle::Xcb(handle) => handle.window.get(),
-            _ => return,
-        };
-        let Ok((connection, screen)) = x11rb::connect(None) else {
-            return;
-        };
-        let root = connection.setup().roots[screen].root;
-        let Some(atoms) = X11Ewmh::query(&connection) else {
-            return;
-        };
-        let Some(root_geometry) = connection
-            .get_geometry(root)
-            .ok()
-            .and_then(|cookie| cookie.reply().ok())
-        else {
-            return;
-        };
-        let root_width = u32::from(root_geometry.width);
-        let root_height = u32::from(root_geometry.height);
-        if let Some((property, property_type)) = atoms.size_hints {
-            set_x11_size_hints(
-                &connection,
-                xid,
-                property,
-                property_type,
-                root_width,
-                root_height,
-            );
-        }
-        // The overlay spans the whole X11 desktop, so tell the WM which
-        // Xinerama monitors define its four edges before going fullscreen.
-        request_fullscreen_monitors(&connection, root, xid);
-        let _ = connection.change_property32(
-            xproto::PropMode::REPLACE,
-            xid,
-            atoms.state,
-            xproto::AtomEnum::ATOM,
-            &[atoms.above, atoms.skip_taskbar, atoms.skip_pager],
-        );
-        // The property above only covers the initial map; EWMH state changes
-        // after that go through ClientMessage. The guard adds fullscreen once
-        // the window is viewable, so the WM cannot keep its tiled geometry.
-        send_x11_state(&connection, root, xid, atoms.state, 1, atoms.above);
-        send_x11_state(&connection, root, xid, atoms.state, 1, atoms.skip_taskbar);
-        send_x11_state(&connection, root, xid, atoms.state, 1, atoms.skip_pager);
-        let _ = connection.flush();
-        spawn_x11_fullscreen_guard(connection, root, xid, atoms, root_width, root_height);
+    fn text_editor_id() -> egui::Id {
+        egui::Id::unique("zcap-text-editor")
     }
 
-    fn update_scale(&mut self, window: &Window) {
-        let bounds = window.bounds();
-        self.win_w = f32::from(bounds.size.width).max(1.0);
-        self.win_h = f32::from(bounds.size.height).max(1.0);
+    fn close_text_edit(&mut self) {
+        self.text_edit = None;
+        self.ctx
+            .memory_mut(|memory| memory.surrender_focus(Self::text_editor_id()));
+    }
+
+    /// One frame of the overlay. eframe calls this on every repaint.
+    pub fn frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.update_scale(&ctx);
+        self.configure_window(&ctx, frame);
+        self.poll_ocr();
+        self.expire_toast(&ctx);
+        self.rebuild_chrome();
+        self.handle_input(&ctx);
+        self.rebuild_chrome();
+        let painter = ui.painter().clone();
+        self.paint(ui, &ctx, &painter);
+        self.desired_cursor(&ctx);
+    }
+
+    fn update_scale(&mut self, ctx: &Context) {
+        let size = ctx.viewport_rect().size();
+        self.win_w = size.x.max(1.0);
+        self.win_h = size.y.max(1.0);
         self.scale_x = f64::from(self.image_w) as f32 / self.win_w;
         self.scale_y = f64::from(self.image_h) as f32 / self.win_h;
+    }
+
+    fn configure_window(&mut self, _ctx: &Context, frame: &mut eframe::Frame) {
+        let Some(window) = frame.winit_window() else {
+            return;
+        };
+        self.configure_x11(window);
+        self.configure_wayland(window);
+    }
+
+    /// On Wayland the window is a normal fullscreen `xdg_toplevel` on the
+    /// captured output. eframe may have created it on another output; switch
+    /// once to the output the capture came from.
+    fn configure_wayland(&mut self, window: &Window) {
+        if self.window_state.wayland_ready || !crate::capture::is_wayland() {
+            return;
+        }
+        self.window_state.wayland_ready = true;
+        let target = window
+            .available_monitors()
+            .find(|monitor| {
+                monitor.name().is_some_and(|name| name == self.monitor.name)
+                    || monitor.position().x == self.monitor.x
+                        && monitor.position().y == self.monitor.y
+            })
+            .or_else(|| window.current_monitor());
+        let already =
+            window
+                .current_monitor()
+                .zip(target.as_ref())
+                .is_some_and(|(current, target)| {
+                    current.name() == target.name() && current.position() == target.position()
+                });
+        if !already || window.fullscreen().is_none() {
+            window.set_fullscreen(Some(Fullscreen::Borderless(target)));
+        }
+    }
+
+    fn rebuild_chrome(&mut self) {
+        let screen_sel = self.screen_selection();
+        self.chrome =
+            screen_sel.map_or_else(Chrome::default, |selection| self.layout_chrome(selection));
+        if self.popover != Some(Popover::ShapeMenu) {
+            self.chrome.menu = RectF::default();
+        }
+        if self.popover != Some(Popover::Palette) {
+            self.chrome.palette = RectF::default();
+        }
+        if self.ocr_text.is_none() && self.ocr_status.is_none() {
+            self.chrome.ocr = RectF::default();
+        }
     }
 
     fn to_image(&self, screen: PointF) -> PointF {
@@ -221,49 +296,44 @@ impl Overlay {
         self.clamp_pan();
     }
 
-    fn on_scroll(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
-        let dy = match event.delta {
-            ScrollDelta::Pixels(delta) => f32::from(delta.y),
-            ScrollDelta::Lines(delta) => delta.y * 24.0,
-        };
-        if dy.abs() < 0.01 {
-            return;
-        }
-        let screen = PointF::new(f32::from(event.position.x), f32::from(event.position.y));
-        self.zoom_by((dy * 0.0015).exp(), screen);
-        cx.notify();
-    }
-
-    fn cursor_style(&self) -> CursorStyle {
+    fn cursor_style(&self, ctx: &Context, point: Pos2) -> CursorIcon {
         if self.pan_drag.is_some() {
-            return CursorStyle::ClosedHand;
+            return CursorIcon::Grabbing;
         }
-        let screen = self.to_screen(self.mouse);
+        let screen = PointF::new(point.x, point.y);
         if self.chrome.contains(screen) {
-            return CursorStyle::PointingHand;
+            return CursorIcon::PointingHand;
         }
         let image = self.to_image(screen);
         if self.text_edit.is_some() || self.tool == Some(Tool::Text) {
-            return CursorStyle::IBeam;
+            return CursorIcon::Text;
         }
         if let Some(handle) = self.hit_handle(image) {
             return match handle {
-                Handle::Top | Handle::Bottom => CursorStyle::ResizeUpDown,
-                Handle::Left | Handle::Right => CursorStyle::ResizeLeftRight,
-                Handle::TopLeft | Handle::BottomRight => CursorStyle::ResizeUpLeftDownRight,
-                Handle::TopRight | Handle::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+                Handle::Top | Handle::Bottom => CursorIcon::ResizeVertical,
+                Handle::Left | Handle::Right => CursorIcon::ResizeHorizontal,
+                Handle::TopLeft | Handle::BottomRight => CursorIcon::ResizeNwSe,
+                Handle::TopRight | Handle::BottomLeft => CursorIcon::ResizeNeSw,
             };
         }
         if let Some(selection) = self.sel
             && selection.normalized().contains(image)
         {
             return if self.tool.is_some() {
-                CursorStyle::Crosshair
+                CursorIcon::Crosshair
             } else {
-                CursorStyle::OpenHand
+                CursorIcon::Grab
             };
         }
-        CursorStyle::Crosshair
+        let _ = ctx;
+        CursorIcon::Crosshair
+    }
+
+    fn desired_cursor(&self, ctx: &Context) {
+        let point = ctx.input(|i| i.pointer.latest_pos());
+        if let Some(point) = point {
+            ctx.set_cursor_icon(self.cursor_style(ctx, point));
+        }
     }
 
     pub(super) fn selection(&self) -> Option<Selection> {
@@ -272,7 +342,7 @@ impl Overlay {
             .filter(|s| s.w > 1.0 && s.h > 1.0)
     }
 
-    fn pen_color(&self) -> Hsla {
+    fn pen_color(&self) -> Color32 {
         theme::PALETTE[self.color_index.min(theme::PALETTE.len() - 1)]
     }
 
@@ -313,9 +383,8 @@ impl Overlay {
     fn set_tool(&mut self, tool: Option<Tool>) {
         self.tool = tool;
         self.draft = None;
-        self.text_edit = None;
-        self.menu_open = false;
-        self.palette_open = false;
+        self.close_text_edit();
+        self.popover = None;
     }
 
     pub(super) fn toggle_tool(&mut self, tool: Tool) {
@@ -340,19 +409,22 @@ impl Overlay {
         let block = (8.0 * self.scale_x.max(self.scale_y))
             .round()
             .clamp(4.0, 32.0) as u32;
-        if let Some(base) = self.rgba_image() {
-            let image = crate::annotate::mosaic(&base, block);
-            self.blurred = Some(to_render_image(&image));
-        }
-    }
-
-    /// One RGBA copy of the captured image, only when editing pixels needs it.
-    pub(super) fn rgba_image(&self) -> Option<RgbaImage> {
-        let mut bytes = self.display.as_bytes(0)?.to_vec();
-        for pixel in bytes.as_mut_slice().as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-        RgbaImage::from_raw(self.image_w, self.image_h, bytes)
+        let width = self.base.width() as u32;
+        let height = self.base.height() as u32;
+        let bytes = crate::annotate::mosaic_premultiplied(self.base.as_raw(), width, height, block);
+        let pixels = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| Color32::from_rgba_premultiplied(pixel[0], pixel[1], pixel[2], pixel[3]))
+            .collect();
+        let image = ColorImage::new([width as usize, height as usize], pixels);
+        let texture = self.ctx.load_texture(
+            "zcap-blur",
+            ImageData::Color(Arc::new(image)),
+            TextureOptions::LINEAR,
+        );
+        self.blurred = Some(texture);
     }
 
     fn annotations_for_export(&self) -> Vec<Annotation> {
@@ -365,9 +437,8 @@ impl Overlay {
 
     fn render_selection_image(&self) -> Option<(RgbaImage, u32, u32)> {
         let sel = self.selection()?;
-        let base = self.rgba_image()?;
-        let image = crate::annotate::render_crop(
-            &base,
+        let image = crate::annotate::render_crop_premultiplied(
+            &self.base,
             sel,
             self.scale_x,
             self.scale_y,
@@ -378,18 +449,22 @@ impl Overlay {
         Some((image, w, h))
     }
 
-    pub(super) fn toast(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+    pub(super) fn toast(&mut self, text: impl Into<String>, ctx: &Context) {
         self.toast = Some(text.into());
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(2000))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.toast = None;
-                cx.notify();
-            });
-        })
-        .detach();
+        self.toast_deadline = Some(Instant::now() + std::time::Duration::from_millis(2000));
+        ctx.request_repaint_after(std::time::Duration::from_millis(2000));
+    }
+
+    fn expire_toast(&mut self, ctx: &Context) {
+        let Some(deadline) = self.toast_deadline else {
+            return;
+        };
+        if Instant::now() >= deadline {
+            self.toast = None;
+            self.toast_deadline = None;
+        } else {
+            ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
+        }
     }
 
     pub(super) fn copy_text(&self, text: String) {
@@ -407,19 +482,11 @@ impl Overlay {
         let _ = self.clipboard.set_image_wait(image);
     }
 
-    fn release_window_images(&self, window: &mut Window) {
-        let _ = window.drop_image(self.display.clone());
-        if let Some(blurred) = &self.blurred {
-            let _ = window.drop_image(blurred.clone());
-        }
-    }
-
-    fn close(&mut self, window: &mut Window) {
+    fn close(&mut self, ctx: &Context) {
         self.busy.store(false, Ordering::Relaxed);
         if !self.window_state.removed {
-            self.release_window_images(window);
             self.window_state.removed = true;
-            window.remove_window();
+            ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         // The response frame is already flushed; the pipe keeps it readable
         // after this process exits.
@@ -428,12 +495,11 @@ impl Overlay {
 
     /// Clipboard owners die with the process on Wayland, so image actions give
     /// the renderer a short window to read the selection first.
-    fn close_clipboard(&mut self, window: &mut Window) {
+    fn close_clipboard(&mut self, ctx: &Context) {
         self.busy.store(false, Ordering::Relaxed);
         if !self.window_state.removed {
-            self.release_window_images(window);
             self.window_state.removed = true;
-            window.remove_window();
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
         if self.standalone {
             std::process::exit(0);
@@ -447,19 +513,19 @@ impl Overlay {
         });
     }
 
-    pub(super) fn action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn action(&mut self, action: Action, ctx: &Context) {
         match action {
             Action::ForwardText => {
                 if let Some(text) = &self.ocr_text {
                     self.writer
                         .send("cap:forwardTextScrs", json!({ "text": text.clone() }));
-                    self.close(window);
+                    self.close(ctx);
                 }
             }
             Action::Cancel => {
                 self.writer.send("cap:cancelScrs", json!(null));
                 log::info("capture cancelled");
-                self.close(window);
+                self.close(ctx);
             }
             Action::Accept | Action::Copy | Action::Save | Action::Send2me | Action::Forward => {
                 if action == Action::Accept && !self.options.host.accept {
@@ -477,7 +543,7 @@ impl Overlay {
                         self.publish_image(image);
                         self.writer.send("cap:send2meScrs", json!(size));
                         log::info(format!("send to me {size}"));
-                        self.close_clipboard(window);
+                        self.close_clipboard(ctx);
                     }
                     Action::Forward => {
                         match save::forward_path() {
@@ -492,13 +558,13 @@ impl Overlay {
                                 self.writer.send("cap:cancelScrs", json!(null));
                             }
                         }
-                        self.close(window);
+                        self.close(ctx);
                     }
                     Action::Accept => {
                         self.publish_image(image);
                         self.writer.send("cap:acceptScrs", json!(size));
                         log::info(format!("accepted {size}"));
-                        self.close_clipboard(window);
+                        self.close_clipboard(ctx);
                     }
                     Action::Copy => {
                         self.publish_image(image);
@@ -507,7 +573,7 @@ impl Overlay {
                         // has seen cap:copyScrs (pe flag).
                         self.writer.send("zalo:changeDataClipboard", json!({}));
                         log::info(format!("copied {size}"));
-                        self.close_clipboard(window);
+                        self.close_clipboard(ctx);
                     }
                     Action::Save => {
                         // Hand the portal to a detached helper: it keeps the
@@ -530,9 +596,8 @@ impl Overlay {
                                     .spawn()
                                     .ok()
                             });
-                        self.release_window_images(window);
                         self.window_state.removed = true;
-                        window.remove_window();
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                         if let Some(mut child) = spawned {
                             // Keep the helper (and its message loop) alive until
                             // the portal closes and the child has sent its
@@ -544,14 +609,13 @@ impl Overlay {
                         } else {
                             let _ = std::fs::remove_file(&temp);
                             self.writer.send("cap:cancelScrs", json!(null));
-                            self.close(window);
+                            self.close(ctx);
                         }
                     }
                     _ => {}
                 }
             }
         }
-        cx.notify();
     }
 
     fn hit_handle(&self, p: PointF) -> Option<Handle> {
@@ -643,14 +707,12 @@ impl Overlay {
                     pos: annotation.start,
                     text: annotation.text,
                     font_size: annotation.font_size,
-                    marked: None,
                 });
             } else {
                 self.text_edit = Some(TextEdit {
                     pos: p,
                     text: String::new(),
                     font_size: self.text_size(),
-                    marked: None,
                 });
             }
             return;
@@ -689,6 +751,8 @@ impl Overlay {
     }
 
     fn commit_text(&mut self) {
+        self.ctx
+            .memory_mut(|memory| memory.surrender_focus(Self::text_editor_id()));
         if let Some(edit) = self.text_edit.take() {
             let text = edit.text.trim().to_owned();
             if !text.is_empty() {
@@ -707,128 +771,103 @@ impl Overlay {
         };
     }
 
-    fn on_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let screen = PointF::new(f32::from(event.position.x), f32::from(event.position.y));
-        if self.chrome.contains(screen) {
-            return;
-        }
-        if (self.ocr_text.is_some() || self.ocr_status.is_some())
-            && !self.chrome.ocr.contains(screen)
-        {
-            self.ocr_text = None;
-            self.ocr_status = None;
-            cx.notify();
-            return;
-        }
-        if self.menu_open || self.palette_open {
-            self.menu_open = false;
-            self.palette_open = false;
-            cx.notify();
-            return;
-        }
-        let p = self.to_image(screen);
-        self.mouse = p;
-        if event.button == MouseButton::Middle {
-            self.pan_drag = Some((screen, self.pan));
-            return;
-        }
-        if event.button == MouseButton::Right {
-            if self.draft.is_some() {
-                self.draft = None;
-                self.phase = Phase::Selected;
-            } else if self.text_edit.is_some() {
-                self.text_edit = None;
-                self.phase = Phase::Selected;
-            } else {
-                self.action(Action::Cancel, window, cx);
-            }
-            return;
-        }
-        if event.button != MouseButton::Left {
-            return;
-        }
-        if self.text_edit.is_some() {
-            self.commit_text();
-        }
-        if event.click_count >= 2 && self.selection().is_some() {
-            if self.options.host.accept {
-                self.action(Action::Accept, window, cx);
-            }
-            return;
-        }
-        if let Some(selection) = self.sel {
-            if let Some(handle) = self.hit_handle(p) {
-                self.handle = Some(handle);
-                self.drag_sel = selection.normalized();
-                self.phase = Phase::Resizing;
-                cx.notify();
-                return;
-            }
-            if self.tool.is_none() && selection.normalized().contains(p) {
-                self.drag_origin = p;
-                self.drag_sel = selection.normalized();
-                self.phase = Phase::Moving;
-                cx.notify();
-                return;
-            }
-            if self.tool.is_some() && selection.normalized().contains(p) {
-                self.begin_draw(p);
-                cx.notify();
-                return;
-            }
-        }
-        self.sel = Some(Selection {
-            x: p.x,
-            y: p.y,
-            w: 0.0,
-            h: 0.0,
-        });
-        self.drag_origin = p;
-        self.phase = Phase::Selecting;
-        self.tool = None;
-        self.draft = None;
-        self.text_edit = None;
-        self.ocr_text = None;
-        self.ocr_status = None;
-        cx.notify();
+    fn handle_input(&mut self, ctx: &Context) {
+        let pointer = PointerInput {
+            pos: ctx.input(|input| input.pointer.latest_pos()),
+            primary: ctx.input(|input| {
+                ButtonFrame::of(
+                    input.pointer.button_pressed(PointerButton::Primary),
+                    input.pointer.primary_down(),
+                    input.pointer.button_released(PointerButton::Primary),
+                )
+            }),
+            middle: ctx.input(|input| {
+                ButtonFrame::of(
+                    input.pointer.button_pressed(PointerButton::Middle),
+                    input.pointer.button_down(PointerButton::Middle),
+                    input.pointer.button_released(PointerButton::Middle),
+                )
+            }),
+            right: ctx.input(|input| {
+                ButtonFrame::of(
+                    input.pointer.button_pressed(PointerButton::Secondary),
+                    input.pointer.button_down(PointerButton::Secondary),
+                    input.pointer.button_released(PointerButton::Secondary),
+                )
+            }),
+            modifiers: ctx.input(|input| input.modifiers),
+            time: ctx.input(|input| input.time),
+        };
+        let events = ctx.input(|input| input.events.clone());
+        let scroll = scroll_delta(&events);
+        self.handle_pointer(ctx, pointer);
+        self.handle_scroll(scroll, pointer.pos);
+        self.handle_events(ctx, events);
     }
 
-    fn on_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let raw = PointF::new(f32::from(event.position.x), f32::from(event.position.y));
-        if let Some((origin, start)) = self.pan_drag {
-            if event.pressed_button == Some(MouseButton::Middle) {
-                self.pan = PointF::new(start.x + raw.x - origin.x, start.y + raw.y - origin.y);
-                self.clamp_pan();
-                cx.notify();
-                return;
-            }
-            self.pan_drag = None;
+    fn handle_pointer(&mut self, ctx: &Context, input: PointerInput) {
+        let Some(raw) = input.pos else {
+            return;
+        };
+        let screen = PointF::new(raw.x, raw.y);
+        if self.update_pan(raw, input.middle.down()) {
+            return;
         }
-        let screen = PointF::new(raw.x.clamp(0.0, self.win_w), raw.y.clamp(0.0, self.win_h));
-        let p = self.to_image(screen);
-        self.mouse = p;
-        if event.pressed_button.is_none()
-            && matches!(
+        let clamped = PointF::new(raw.x.clamp(0.0, self.win_w), raw.y.clamp(0.0, self.win_h));
+        self.mouse = self.to_image(clamped);
+        if self.update_pen_drag(raw, screen, input.primary.down()) {
+            return;
+        }
+        self.finish_drag_if_released(input.primary.down());
+        self.update_drag_phase(clamped, input.modifiers.shift);
+        if self.handle_press(ctx, input, raw, screen) {
+            return;
+        }
+        self.handle_release(ctx, input, raw);
+    }
+
+    fn update_pan(&mut self, raw: Pos2, middle_down: bool) -> bool {
+        let Some((origin, start)) = self.pan_drag else {
+            return false;
+        };
+        if !middle_down {
+            self.pan_drag = None;
+            return false;
+        }
+        self.pan = PointF::new(start.x + raw.x - origin.x, start.y + raw.y - origin.y);
+        self.clamp_pan();
+        true
+    }
+
+    fn update_pen_drag(&mut self, raw: Pos2, screen: PointF, primary_down: bool) -> bool {
+        if !primary_down
+            || !matches!(self.press_chrome, Some(super::toolbar::Hit::Pen(255)))
+            || !self.chrome.palette.contains(screen)
+        {
+            return false;
+        }
+        let rect = self.chrome.palette.to_rect();
+        let (track_x, track_w, _) = super::toolbar::pen_geometry(rect);
+        self.stroke = super::toolbar::stroke_at(raw.x, track_x, track_w);
+        true
+    }
+
+    fn finish_drag_if_released(&mut self, primary_down: bool) {
+        if primary_down
+            || !matches!(
                 self.phase,
                 Phase::Selecting | Phase::Drawing | Phase::Moving | Phase::Resizing
             )
         {
-            self.finish_drag();
-            cx.notify();
             return;
         }
+        self.finish_drag();
+    }
+
+    fn update_drag_phase(&mut self, clamped: PointF, shift: bool) {
         match self.phase {
             Phase::Selecting => {
+                let p = self.to_image(clamped);
                 self.sel = Some(Selection {
                     x: self.drag_origin.x,
                     y: self.drag_origin.y,
@@ -837,6 +876,7 @@ impl Overlay {
                 });
             }
             Phase::Moving => {
+                let p = self.to_image(clamped);
                 let dx = p.x - self.drag_origin.x;
                 let dy = p.y - self.drag_origin.y;
                 let extent = self.image_extent();
@@ -845,10 +885,14 @@ impl Overlay {
                 sel.y = (sel.y + dy).clamp(0.0, (extent.y - sel.h).max(0.0));
                 self.sel = Some(sel);
             }
-            Phase::Resizing => self.resize(p),
+            Phase::Resizing => {
+                let p = self.to_image(clamped);
+                self.resize(p);
+            }
             Phase::Drawing => {
+                let p = self.to_image(clamped);
                 if let Some(draft) = &mut self.draft {
-                    let constrained = if event.modifiers.shift {
+                    let constrained = if shift {
                         let dx = p.x - draft.start.x;
                         let dy = p.y - draft.start.y;
                         let side = dx.abs().max(dy.abs());
@@ -871,85 +915,216 @@ impl Overlay {
             }
             _ => {}
         }
-        cx.notify();
     }
 
-    fn on_mouse_up(&mut self, event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if event.button == MouseButton::Middle {
-            self.pan_drag = None;
+    fn handle_press(
+        &mut self,
+        ctx: &Context,
+        input: PointerInput,
+        raw: Pos2,
+        screen: PointF,
+    ) -> bool {
+        if input.middle.pressed() && !self.chrome.contains(screen) {
+            self.pan_drag = Some((screen, self.pan));
+            return true;
+        }
+        if input.right.pressed() {
+            self.handle_right_press(ctx, screen);
+            return true;
+        }
+        if input.primary.pressed() {
+            self.handle_primary_press(ctx, input, raw, screen);
+            return true;
+        }
+        false
+    }
+
+    fn handle_right_press(&mut self, ctx: &Context, screen: PointF) {
+        if self.chrome.contains(screen) {
             return;
         }
-        if event.button == MouseButton::Left {
-            self.finish_drag();
-            cx.notify();
+        if self.close_ocr_outside(screen) || self.close_popover() {
+            return;
+        }
+        if self.draft.is_some() {
+            self.draft = None;
+            self.phase = Phase::Selected;
+        } else if self.text_edit.is_some() {
+            self.text_edit = None;
+            self.phase = Phase::Selected;
+        } else {
+            self.action(Action::Cancel, ctx);
         }
     }
 
-    fn finish_drag(&mut self) {
-        match self.phase {
-            Phase::Selecting => {
-                if let Some(sel) = self.sel {
-                    let sel = sel.normalized();
-                    if sel.w < 4.0 || sel.h < 4.0 {
-                        self.sel = None;
-                        self.phase = Phase::Idle;
-                    } else {
-                        self.sel = Some(sel);
-                        self.phase = Phase::Selected;
-                    }
+    fn handle_primary_press(
+        &mut self,
+        ctx: &Context,
+        input: PointerInput,
+        raw: Pos2,
+        screen: PointF,
+    ) {
+        if self.chrome.contains(screen) {
+            let hit = self.hit_test(ctx, raw);
+            self.press_chrome = hit.map(|hit| match hit {
+                super::toolbar::Hit::Pen(_) => super::toolbar::Hit::Pen(255),
+                other => other,
+            });
+            if let Some(super::toolbar::Hit::Pen(index)) = hit {
+                if index == 255 {
+                    let rect = self.chrome.palette.to_rect();
+                    let (track_x, track_w, _) = super::toolbar::pen_geometry(rect);
+                    self.stroke = super::toolbar::stroke_at(raw.x, track_x, track_w);
+                } else {
+                    self.stroke = [2.0, 4.0, 8.0][index as usize];
                 }
             }
-            Phase::Drawing => self.finalize_draft(),
-            Phase::Moving | Phase::Resizing => self.phase = Phase::Selected,
-            _ => {}
+            return;
         }
+        // The reference toolkit used 400 ms and 5 px per axis on Linux.
+        let double = self.last_press.is_some_and(|(previous, position)| {
+            input.time - previous <= 0.4
+                && (position.x - raw.x).abs() <= 5.0
+                && (position.y - raw.y).abs() <= 5.0
+        });
+        self.last_press = Some((input.time, raw));
+        if self.close_ocr_outside(screen) || self.close_popover() {
+            return;
+        }
+        if self
+            .text_editor_rect()
+            .is_some_and(|rect| rect.contains(raw))
+        {
+            // Let the focused TextEdit place its caret instead of committing.
+            return;
+        }
+        let p = self.to_image(screen);
+        self.mouse = p;
+        if self.text_edit.is_some() {
+            self.commit_text();
+        }
+        if double && self.selection().is_some() {
+            if self.options.host.accept {
+                self.action(Action::Accept, ctx);
+            }
+            return;
+        }
+        self.start_press(p);
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = event.keystroke.key.as_str();
-        let modifiers = event.keystroke.modifiers;
-        if self.text_edit.is_some() {
-            if let Some(edit) = &mut self.text_edit
-                && let Some(marked) = edit.marked.clone()
-            {
-                if key == "escape" {
-                    edit.text.replace_range(marked, "");
-                    edit.marked = None;
-                }
-                cx.notify();
+    fn start_press(&mut self, p: PointF) {
+        if let Some(selection) = self.sel {
+            if let Some(handle) = self.hit_handle(p) {
+                self.handle = Some(handle);
+                self.drag_sel = selection.normalized();
+                self.phase = Phase::Resizing;
                 return;
             }
-            match key {
-                "escape" => {
-                    self.text_edit = None;
-                    self.phase = Phase::Selected;
-                }
-                "enter" => self.commit_text(),
-                "backspace" => {
-                    if let Some(edit) = &mut self.text_edit {
-                        edit.text.pop();
-                    }
-                }
-                _ => {
-                    if modifiers.control || modifiers.alt || modifiers.platform {
-                        cx.notify();
-                        return;
-                    }
-                    // Printable text arrives through EntityInputHandler so IME
-                    // (fcitx5/ibus) composition works.
-                }
+            if self.tool.is_none() && selection.normalized().contains(p) {
+                self.drag_origin = p;
+                self.drag_sel = selection.normalized();
+                self.phase = Phase::Moving;
+                return;
             }
-            cx.notify();
+            if self.tool.is_some() && selection.normalized().contains(p) {
+                self.begin_draw(p);
+                return;
+            }
+        }
+        self.sel = Some(Selection {
+            x: p.x,
+            y: p.y,
+            w: 0.0,
+            h: 0.0,
+        });
+        self.drag_origin = p;
+        self.phase = Phase::Selecting;
+        self.tool = None;
+        self.draft = None;
+        self.close_text_edit();
+        self.ocr_text = None;
+        self.ocr_status = None;
+    }
+
+    fn close_ocr_outside(&mut self, screen: PointF) -> bool {
+        if (self.ocr_text.is_none() && self.ocr_status.is_none())
+            || self.chrome.ocr.contains(screen)
+        {
+            return false;
+        }
+        self.ocr_text = None;
+        self.ocr_status = None;
+        true
+    }
+
+    fn close_popover(&mut self) -> bool {
+        if self.popover.is_none() {
+            return false;
+        }
+        self.popover = None;
+        true
+    }
+
+    fn handle_release(&mut self, ctx: &Context, input: PointerInput, raw: Pos2) {
+        if input.middle.released() {
+            self.pan_drag = None;
+        }
+        if !input.primary.released() {
             return;
         }
+        if let Some(hit) = self.press_chrome.take() {
+            if self.hit_test(ctx, raw) == Some(hit) {
+                self.execute_hit(hit, ctx);
+            }
+        } else {
+            self.finish_drag();
+        }
+    }
+
+    fn handle_scroll(&mut self, scroll: f32, pointer: Option<Pos2>) {
+        if scroll.abs() < 0.01 {
+            return;
+        }
+        let Some(point) = pointer else {
+            return;
+        };
+        self.zoom_by((scroll * 0.0015).exp(), PointF::new(point.x, point.y));
+    }
+
+    fn handle_events(&mut self, ctx: &Context, events: Vec<Event>) {
+        for event in events {
+            if let Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            {
+                self.on_key(key, modifiers, ctx);
+            }
+        }
+    }
+
+    fn on_key(&mut self, key: Key, modifiers: Modifiers, ctx: &Context) {
+        if self.text_edit.is_some() {
+            if key == Key::Escape {
+                self.close_text_edit();
+                self.phase = Phase::Selected;
+            }
+            // Backspace, arrows, selection, clipboard, Enter and IME
+            // composition belong to the focused egui TextEdit widget.
+            return;
+        }
+        let Some(key) = key_name(key) else {
+            return;
+        };
         let Some(action) = shortcuts::resolve(key, modifiers, self.options.host.accept) else {
             return;
         };
         match action {
             shortcuts::KeyAction::Escape => {
-                if self.menu_open || self.palette_open {
-                    self.menu_open = false;
-                    self.palette_open = false;
+                if self.popover.is_some() {
+                    self.popover = None;
                 } else if self.ocr_text.is_some() || self.ocr_status.is_some() {
                     self.ocr_text = None;
                     self.ocr_status = None;
@@ -957,12 +1132,12 @@ impl Overlay {
                     self.draft = None;
                     self.phase = Phase::Selected;
                 } else {
-                    self.action(Action::Cancel, window, cx);
+                    self.action(Action::Cancel, ctx);
                 }
             }
-            shortcuts::KeyAction::Accept => self.action(Action::Accept, window, cx),
-            shortcuts::KeyAction::Copy => self.action(Action::Copy, window, cx),
-            shortcuts::KeyAction::Save => self.action(Action::Save, window, cx),
+            shortcuts::KeyAction::Accept => self.action(Action::Accept, ctx),
+            shortcuts::KeyAction::Copy => self.action(Action::Copy, ctx),
+            shortcuts::KeyAction::Save => self.action(Action::Save, ctx),
             shortcuts::KeyAction::Undo => self.undo(),
             shortcuts::KeyAction::Redo => self.redo(),
             shortcuts::KeyAction::Delete => {
@@ -991,33 +1166,28 @@ impl Overlay {
                 }
             }
         }
-        cx.notify();
     }
-}
 
-impl Render for Overlay {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.update_scale(window);
-        self.configure_x11(window);
-        let screen_sel = self.screen_selection();
-        self.chrome =
-            screen_sel.map_or_else(Chrome::default, |selection| self.layout_chrome(selection));
-        if !self.menu_open {
-            self.chrome.menu = RectF::default();
+    fn finish_drag(&mut self) {
+        match self.phase {
+            Phase::Selecting => {
+                if let Some(sel) = self.sel {
+                    let sel = sel.normalized();
+                    if sel.w < 4.0 || sel.h < 4.0 {
+                        self.sel = None;
+                        self.phase = Phase::Idle;
+                    } else {
+                        self.sel = Some(sel);
+                        self.phase = Phase::Selected;
+                    }
+                }
+            }
+            Phase::Drawing => self.finalize_draft(),
+            Phase::Moving | Phase::Resizing => self.phase = Phase::Selected,
+            _ => {}
         }
-        if !self.palette_open {
-            self.chrome.palette = RectF::default();
-        }
-        if self.ocr_text.is_none() && self.ocr_status.is_none() {
-            self.chrome.ocr = RectF::default();
-        }
-        let layers = self.render_layers(cx, screen_sel);
-        let canvas_element = self.canvas_element(screen_sel);
-        self.root_element(canvas_element, layers, cx)
     }
-}
 
-impl Overlay {
     fn screen_selection(&self) -> Option<Selection> {
         let selection = self.sel?.normalized();
         Some(Selection {
@@ -1028,270 +1198,505 @@ impl Overlay {
         })
     }
 
-    fn render_layers(
-        &mut self,
-        cx: &mut Context<Self>,
-        screen_sel: Option<Selection>,
-    ) -> Vec<AnyElement> {
-        let win_w = self.win_w;
-        let win_h = self.win_h;
-        let zoom = self.zoom;
-        let sel = self.sel.map(Selection::normalized);
+    fn paint(&mut self, ui: &mut egui::Ui, ctx: &Context, painter: &Painter) {
+        let screen_sel = self.screen_selection();
+        self.paint_canvas(painter);
+        self.paint_selection(painter, screen_sel);
+        self.paint_text_layers(painter);
+        self.paint_text_editor(ui);
+        self.paint_chrome(ctx, painter, screen_sel);
+        self.paint_loupe(ctx, painter);
+        self.paint_hover_tooltip(ctx, painter);
+    }
 
-        let mut layers: Vec<AnyElement> = Vec::new();
+    fn paint_canvas(&self, painter: &Painter) {
+        painter.rect_filled(
+            Rect::from_min_size(Pos2::ZERO, vec2(self.win_w, self.win_h)),
+            0.0,
+            theme::BLACK,
+        );
+        let image_rect = Rect::from_min_size(
+            pos2(self.pan.x, self.pan.y),
+            vec2(self.win_w * self.zoom, self.win_h * self.zoom),
+        );
+        painter.image(
+            self.display.id(),
+            image_rect,
+            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        for annotation in &self.annotations {
+            self.paint_annotation(painter, annotation, image_rect);
+        }
+        if let Some(draft) = &self.draft {
+            self.paint_annotation(painter, draft, image_rect);
+        }
+    }
+
+    fn paint_selection(&self, painter: &Painter, screen_sel: Option<Selection>) {
+        let Some(sel) = screen_sel else {
+            // Before the first drag the whole screen looks like the
+            // outside of a selection; the drag reveals the sharp area.
+            paint_quad(painter, 0.0, 0.0, self.win_w, self.win_h, theme::DIM);
+            return;
+        };
+        paint_quad(painter, 0.0, 0.0, self.win_w, sel.y, theme::DIM);
+        paint_quad(
+            painter,
+            0.0,
+            sel.bottom(),
+            self.win_w,
+            self.win_h - sel.bottom(),
+            theme::DIM,
+        );
+        paint_quad(painter, 0.0, sel.y, sel.x, sel.h, theme::DIM);
+        paint_quad(
+            painter,
+            sel.right(),
+            sel.y,
+            self.win_w - sel.right(),
+            sel.h,
+            theme::DIM,
+        );
+
+        let border = if self.phase == Phase::Moving {
+            theme::MOVE_BORDER
+        } else {
+            theme::ACCENT
+        };
+        let width = if self.phase == Phase::Moving {
+            1.0
+        } else {
+            2.0
+        };
+        paint_dashed_rect(
+            painter,
+            RectF::new(sel.x, sel.y, sel.w, sel.h),
+            border,
+            width,
+            4.0,
+            3.0,
+        );
+        for (x, y) in selection_handles(sel) {
+            painter.circle_filled(pos2(x, y), 4.0, theme::ACCENT);
+        }
+    }
+
+    fn paint_chrome(&mut self, ctx: &Context, painter: &Painter, screen_sel: Option<Selection>) {
+        if screen_sel.is_some() && self.phase != Phase::Selecting {
+            self.paint_toolbar(ctx, painter);
+            self.paint_action_bar(ctx, painter);
+            if self.popover == Some(Popover::ShapeMenu) {
+                self.paint_shape_menu(ctx, painter);
+            }
+            if self.popover == Some(Popover::Palette) {
+                self.paint_palette(ctx, painter);
+            }
+        }
+        if self.sel.is_some() && (self.ocr_text.is_some() || self.ocr_status.is_some()) {
+            self.paint_ocr_panel(ctx, painter);
+        }
+        if self.sel.is_none() && self.phase == Phase::Idle {
+            self.paint_hint(painter);
+        }
+        if let Some(toast) = self.toast.clone() {
+            self.paint_toast(painter, &toast);
+        }
+    }
+
+    fn paint_loupe(&mut self, ctx: &Context, painter: &Painter) {
+        if !matches!(self.phase, Phase::Selecting | Phase::Resizing) {
+            return;
+        }
+        loupe::Loupe {
+            base: &self.base,
+            image: PointF::new(self.mouse.x * self.scale_x, self.mouse.y * self.scale_y),
+            screen: self.to_screen(self.mouse),
+            win_w: self.win_w,
+            win_h: self.win_h,
+            icons: &self.icons,
+            ui_font: &self.ui_font,
+        }
+        .paint(painter, ctx, &mut self.icon_cache);
+    }
+
+    fn paint_hover_tooltip(&mut self, ctx: &Context, painter: &Painter) {
+        let pointer = self.mouse_screen_point();
+        self.tooltip = if self.win_rect().contains(pointer) {
+            self.hit_test(ctx, pointer)
+                .and_then(|hit| self.tip_for(hit))
+        } else {
+            None
+        };
+        self.paint_tooltip(painter);
+    }
+
+    fn paint_annotation(&self, painter: &Painter, annotation: &Annotation, image_rect: Rect) {
+        let annotation = transform_annotation(annotation, self.zoom, self.pan);
+        match annotation.tool {
+            Tool::Mosaic => self.paint_mosaic(painter, &annotation, image_rect),
+            Tool::Text => {}
+            _ => paint_shape_annotation(painter, &annotation),
+        }
+    }
+
+    fn paint_mosaic(&self, painter: &Painter, annotation: &Annotation, image_rect: Rect) {
+        if let Some(blur) = &self.blurred {
+            let area = transform_annotation_rect(annotation);
+            let visible = area.intersect(image_rect);
+            if visible.width() <= 0.5 || visible.height() <= 0.5 {
+                return;
+            }
+            let width = image_rect.width();
+            let height = image_rect.height();
+            let uv = Rect::from_min_max(
+                pos2(
+                    (visible.left() - image_rect.left()) / width,
+                    (visible.top() - image_rect.top()) / height,
+                ),
+                pos2(
+                    (visible.right() - image_rect.left()) / width,
+                    (visible.bottom() - image_rect.top()) / height,
+                ),
+            );
+            painter.image(blur.id(), visible, uv, Color32::WHITE);
+            return;
+        }
+        let x = annotation.start.x.min(annotation.end.x);
+        let y = annotation.start.y.min(annotation.end.y);
+        let w = (annotation.end.x - annotation.start.x).abs();
+        let h = (annotation.end.y - annotation.start.y).abs();
+        paint_quad(
+            painter,
+            x,
+            y,
+            w,
+            h,
+            Color32::from_rgba_unmultiplied_const(0, 0, 0, 89),
+        );
+        let block = 8.0;
+        let mut by = y;
+        while by < y + h {
+            let mut bx = x;
+            while bx < x + w {
+                let points = vec![
+                    pos2(bx, by),
+                    pos2((bx + block).min(x + w), by),
+                    pos2((bx + block).min(x + w), (by + block).min(y + h)),
+                    pos2(bx, (by + block).min(y + h)),
+                    pos2(bx, by),
+                ];
+                painter.add(Shape::line(
+                    points,
+                    Stroke::new(
+                        1.0,
+                        Color32::from_rgba_unmultiplied_const(255, 255, 255, 15),
+                    ),
+                ));
+                bx += block;
+            }
+            by += block;
+        }
+    }
+
+    fn paint_text_layers(&mut self, painter: &Painter) {
         for annotation in &self.annotations {
             if annotation.tool == Tool::Text && !annotation.text.is_empty() {
                 let position = self.to_screen(annotation.start);
-                layers.push(
-                    div()
-                        .absolute()
-                        .left(px(position.x))
-                        .top(px(position.y))
-                        .font_family(self.ui_font.clone())
-                        .text_size(px(annotation.font_size * zoom))
-                        .text_color(hsla_from(annotation.color))
-                        .px(px(2.0 * zoom))
-                        .py(px(1.0 * zoom))
-                        .bg(hsla(0.16, 1.0, 0.9, 0.63))
-                        .child(annotation.text.clone())
-                        .into_any_element(),
+                let galley = painter.layout_no_wrap(
+                    annotation.text.clone(),
+                    FontId::new(annotation.font_size * self.zoom, self.ui_font.clone()),
+                    color32_from(annotation.color),
+                );
+                let pad = vec2(2.0 * self.zoom, 1.0 * self.zoom);
+                let bg = Rect::from_min_size(
+                    pos2(position.x - pad.x, position.y - pad.y),
+                    galley.size() + pad * 2.0,
+                );
+                painter.rect_filled(bg, 0.0, theme::TEXT_BG);
+                painter.galley(
+                    pos2(position.x, position.y),
+                    galley,
+                    color32_from(annotation.color),
                 );
             }
         }
-        if self.text_edit.is_some() {
-            layers.push(TextInputElement { view: cx.entity() }.into_any_element());
+    }
+
+    fn text_editor_rect(&self) -> Option<Rect> {
+        let edit = self.text_edit.as_ref()?;
+        let position = self.to_screen(edit.pos);
+        let font_size = edit.font_size * self.zoom;
+        let width = ((usize_as_f32(edit.text.chars().count()) + 1.0) * edit.font_size * 0.62 + 8.0)
+            .max(24.0);
+        let height = (font_size * 1.5 + 4.0).max(18.0);
+        Some(Rect::from_min_size(
+            pos2(position.x - 2.0, position.y - 2.0),
+            vec2(width, height),
+        ))
+    }
+
+    fn paint_text_editor(&mut self, ui: &mut egui::Ui) {
+        let Some(border) = self.text_editor_rect() else {
+            return;
+        };
+        ui.painter().rect_stroke(
+            border,
+            0.0,
+            Stroke::new(1.0, theme::WHITE),
+            StrokeKind::Inside,
+        );
+        let inner = Rect::from_min_max(border.min + vec2(2.0, 1.0), border.max - vec2(2.0, 1.0));
+        let color = self.pen_color();
+        let family = self.ui_font.clone();
+        let Some(edit) = self.text_edit.as_mut() else {
+            return;
+        };
+        let id = Self::text_editor_id();
+        if !ui.ctx().memory(|memory| memory.has_focus(id)) {
+            ui.ctx().memory_mut(|memory| memory.request_focus(id));
         }
-        if let Some(edit) = &self.text_edit {
-            let position = self.to_screen(edit.pos);
-            let width =
-                (usize_as_f32(edit.text.chars().count()) + 1.0) * edit.font_size * 0.62 + 8.0;
-            layers.push(
-                div()
-                    .absolute()
-                    .left(px(position.x - 2.0))
-                    .top(px(position.y - 2.0))
-                    .min_w(px(width))
-                    .border(px(1.0))
-                    .border_color(theme::WHITE)
-                    .px(px(2.0))
-                    .font_family(self.ui_font.clone())
-                    .text_size(px(edit.font_size * zoom))
-                    .text_color(self.pen_color())
-                    .child(format!("{}|", edit.text))
-                    .into_any_element(),
+        let font_size = edit.font_size * self.zoom;
+        let response = ui.put(
+            inner,
+            EguiTextEdit::singleline(&mut edit.text)
+                .id(id)
+                .frame(Frame::NONE)
+                .margin(Margin::symmetric(3, 1))
+                .font(FontId::new(font_size, family))
+                .text_color(color)
+                .desired_width((inner.width() - 6.0).max(1.0))
+                .lock_focus(true),
+        );
+        if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+            self.commit_text();
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn win_rect(&self) -> Rect {
+        Rect::from_min_size(Pos2::ZERO, vec2(self.win_w, self.win_h))
+    }
+
+    fn mouse_screen_point(&self) -> Pos2 {
+        let screen = self.to_screen(self.mouse);
+        pos2(screen.x, screen.y)
+    }
+
+    /// On X11, make the overlay a managed fullscreen window: the WM then owns
+    /// focus (needed for XIM/fcitx5) and fullscreen state covers panels. The
+    /// WM is allowed to drop fullscreen at any time, so a guard puts it back
+    /// and the size hints stop the window from shrinking in the meantime.
+    fn configure_x11(&mut self, window: &Window) {
+        use x11rb::protocol::xproto;
+
+        if self.window_state.x11_ready || crate::capture::is_wayland() {
+            return;
+        }
+        self.window_state.x11_ready = true;
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let xid = match handle.as_raw() {
+            RawWindowHandle::Xlib(handle) => handle.window as u32,
+            RawWindowHandle::Xcb(handle) => handle.window.get(),
+            _ => return,
+        };
+        let Ok((connection, screen)) = x11rb::connect(None) else {
+            return;
+        };
+        let root = connection.setup().roots[screen].root;
+        let Some(atoms) = X11Ewmh::query(&connection) else {
+            return;
+        };
+        let Some(root_geometry) = connection
+            .get_geometry(root)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+        else {
+            return;
+        };
+        let root_width = u32::from(root_geometry.width);
+        let root_height = u32::from(root_geometry.height);
+        if let Some((property, property_type)) = atoms.size_hints {
+            set_x11_size_hints(
+                &connection,
+                xid,
+                property,
+                property_type,
+                root_width,
+                root_height,
             );
         }
-
-        if screen_sel.is_some() && self.phase != Phase::Selecting {
-            layers.push(self.build_toolbar(cx));
-            layers.push(self.build_action_bar(cx));
-            if self.menu_open {
-                layers.push(self.build_shape_menu(cx));
-            }
-            if self.palette_open {
-                layers.push(self.build_palette(cx));
-            }
-        }
-        if sel.is_some() && (self.ocr_text.is_some() || self.ocr_status.is_some()) {
-            layers.push(self.build_ocr_panel(cx));
-        }
-        if sel.is_none() && self.phase == Phase::Idle {
-            layers.push(self.build_hint());
-        }
-        if let Some(toast) = self.toast.clone() {
-            layers.push(self.build_toast(toast));
-        }
-        if matches!(self.phase, Phase::Selecting | Phase::Resizing)
-            && let Some(loupe) = loupe::build(
-                (
-                    self.display.as_bytes(0).unwrap_or_default(),
-                    self.image_w,
-                    self.image_h,
-                ),
-                PointF::new(self.mouse.x * self.scale_x, self.mouse.y * self.scale_y),
-                self.to_screen(self.mouse),
-                win_w,
-                win_h,
-                &self.icons,
-                &self.ui_font,
-            )
-        {
-            layers.push(loupe);
-        }
-        layers
+        // The overlay spans the whole X11 desktop, so tell the WM which
+        // Xinerama monitors define its four edges before going fullscreen.
+        request_fullscreen_monitors(&connection, root, xid);
+        let _ = connection.change_property32(
+            xproto::PropMode::REPLACE,
+            xid,
+            atoms.state,
+            xproto::AtomEnum::ATOM,
+            &[atoms.above, atoms.skip_taskbar, atoms.skip_pager],
+        );
+        // The property above only covers the initial map; EWMH state changes
+        // after that go through ClientMessage. The guard adds fullscreen once
+        // the window is viewable, so the WM cannot keep its tiled geometry.
+        send_x11_state(&connection, root, xid, atoms.state, 1, atoms.above);
+        send_x11_state(&connection, root, xid, atoms.state, 1, atoms.skip_taskbar);
+        send_x11_state(&connection, root, xid, atoms.state, 1, atoms.skip_pager);
+        let _ = connection.flush();
+        spawn_x11_fullscreen_guard(connection, root, xid, atoms, root_width, root_height);
     }
+}
 
-    fn canvas_element(&self, screen_sel: Option<Selection>) -> impl IntoElement {
-        let base = self.display.clone();
-        let blurred = self.blurred.clone();
-        let annotations = self.annotations.clone();
-        let draft = self.draft.clone();
-        let zoom = self.zoom;
-        let pan = self.pan;
-        let win_w = self.win_w;
-        let win_h = self.win_h;
-        let phase = self.phase;
-        let cursor = self.cursor_style();
-        canvas(
-            move |_, _, _| (),
-            move |bounds, (), window, _| {
-                window.set_window_cursor_style(cursor);
-                let image_bounds = Bounds::new(
-                    point(px(pan.x), px(pan.y)),
-                    size(px(win_w * zoom), px(win_h * zoom)),
+fn selection_handles(sel: Selection) -> [(f32, f32); 8] {
+    [
+        (sel.x, sel.y),
+        (sel.x + sel.w / 2.0, sel.y),
+        (sel.right(), sel.y),
+        (sel.right(), sel.y + sel.h / 2.0),
+        (sel.right(), sel.bottom()),
+        (sel.x + sel.w / 2.0, sel.bottom()),
+        (sel.x, sel.bottom()),
+        (sel.x, sel.y + sel.h / 2.0),
+    ]
+}
+
+fn paint_shape_annotation(painter: &Painter, annotation: &Annotation) {
+    let color = color32_from(annotation.color);
+    let width = annotation.width.max(1.0);
+    let start = pos2(annotation.start.x, annotation.start.y);
+    let end = pos2(annotation.end.x, annotation.end.y);
+    let stroke = Stroke::new(width, color);
+    match annotation.tool {
+        Tool::Rect => {
+            let points = vec![
+                start,
+                pos2(end.x, start.y),
+                end,
+                pos2(start.x, end.y),
+                start,
+            ];
+            painter.add(Shape::line(points, stroke));
+        }
+        Tool::Ellipse => {
+            let cx = f32::midpoint(annotation.start.x, annotation.end.x);
+            let cy = f32::midpoint(annotation.start.y, annotation.end.y);
+            let rx = ((annotation.end.x - annotation.start.x) / 2.0)
+                .abs()
+                .max(1.0);
+            let ry = ((annotation.end.y - annotation.start.y) / 2.0)
+                .abs()
+                .max(1.0);
+            let mut points = Vec::with_capacity(97);
+            for i in 0..=96 {
+                let angle = std::f32::consts::TAU * (f64::from(i) as f32) / 96.0;
+                points.push(pos2(cx + rx * angle.cos(), cy + ry * angle.sin()));
+            }
+            painter.add(Shape::line(points, stroke));
+        }
+        Tool::Line => {
+            painter.line_segment([start, end], stroke);
+        }
+        Tool::Arrow => {
+            painter.line_segment([start, end], stroke);
+            let angle = (annotation.end.y - annotation.start.y)
+                .atan2(annotation.end.x - annotation.start.x);
+            let len = (annotation.width.max(4.0) * 3.5).max(10.0);
+            for delta in [angle + 0.55, angle - 0.55] {
+                let tip = pos2(
+                    annotation.end.x - len * delta.cos(),
+                    annotation.end.y - len * delta.sin(),
                 );
-                let _ =
-                    window.paint_image(bounds, image_bounds, Corners::default(), base, 0, false);
-
-                let paint = |window: &mut Window, annotation: &Annotation| {
-                    if annotation.tool == Tool::Mosaic
-                        && let Some(blur) = &blurred
-                    {
-                        let area = transform_annotation(annotation, zoom, pan);
-                        let x0 = area.start.x.min(area.end.x);
-                        let y0 = area.start.y.min(area.end.y);
-                        let w = (area.end.x - area.start.x).abs();
-                        let h = (area.end.y - area.start.y).abs();
-                        if w > 0.5 && h > 0.5 {
-                            let _ = window.paint_image(
-                                Bounds::new(point(px(x0), px(y0)), size(px(w), px(h))),
-                                image_bounds,
-                                Corners::default(),
-                                blur.clone(),
-                                0,
-                                false,
-                            );
-                        }
-                        return;
-                    }
-                    paint_annotation(window, &transform_annotation(annotation, zoom, pan));
-                };
-                for annotation in &annotations {
-                    paint(window, annotation);
-                }
-                if let Some(draft) = &draft {
-                    paint(window, draft);
-                }
-
-                if let Some(sel) = screen_sel {
-                    paint_quad(window, 0.0, 0.0, win_w, sel.y, theme::DIM);
-                    paint_quad(
-                        window,
-                        0.0,
-                        sel.bottom(),
-                        win_w,
-                        win_h - sel.bottom(),
-                        theme::DIM,
-                    );
-                    paint_quad(window, 0.0, sel.y, sel.x, sel.h, theme::DIM);
-                    paint_quad(
-                        window,
-                        sel.right(),
-                        sel.y,
-                        win_w - sel.right(),
-                        sel.h,
-                        theme::DIM,
-                    );
-
-                    let border = if phase == Phase::Moving {
-                        theme::MOVE_BORDER
-                    } else {
-                        theme::ACCENT
-                    };
-                    let width = if phase == Phase::Moving { 1.0 } else { 2.0 };
-                    paint_dashed_rect(
-                        window,
-                        RectF::new(sel.x, sel.y, sel.w, sel.h),
-                        border,
-                        width,
-                        4.0,
-                        3.0,
-                    );
-                    for (x, y) in [
-                        (sel.x, sel.y),
-                        (sel.x + sel.w / 2.0, sel.y),
-                        (sel.right(), sel.y),
-                        (sel.right(), sel.y + sel.h / 2.0),
-                        (sel.right(), sel.bottom()),
-                        (sel.x + sel.w / 2.0, sel.bottom()),
-                        (sel.x, sel.bottom()),
-                        (sel.x, sel.y + sel.h / 2.0),
-                    ] {
-                        paint_round_quad(window, x - 4.0, y - 4.0, 8.0, 8.0, 4.0, theme::ACCENT);
-                    }
-                } else {
-                    // Before the first drag the whole screen looks like the
-                    // outside of a selection; the drag reveals the sharp area.
-                    paint_quad(window, 0.0, 0.0, win_w, win_h, theme::DIM);
-                }
-            },
-        )
-        .size_full()
+                painter.line_segment([end, tip], stroke);
+            }
+        }
+        Tool::Doodle => {
+            let points: Vec<_> = annotation.points.iter().map(|p| pos2(p.x, p.y)).collect();
+            if points.len() >= 2 {
+                painter.add(Shape::line(points, stroke));
+            }
+        }
+        Tool::Mosaic | Tool::Text => {}
     }
+}
 
-    fn root_element(
-        &self,
-        canvas_element: impl IntoElement,
-        layers: Vec<AnyElement>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .size_full()
-            .relative()
-            .bg(gpui::black())
-            .child(canvas_element)
-            .children(layers)
-            .track_focus(&self.focus)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.on_mouse_down(event, window, cx);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.on_mouse_down(event, window, cx);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.on_mouse_down(event, window, cx);
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                this.on_mouse_move(event, window, cx);
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                    this.on_mouse_up(event, window, cx);
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Middle,
-                cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                    this.on_mouse_up(event, window, cx);
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                    this.on_mouse_up(event, window, cx);
-                }),
-            )
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                this.on_key(event, window, cx);
-            }))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
-                this.on_scroll(event, cx);
-            }))
+fn color_image(image: RgbaImage) -> Arc<ColorImage> {
+    let (width, height) = image.dimensions();
+    let mut raw = image.into_raw();
+    if raw
+        .as_slice()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|pixel| pixel[3] != 255)
+    {
+        premultiply(&mut raw);
+    }
+    let pixels = raw
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| Color32::from_rgba_premultiplied(pixel[0], pixel[1], pixel[2], pixel[3]))
+        .collect();
+    Arc::new(ColorImage::new([width as usize, height as usize], pixels))
+}
+
+fn premultiply(raw: &mut [u8]) {
+    for pixel in raw.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        if alpha != 255 {
+            pixel[0] = (u32::from(pixel[0]) * alpha / 255) as u8;
+            pixel[1] = (u32::from(pixel[1]) * alpha / 255) as u8;
+            pixel[2] = (u32::from(pixel[2]) * alpha / 255) as u8;
+        }
     }
 }
 
 fn usize_as_f32(value: usize) -> f32 {
     u32::try_from(value).map_or(f32::MAX, |value| f64::from(value) as f32)
+}
+
+/// Scroll distance in points, using the reference toolkit's 24 px per wheel
+/// line so a notch zooms by the same factor.
+fn scroll_delta(events: &[Event]) -> f32 {
+    let mut total = 0.0;
+    for event in events {
+        if let Event::MouseWheel { unit, delta, .. } = event {
+            total += match unit {
+                egui::MouseWheelUnit::Line => delta.y * 24.0,
+                egui::MouseWheelUnit::Point => delta.y,
+                egui::MouseWheelUnit::Page => delta.y * 24.0 * 10.0,
+            };
+        }
+    }
+    total
+}
+
+fn key_name(key: Key) -> Option<&'static str> {
+    Some(match key {
+        Key::Escape => "escape",
+        Key::Enter => "enter",
+        Key::Backspace => "backspace",
+        Key::Delete => "delete",
+        Key::ArrowLeft => "arrowleft",
+        Key::ArrowRight => "arrowright",
+        Key::ArrowUp => "arrowup",
+        Key::ArrowDown => "arrowdown",
+        Key::Z => "z",
+        Key::Y => "y",
+        Key::C => "c",
+        Key::S => "s",
+        Key::A => "a",
+        Key::B => "b",
+        Key::D => "d",
+        Key::R => "r",
+        Key::T => "t",
+        Key::Plus => "+",
+        Key::Equals => "=",
+        Key::Minus => "-",
+        _ => return None,
+    })
 }
 
 fn text_contains(annotation: &Annotation, p: PointF) -> bool {
@@ -1303,58 +1708,23 @@ fn text_contains(annotation: &Annotation, p: PointF) -> bool {
         && p.y <= annotation.start.y + height
 }
 
-fn paint_quad(window: &mut Window, x: f32, y: f32, w: f32, h: f32, color: Hsla) {
+fn paint_quad(painter: &Painter, x: f32, y: f32, w: f32, h: f32, color: Color32) {
     if w <= 0.0 || h <= 0.0 {
         return;
     }
-    window.paint_quad(quad(
-        Bounds::new(point(px(x), px(y)), size(px(w), px(h))),
-        px(0.0),
-        color,
-        px(0.0),
-        gpui::transparent_black(),
-        BorderStyle::default(),
-    ));
-}
-
-fn paint_round_quad(window: &mut Window, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Hsla) {
-    if w <= 0.0 || h <= 0.0 {
-        return;
-    }
-    window.paint_quad(quad(
-        Bounds::new(point(px(x), px(y)), size(px(w), px(h))),
-        px(radius),
-        color,
-        px(0.0),
-        gpui::transparent_black(),
-        BorderStyle::default(),
-    ));
-}
-
-fn stroke_path(window: &mut Window, points: &[Point<Pixels>], width: Pixels, color: Hsla) {
-    if points.len() < 2 {
-        return;
-    }
-    let mut builder = PathBuilder::stroke(width);
-    builder.move_to(points[0]);
-    for point in &points[1..] {
-        builder.line_to(*point);
-    }
-    if let Ok(path) = builder.build() {
-        window.paint_path(path, color);
-    }
+    painter.rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), 0.0, color);
 }
 
 fn paint_dashed_rect(
-    window: &mut Window,
+    painter: &Painter,
     rect: RectF,
-    color: Hsla,
+    color: Color32,
     width: f32,
     dash: f32,
     gap: f32,
 ) {
     let RectF { x, y, w, h } = rect;
-    let mut builder = PathBuilder::stroke(px(width));
+    let stroke = Stroke::new(width, color);
     for (x0, y0, x1, y1) in [
         (x, y, x + w, y),
         (x + w, y, x + w, y + h),
@@ -1372,13 +1742,15 @@ fn paint_dashed_rect(
         let mut offset = 0.0;
         while offset < length {
             let end = (offset + dash).min(length);
-            builder.move_to(point(px(x0 + ux * offset), px(y0 + uy * offset)));
-            builder.line_to(point(px(x0 + ux * end), px(y0 + uy * end)));
+            painter.line_segment(
+                [
+                    pos2(x0 + ux * offset, y0 + uy * offset),
+                    pos2(x0 + ux * end, y0 + uy * end),
+                ],
+                stroke,
+            );
             offset += dash + gap;
         }
-    }
-    if let Ok(path) = builder.build() {
-        window.paint_path(path, color);
     }
 }
 
@@ -1393,124 +1765,16 @@ fn transform_annotation(annotation: &Annotation, zoom: f32, pan: PointF) -> Anno
     result
 }
 
-fn paint_annotation(window: &mut Window, annotation: &Annotation) {
-    let color = hsla_from(annotation.color);
-    let width = px(annotation.width.max(1.0));
-    let start = point(px(annotation.start.x), px(annotation.start.y));
-    let end = point(px(annotation.end.x), px(annotation.end.y));
-    match annotation.tool {
-        Tool::Rect => {
-            stroke_path(
-                window,
-                &[
-                    start,
-                    point(end.x, start.y),
-                    end,
-                    point(start.x, end.y),
-                    start,
-                ],
-                width,
-                color,
-            );
-        }
-        Tool::Ellipse => {
-            let cx = f32::midpoint(annotation.start.x, annotation.end.x);
-            let cy = f32::midpoint(annotation.start.y, annotation.end.y);
-            let rx = ((annotation.end.x - annotation.start.x) / 2.0)
-                .abs()
-                .max(1.0);
-            let ry = ((annotation.end.y - annotation.start.y) / 2.0)
-                .abs()
-                .max(1.0);
-            let mut points = Vec::with_capacity(97);
-            for i in 0..=96 {
-                let angle = std::f32::consts::TAU * (f64::from(i) as f32) / 96.0;
-                points.push(point(px(cx + rx * angle.cos()), px(cy + ry * angle.sin())));
-            }
-            stroke_path(window, &points, width, color);
-        }
-        Tool::Line => stroke_path(window, &[start, end], width, color),
-        Tool::Arrow => {
-            stroke_path(window, &[start, end], width, color);
-            let angle = (annotation.end.y - annotation.start.y)
-                .atan2(annotation.end.x - annotation.start.x);
-            let len = (annotation.width.max(4.0) * 3.5).max(10.0);
-            for delta in [angle + 0.55, angle - 0.55] {
-                let tip = point(
-                    px(annotation.end.x - len * delta.cos()),
-                    px(annotation.end.y - len * delta.sin()),
-                );
-                stroke_path(window, &[end, tip], width, color);
-            }
-        }
-        Tool::Doodle => {
-            let points: Vec<_> = annotation
-                .points
-                .iter()
-                .map(|p| point(px(p.x), px(p.y)))
-                .collect();
-            stroke_path(window, &points, width, color);
-        }
-        Tool::Mosaic => {
-            let x = annotation.start.x.min(annotation.end.x);
-            let y = annotation.start.y.min(annotation.end.y);
-            let w = (annotation.end.x - annotation.start.x).abs();
-            let h = (annotation.end.y - annotation.start.y).abs();
-            paint_quad(window, x, y, w, h, hsla(0.0, 0.0, 0.0, 0.35));
-            let block = 8.0;
-            let mut by = y;
-            while by < y + h {
-                let mut bx = x;
-                while bx < x + w {
-                    stroke_path(
-                        window,
-                        &[
-                            point(px(bx), px(by)),
-                            point(px((bx + block).min(x + w)), px(by)),
-                            point(px((bx + block).min(x + w)), px((by + block).min(y + h))),
-                            point(px(bx), px((by + block).min(y + h))),
-                            point(px(bx), px(by)),
-                        ],
-                        px(1.0),
-                        hsla(0.0, 0.0, 1.0, 0.06),
-                    );
-                    bx += block;
-                }
-                by += block;
-            }
-        }
-        Tool::Text => {}
-    }
-}
-
-#[derive(Clone, Copy)]
-struct X11Ewmh {
-    state: u32,
-    fullscreen: u32,
-    above: u32,
-    skip_taskbar: u32,
-    skip_pager: u32,
-    size_hints: Option<(u32, u32)>,
-}
-
-impl X11Ewmh {
-    fn query(connection: &x11rb::rust_connection::RustConnection) -> Option<Self> {
-        let atom = |name: &[u8]| {
-            connection
-                .intern_atom(false, name)
-                .ok()
-                .and_then(|cookie| cookie.reply().ok())
-                .map(|reply| reply.atom)
-        };
-        Some(Self {
-            state: atom(b"_NET_WM_STATE")?,
-            fullscreen: atom(b"_NET_WM_STATE_FULLSCREEN")?,
-            above: atom(b"_NET_WM_STATE_ABOVE")?,
-            skip_taskbar: atom(b"_NET_WM_STATE_SKIP_TASKBAR")?,
-            skip_pager: atom(b"_NET_WM_STATE_SKIP_PAGER")?,
-            size_hints: atom(b"WM_NORMAL_HINTS").zip(atom(b"WM_SIZE_HINTS")),
-        })
-    }
+fn transform_annotation_rect(annotation: &Annotation) -> Rect {
+    let x0 = annotation.start.x.min(annotation.end.x);
+    let y0 = annotation.start.y.min(annotation.end.y);
+    Rect::from_min_max(
+        pos2(x0, y0),
+        pos2(
+            annotation.start.x.max(annotation.end.x),
+            annotation.start.y.max(annotation.end.y),
+        ),
+    )
 }
 
 /// Keep the overlay fullscreen and desktop-sized. Returns false once the
@@ -1654,6 +1918,36 @@ fn spawn_x11_fullscreen_guard(
     });
 }
 
+#[derive(Clone, Copy)]
+struct X11Ewmh {
+    state: u32,
+    fullscreen: u32,
+    above: u32,
+    skip_taskbar: u32,
+    skip_pager: u32,
+    size_hints: Option<(u32, u32)>,
+}
+
+impl X11Ewmh {
+    fn query(connection: &x11rb::rust_connection::RustConnection) -> Option<Self> {
+        let atom = |name: &[u8]| {
+            connection
+                .intern_atom(false, name)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .map(|reply| reply.atom)
+        };
+        Some(Self {
+            state: atom(b"_NET_WM_STATE")?,
+            fullscreen: atom(b"_NET_WM_STATE_FULLSCREEN")?,
+            above: atom(b"_NET_WM_STATE_ABOVE")?,
+            skip_taskbar: atom(b"_NET_WM_STATE_SKIP_TASKBAR")?,
+            skip_pager: atom(b"_NET_WM_STATE_SKIP_PAGER")?,
+            size_hints: atom(b"WM_NORMAL_HINTS").zip(atom(b"WM_SIZE_HINTS")),
+        })
+    }
+}
+
 /// Pin the window to the root geometry so a WM that drops fullscreen cannot
 /// shrink it to a tiled window. `PMinSize | PMaxSize` are the X11 size-hint
 /// flags for the two sizes that follow.
@@ -1791,285 +2085,4 @@ fn request_fullscreen_monitors(
         xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
         message,
     );
-}
-
-impl EntityInputHandler for Overlay {
-    fn text_for_range(
-        &mut self,
-        range_utf16: std::ops::Range<usize>,
-        adjusted_range: &mut Option<std::ops::Range<usize>>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<String> {
-        let edit = self.text_edit.as_ref()?;
-        let range = utf16_range_to_byte(&edit.text, range_utf16);
-        adjusted_range.replace(byte_range_to_utf16(&edit.text, range.clone()));
-        Some(edit.text[range].to_owned())
-    }
-
-    fn selected_text_range(
-        &mut self,
-        _ignore_disabled_input: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        let edit = self.text_edit.as_ref()?;
-        let end = edit.text.encode_utf16().count();
-        Some(UTF16Selection {
-            range: end..end,
-            reversed: false,
-        })
-    }
-
-    fn marked_text_range(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<std::ops::Range<usize>> {
-        let edit = self.text_edit.as_ref()?;
-        let marked = edit.marked.clone()?;
-        Some(byte_range_to_utf16(&edit.text, marked))
-    }
-
-    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(edit) = self.text_edit.as_mut() {
-            edit.marked = None;
-        }
-        cx.notify();
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        range_utf16: Option<std::ops::Range<usize>>,
-        new_text: &str,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(edit) = self.text_edit.as_mut() else {
-            return;
-        };
-        replace_utf16(
-            &mut edit.text,
-            &mut edit.marked,
-            range_utf16,
-            new_text,
-            false,
-        );
-        cx.notify();
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range_utf16: Option<std::ops::Range<usize>>,
-        new_text: &str,
-        _new_selected_range: Option<std::ops::Range<usize>>,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(edit) = self.text_edit.as_mut() else {
-            return;
-        };
-        replace_utf16(
-            &mut edit.text,
-            &mut edit.marked,
-            range_utf16,
-            new_text,
-            true,
-        );
-        cx.notify();
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        range_utf16: std::ops::Range<usize>,
-        _bounds: Bounds<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        let edit = self.text_edit.as_ref()?;
-        let end = utf16_range_to_byte(&edit.text, range_utf16).end;
-        let line_start = edit.text[..end].rfind('\n').map_or(0, |index| index + 1);
-        let column = edit.text[line_start..end].chars().count();
-        let position = self.to_screen(edit.pos);
-        let zoom = self.zoom;
-        let advance = (usize_as_f32(column) + 1.0) * edit.font_size * zoom * 0.62;
-        Some(Bounds::new(
-            point(px(position.x + advance), px(position.y)),
-            size(px(1.0), px(edit.font_size * zoom)),
-        ))
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        _point: Point<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        None
-    }
-
-    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        self.text_edit.is_some()
-    }
-
-    fn text_length_utf16(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        self.text_edit
-            .as_ref()
-            .map(|edit| edit.text.encode_utf16().count())
-    }
-}
-
-fn replace_utf16(
-    text: &mut String,
-    marked: &mut Option<std::ops::Range<usize>>,
-    range_utf16: Option<std::ops::Range<usize>>,
-    new_text: &str,
-    mark: bool,
-) {
-    let range = match range_utf16 {
-        Some(range) => utf16_range_to_byte(text, range),
-        None => marked.take().unwrap_or(text.len()..text.len()),
-    };
-    let start = range.start;
-    text.replace_range(range, new_text);
-    *marked = mark.then_some(start..start + new_text.len());
-}
-
-fn utf16_range_to_byte(text: &str, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
-    let mut units = 0;
-    let mut start = text.len();
-    let mut end = text.len();
-    for (index, ch) in text.char_indices() {
-        if units == range.start {
-            start = index;
-        }
-        if units == range.end {
-            end = index;
-        }
-        units += ch.len_utf16();
-    }
-    if range.start >= units {
-        start = text.len();
-    }
-    if range.end >= units {
-        end = text.len();
-    }
-    start..end.max(start)
-}
-
-fn byte_range_to_utf16(text: &str, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
-    let start = text[..range.start.min(text.len())].encode_utf16().count();
-    let end = text[..range.end.min(text.len())].encode_utf16().count();
-    start..end
-}
-
-struct TextInputElement {
-    view: Entity<Overlay>,
-}
-
-impl IntoElement for TextInputElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
-impl Element for TextInputElement {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<gpui::ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _id: Option<&gpui::GlobalElementId>,
-        _inspector_id: Option<&gpui::InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        (window.request_layout(Style::default(), [], cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _id: Option<&gpui::GlobalElementId>,
-        _inspector_id: Option<&gpui::InspectorElementId>,
-        _bounds: Bounds<Pixels>,
-        _state: &mut Self::RequestLayoutState,
-        _window: &mut Window,
-        _cx: &mut App,
-    ) -> Self::PrepaintState {
-    }
-
-    fn paint(
-        &mut self,
-        _id: Option<&gpui::GlobalElementId>,
-        _inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _state: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let focus = self.view.read(cx).focus.clone();
-        window.handle_input(
-            &focus,
-            ElementInputHandler::new(bounds, self.view.clone()),
-            cx,
-        );
-    }
-}
-
-impl Drop for Overlay {
-    fn drop(&mut self) {
-        self.busy.store(false, Ordering::Relaxed);
-    }
-}
-
-#[cfg(test)]
-mod ime_tests {
-    use super::{byte_range_to_utf16, replace_utf16, utf16_range_to_byte};
-
-    #[test]
-    fn preedit_replaces_previous_marked_text() {
-        let mut text = String::new();
-        let mut marked = None;
-        replace_utf16(&mut text, &mut marked, None, "t", true);
-        replace_utf16(&mut text, &mut marked, None, "ti", true);
-        replace_utf16(&mut text, &mut marked, None, "tiế", true);
-        assert_eq!(text, "tiế");
-        assert_eq!(&text[marked.clone().unwrap()], "tiế");
-
-        replace_utf16(&mut text, &mut marked, None, "tiếng", false);
-        assert_eq!(text, "tiếng");
-        assert_eq!(marked, None);
-
-        replace_utf16(&mut text, &mut marked, None, " ", false);
-        replace_utf16(&mut text, &mut marked, None, "việt", true);
-        assert_eq!(text, "tiếng việt");
-        assert_eq!(&text[marked.clone().unwrap()], "việt");
-
-        replace_utf16(&mut text, &mut marked, None, "việt", false);
-        assert_eq!(text, "tiếng việt");
-        assert_eq!(marked, None);
-    }
-
-    #[test]
-    fn utf16_offsets_handle_surrogate_pairs() {
-        let text = "a😀ế";
-        assert_eq!(&text[utf16_range_to_byte(text, 1..3)], "😀");
-        assert_eq!(byte_range_to_utf16(text, 1..5), 1..3);
-        assert_eq!(byte_range_to_utf16(text, 5..8), 3..4);
-    }
 }

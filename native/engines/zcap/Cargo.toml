@@ -10,20 +10,20 @@ name = "zcap"
 path = "src/main.rs"
 
 [dependencies]
-ab_glyph = "0.2"
 anyhow = "1"
 async-channel = "2.5"
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "file_chooser", "screenshot"] }
-fontdb = "0.23"
-gpui = { package = "gpui-ce", version = "0.2.2" }
-gpui_platform = { package = "gpui_ce_platform", version = "0.1" }
+fontdb = "0.24"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+resvg = { version = "0.50", default-features = false }
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
-imageproc = { version = "0.27", default-features = false, features = ["text"] }
+imageproc = { version = "0.27", default-features = false }
+swash = "0.2"
 raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-smallvec = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }

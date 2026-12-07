@@ -1,8 +1,9 @@
 //! zcap: native Linux replacement for `ZaloCap`.
 //!
 //! Zalo spawns the helper with `zalo2017 <log-dir>` and speaks newline JSON on
-//! stdin with framed JSON replies on stdout. The overlay is rendered by GPUI;
-//! capture and clipboard are native, with no external screenshot tool.
+//! stdin with framed JSON replies on stdout. The overlay is rendered by egui
+//! (eframe/glow); capture and clipboard are native, with no external
+//! screenshot tool.
 
 mod annotate;
 mod assets;
@@ -10,7 +11,6 @@ mod capture;
 mod clipboard;
 mod filetransfer;
 mod font;
-mod gpu;
 mod log;
 mod ocr;
 mod os_events;
@@ -27,16 +27,12 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
-use gpui::{
-    AppContext, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowDecorations,
-    WindowHandle, WindowKind, WindowOptions, point, px, size,
-};
-use image::RgbaImage;
-
-use ab_glyph::FontArc;
 use anyhow::Context;
+use eframe::egui::{self, FontData, FontDefinitions, FontFamily, IconData, ViewportCommand};
+use image::RgbaImage;
 
 use crate::{
     capture::MonitorInfo,
@@ -47,7 +43,7 @@ use crate::{
 };
 
 /// Wayland picks a window's icon and application name from its app id, by
-/// looking up `<app id>.desktop`; it ignores `WindowOptions::icon`. Reusing
+/// looking up `<app id>.desktop`; it ignores the window icon option. Reusing
 /// Zalo's own app id is therefore what makes the overlay inherit Zalo's icon.
 fn app_id() -> Cow<'static, str> {
     match std::env::var("FLATPAK_ID") {
@@ -80,7 +76,6 @@ fn run() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    gpu::prefer_opengl(&args);
     let log_dir = (args.first().is_some_and(|arg| arg == "zalo2017"))
         .then(|| args.get(1).cloned())
         .flatten()
@@ -158,7 +153,7 @@ fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Run the helper until it is idle again. GPUI is not initialised here, so a
+/// Run the helper until it is idle again. egui is not initialised here, so a
 /// helper that only reads clipboard data stays small; the first capture starts
 /// the event loop and preloads assets while the screenshot is being taken.
 fn run_helper(exe_dir: &Path) {
@@ -186,8 +181,7 @@ fn run_helper(exe_dir: &Path) {
 struct Preloaded {
     icons: ui::icons::Icons,
     fonts: Vec<Vec<u8>>,
-    ui_font: String,
-    text_font: Option<Arc<FontArc>>,
+    text_font: Option<font::TextFont>,
     ocr_client: Option<ocr::OcrClient>,
     window_icon: Option<Arc<RgbaImage>>,
     theme: ui::theme::Theme,
@@ -195,16 +189,19 @@ struct Preloaded {
 
 fn preload_assets(exe_dir: &Path) -> Preloaded {
     let icons = ui::icons::Icons::discover(exe_dir);
-    let fonts = font::load_ui_fonts(exe_dir);
-    let ui_font = font::ui_family(&fonts).unwrap_or_else(|| "sans-serif".to_owned());
-    let text_font = font::load_text_font(exe_dir);
+    let (fonts, text_font) = font::load_overlay_fonts(exe_dir);
     let ocr_client = ocr::OcrClient::discover(exe_dir);
-    let window_icon = load_window_icon(exe_dir);
+    // Wayland takes the window icon from the app id's .desktop file and ignores
+    // the pixel icon, so only X11 needs the ICO decoded.
+    let window_icon = if capture::is_wayland() {
+        None
+    } else {
+        load_window_icon(exe_dir)
+    };
     let theme = ui::theme::Theme::dark();
     Preloaded {
         icons,
         fonts,
-        ui_font,
         text_font,
         ocr_client,
         window_icon,
@@ -212,9 +209,9 @@ fn preload_assets(exe_dir: &Path) -> Preloaded {
     }
 }
 
-/// Start GPUI on the first capture/overlay command. Clipboard-only helpers
-/// never load wgpu, the GPU drivers, fonts or the icon set. Asset loading runs
-/// on a side thread while GPUI initialises its platform.
+/// Start egui when the first overlay is shown. Clipboard-only helpers
+/// never load the GPU drivers, fonts or the icon set. Asset loading runs on a
+/// side thread while the capture is being taken.
 fn run_ui(
     exe_dir: &Path,
     writer: Writer,
@@ -231,122 +228,201 @@ fn run_ui(
         .ok();
     let fallback_dir = exe_dir.to_path_buf();
 
-    gpui_platform::application()
-        .with_quit_mode(gpui::QuitMode::Explicit)
-        .run(move |cx| {
-            let Preloaded {
-                icons,
-                fonts,
-                ui_font,
-                text_font,
-                ocr_client,
-                window_icon,
-                theme,
-            } = preload
-                .and_then(|handle| handle.join().ok())
-                .unwrap_or_else(|| preload_assets(&fallback_dir));
-            let ui_font = SharedString::from(ui_font);
-            if !fonts.is_empty() {
-                let fonts = fonts.into_iter().map(Cow::Owned).collect();
-                if let Err(error) = cx.text_system().add_fonts(fonts) {
-                    log::warn(format!("register UI fonts failed: {error}"));
-                }
+    let mut command = first;
+    let (base, monitor, options) = loop {
+        match command {
+            UiCommand::Prepare => match ui_rx.recv_blocking() {
+                Ok(next) => command = next,
+                Err(_) => return,
+            },
+            UiCommand::Quit => return,
+            UiCommand::Show {
+                base,
+                monitor,
+                options,
+            } => break (base, monitor, options),
+        }
+    };
+
+    let preloaded = preload
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_else(|| preload_assets(&fallback_dir));
+
+    let quit = Arc::new(AtomicBool::new(false));
+    let fail_writer = writer.clone();
+    let fail_busy = busy.clone();
+    let Preloaded {
+        icons,
+        fonts,
+        text_font,
+        ocr_client,
+        window_icon,
+        theme,
+    } = preloaded;
+    let ui_font = theme_font_regular(&fonts);
+    let ui_font_medium = theme_font_medium(&fonts);
+    let config = Config {
+        base,
+        monitor,
+        options,
+        standalone: false,
+        writer,
+        clipboard,
+        busy,
+        icons,
+        ui_font,
+        ui_font_medium,
+        text_font,
+        ocr: ocr_client,
+        theme,
+    };
+
+    if let Err(error) = run_window(window_icon.as_deref(), fonts, Some((ui_rx, quit)), config) {
+        log::error(format!("open overlay failed: {error:#}"));
+        fail_writer.send("cap:cancelScrs", serde_json::json!(null));
+        fail_busy.store(false, Ordering::Relaxed);
+    }
+}
+
+fn theme_font_regular(fonts: &[Vec<u8>]) -> FontFamily {
+    if fonts.is_empty() {
+        FontFamily::Proportional
+    } else {
+        ui::theme::regular()
+    }
+}
+
+fn theme_font_medium(fonts: &[Vec<u8>]) -> FontFamily {
+    if fonts.is_empty() {
+        FontFamily::Proportional
+    } else {
+        ui::theme::medium()
+    }
+}
+
+/// Register the bundled faces. The regular family keeps Segoe UI Text first;
+/// the medium family puts the Semibold face first, which is the medium weight
+/// the reference overlay used.
+fn install_fonts(ctx: &egui::Context, fonts: Vec<Vec<u8>>) {
+    if fonts.is_empty() {
+        return;
+    }
+    // Empty definitions avoid egui's default Ubuntu/emoji faces: this overlay
+    // only renders the two bundled Segoe UI faces.
+    let mut definitions = FontDefinitions::empty();
+    let mut names = Vec::with_capacity(fonts.len());
+    for (index, bytes) in fonts.into_iter().enumerate() {
+        let name = format!("zcap-ui-face-{index}");
+        definitions
+            .font_data
+            .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
+        names.push(name);
+    }
+    definitions.families.insert(
+        FontFamily::Name(ui::theme::UI_FONT_REGULAR.into()),
+        names.clone(),
+    );
+    definitions
+        .families
+        .insert(FontFamily::Proportional, names.clone());
+    definitions
+        .families
+        .insert(FontFamily::Monospace, names.clone());
+    let mut medium = names;
+    if medium.len() > 1 {
+        medium.rotate_left(1);
+    }
+    definitions
+        .families
+        .insert(FontFamily::Name(ui::theme::UI_FONT_MEDIUM.into()), medium);
+    ctx.set_fonts(definitions);
+}
+
+/// Run the eframe event loop with the overlay. `lifecycle` is the stdin command
+/// receiver plus the quit flag used by helper mode.
+fn run_window(
+    icon: Option<&RgbaImage>,
+    fonts: Vec<Vec<u8>>,
+    lifecycle: Option<(async_channel::Receiver<UiCommand>, Arc<AtomicBool>)>,
+    config: Config,
+) -> anyhow::Result<()> {
+    let monitor = config.monitor.clone();
+    let viewport = overlay_viewport(&monitor, icon);
+    let options = eframe::NativeOptions {
+        viewport,
+        renderer: eframe::Renderer::Glow,
+        centered: false,
+        persist_window: false,
+        ..Default::default()
+    };
+    let opened_at = Instant::now();
+    let fonts_for_creator = fonts;
+    eframe::run_native(
+        APP_NAME,
+        options,
+        Box::new(move |cc| {
+            install_fonts(&cc.egui_ctx, fonts_for_creator);
+            log::info(format!(
+                "overlay window opened in {:?}",
+                opened_at.elapsed()
+            ));
+            let quit = lifecycle.as_ref().map_or_else(
+                || Arc::new(AtomicBool::new(false)),
+                |(_, quit)| quit.clone(),
+            );
+            if let Some((ui_rx, _)) = lifecycle {
+                let ctx = cc.egui_ctx.clone();
+                let quit = quit.clone();
+                std::thread::Builder::new()
+                    .name("zcap-ui-commands".into())
+                    .spawn(move || {
+                        while let Ok(command) = ui_rx.recv_blocking() {
+                            if matches!(command, UiCommand::Quit) {
+                                break;
+                            }
+                        }
+                        quit.store(true, Ordering::Relaxed);
+                        ctx.request_repaint();
+                    })
+                    .ok();
             }
-
-            cx.spawn(async move |cx| {
-                let mut window: Option<WindowHandle<Overlay>> = None;
-                let mut pending = Some(first);
-                loop {
-                    let command = match pending.take() {
-                        Some(command) => command,
-                        None => match ui_rx.recv().await {
-                            Ok(command) => command,
-                            Err(_) => break,
-                        },
-                    };
-                    match command {
-                        UiCommand::Prepare => {}
-                        UiCommand::Quit => {
-                            if let Some(handle) = window.take() {
-                                let _ = handle.update(cx, |_, window, _| window.remove_window());
-                            }
-                            cx.update(|cx| cx.quit());
-                            return;
-                        }
-                        UiCommand::Show {
-                            base,
-                            monitor,
-                            options,
-                        } => {
-                            if let Some(handle) = window.take() {
-                                let _ = handle.update(cx, |_, window, _| window.remove_window());
-                            }
-                            let config = |base: RgbaImage| Config {
-                                base,
-                                options: options.clone(),
-                                standalone: false,
-                                writer: writer.clone(),
-                                clipboard: clipboard.clone(),
-                                busy: busy.clone(),
-                                icons: icons.clone(),
-                                ui_font: ui_font.clone(),
-                                text_font: text_font.clone(),
-                                ocr: ocr_client.clone(),
-                                theme,
-                            };
-                            match open_overlay(cx, &monitor, window_icon.as_ref(), base, config) {
-                                Ok(handle) => {
-                                    window = Some(handle);
-                                    cx.update(|cx| cx.activate(true));
-                                }
-                                Err(error) => {
-                                    log::error(format!("open overlay failed: {error:#}"));
-                                    writer.send("cap:cancelScrs", serde_json::json!(null));
-                                    busy.store(false, Ordering::Relaxed);
-                                    cx.update(|cx| cx.quit());
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                }
-            })
-            .detach();
-        });
+            let overlay = Overlay::new(&cc.egui_ctx, config);
+            Ok(Box::new(OverlayApp { overlay, quit }) as Box<dyn eframe::App>)
+        }),
+    )
+    .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
-/// Open the overlay window with the provided options.
-fn open_overlay_window(
-    cx: &gpui::AsyncApp,
-    options: WindowOptions,
-    base: RgbaImage,
-    config: impl FnOnce(RgbaImage) -> Config,
-) -> anyhow::Result<WindowHandle<Overlay>> {
-    cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| Overlay::new(cx, config(base)));
-        let focus = view.read(cx).focus.clone();
-        window.focus(&focus, cx);
-        view
-    })
+struct OverlayApp {
+    overlay: Overlay,
+    quit: Arc<AtomicBool>,
 }
 
-/// Open the overlay window. The GPU re-exec already removed Vulkan and enabled
-/// every EGL vendor, so this process renders through OpenGL with llvmpipe as
-/// the software fallback.
-fn open_overlay(
-    cx: &gpui::AsyncApp,
-    monitor: &MonitorInfo,
-    icon: Option<&Arc<RgbaImage>>,
-    base: RgbaImage,
-    config: impl FnOnce(RgbaImage) -> Config,
-) -> anyhow::Result<WindowHandle<Overlay>> {
-    let opened_at = std::time::Instant::now();
-    let handle = open_overlay_window(cx, overlay_options(monitor, icon), base, config)?;
-    log::info(format!(
-        "overlay window opened in {:?}",
-        opened_at.elapsed()
-    ));
-    Ok(handle)
+impl eframe::App for OverlayApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // eframe advertises GL_MAX_TEXTURE_SIZE, so egui builds a 16k-wide glyph
+        // atlas (64 MiB per 1024 rows). Keep it near the screenshot size instead.
+        let cap = self
+            .overlay
+            .base_max_side()
+            .max(1024)
+            .next_power_of_two()
+            .min(16 * 1024);
+        raw_input.max_texture_side =
+            Some(raw_input.max_texture_side.map_or(cap, |side| side.min(cap)));
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.quit.load(Ordering::Relaxed) {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        self.overlay.frame(ui, frame);
+    }
 }
 
 fn run_overlay(dir: &Path) -> anyhow::Result<()> {
@@ -354,7 +430,7 @@ fn run_overlay(dir: &Path) -> anyhow::Result<()> {
         std::thread::spawn(move || {
             let path = format!("/proc/{parent}");
             while std::path::Path::new(&path).exists() {
-                std::thread::sleep(std::time::Duration::from_millis(500));
+                std::thread::sleep(Duration::from_millis(500));
             }
             std::process::exit(0);
         });
@@ -374,55 +450,38 @@ fn run_overlay(dir: &Path) -> anyhow::Result<()> {
         .ok()
         .and_then(|path| path.parent().map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("."));
-    let icons = ui::icons::Icons::discover(&exe_dir);
-    let fonts = font::load_ui_fonts(&exe_dir);
-    let ui_font = font::ui_family(&fonts)
-        .map_or_else(|| SharedString::from("sans-serif"), SharedString::from);
-    let text_font = font::load_text_font(&exe_dir);
-    let ocr = ocr::OcrClient::discover(&exe_dir);
-    let theme = ui::theme::Theme::dark();
+    let preloaded = preload_assets(&exe_dir);
     let writer = Writer::stdout();
     let clipboard = Clipboard::spawn();
     let busy = Arc::new(AtomicBool::new(false));
-    let window_icon = load_window_icon(&exe_dir);
-
-    gpui_platform::application()
-        .with_quit_mode(gpui::QuitMode::Explicit)
-        .run(move |cx| {
-            if !fonts.is_empty() {
-                let fonts = fonts.into_iter().map(Cow::Owned).collect();
-                if let Err(error) = cx.text_system().add_fonts(fonts) {
-                    log::warn(format!("register UI fonts failed: {error}"));
-                }
-            }
-
-            cx.spawn(async move |cx| {
-                let make_config = |base: RgbaImage| Config {
-                    base,
-                    options: options.clone(),
-                    standalone: true,
-                    writer: writer.clone(),
-                    clipboard: clipboard.clone(),
-                    busy: busy.clone(),
-                    icons: icons.clone(),
-                    ui_font: ui_font.clone(),
-                    text_font: text_font.clone(),
-                    ocr: ocr.clone(),
-                    theme,
-                };
-                match open_overlay(cx, &monitor, window_icon.as_ref(), base, make_config) {
-                    Ok(_) => cx.update(|cx| cx.activate(true)),
-                    Err(error) => {
-                        log::error(format!("open overlay failed: {error:#}"));
-                        writer.send("cap:cancelScrs", serde_json::json!(null));
-                        cx.update(|cx| cx.quit());
-                    }
-                }
-            })
-            .detach();
-        });
-
-    Ok(())
+    let fail_writer = writer.clone();
+    let fail_busy = busy.clone();
+    let config = Config {
+        base,
+        monitor: monitor.clone(),
+        options,
+        standalone: true,
+        writer,
+        clipboard,
+        busy,
+        icons: preloaded.icons,
+        ui_font: theme_font_regular(&preloaded.fonts),
+        ui_font_medium: theme_font_medium(&preloaded.fonts),
+        text_font: preloaded.text_font,
+        ocr: preloaded.ocr_client,
+        theme: preloaded.theme,
+    };
+    let result = run_window(
+        preloaded.window_icon.as_deref(),
+        preloaded.fonts,
+        None,
+        config,
+    );
+    if result.is_err() {
+        fail_writer.send("cap:cancelScrs", serde_json::json!(null));
+        fail_busy.store(false, Ordering::Relaxed);
+    }
+    result
 }
 
 fn load_window_icon(exe_dir: &Path) -> Option<Arc<RgbaImage>> {
@@ -439,43 +498,42 @@ fn load_window_icon(exe_dir: &Path) -> Option<Arc<RgbaImage>> {
     }
 }
 
-fn overlay_options(monitor: &MonitorInfo, icon: Option<&Arc<RgbaImage>>) -> WindowOptions {
-    let bounds = Bounds::new(
-        point(
-            px(f64::from(monitor.x) as f32),
-            px(f64::from(monitor.y) as f32),
-        ),
-        size(
-            px(f64::from(monitor.width) as f32),
-            px(f64::from(monitor.height) as f32),
-        ),
-    );
-    WindowOptions {
-        // On X11 the overlay requests fullscreen itself through EWMH. GPUI's
-        // toggle_fullscreen() disturbs the XIM focus, so keep it windowed here.
-        window_bounds: Some(if capture::is_wayland() {
-            WindowBounds::Fullscreen(bounds)
-        } else {
-            WindowBounds::Windowed(bounds)
+fn overlay_viewport(monitor: &MonitorInfo, icon: Option<&RgbaImage>) -> egui::ViewportBuilder {
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(APP_NAME)
+        .with_app_id(app_id().into_owned())
+        .with_position(egui::pos2(
+            f64::from(monitor.x) as f32,
+            f64::from(monitor.y) as f32,
+        ))
+        .with_inner_size([
+            f64::from(monitor.width) as f32,
+            f64::from(monitor.height) as f32,
+        ])
+        // X11 spans the whole virtual desktop, which is larger than any one
+        // monitor; clamping would shrink it to the current output.
+        .with_clamp_size_to_monitor_size(false)
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_minimize_button(false)
+        .with_maximize_button(false)
+        .with_active(true)
+        .with_visible(true)
+        // On X11 the overlay requests fullscreen through EWMH itself, because
+        // winit's toggle disturbs the XIM focus. Wayland opens a managed
+        // fullscreen `xdg_toplevel` directly.
+        .with_fullscreen(capture::is_wayland());
+    match icon {
+        Some(icon) => viewport.with_icon(IconData {
+            rgba: icon.as_raw().clone(),
+            width: icon.width(),
+            height: icon.height(),
         }),
-        titlebar: Some(TitlebarOptions {
-            title: Some(APP_NAME.into()),
-            ..Default::default()
-        }),
-        focus: true,
-        show: true,
-        kind: WindowKind::Normal,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        app_id: Some(app_id().into()),
-        window_decorations: Some(WindowDecorations::Client),
-        icon: icon.cloned(),
-        ..Default::default()
+        None => viewport.with_icon(IconData::default()),
     }
 }
 
-fn selftest(has_icons: bool, text_font: Option<&ab_glyph::FontArc>) -> anyhow::Result<()> {
+fn selftest(has_icons: bool, text_font: Option<&[u8]>) -> anyhow::Result<()> {
     anyhow::ensure!(has_icons, "UI icons missing beside the binary");
     anyhow::ensure!(text_font.is_some(), "no text font for annotations");
 

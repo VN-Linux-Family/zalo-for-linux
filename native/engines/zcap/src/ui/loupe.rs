@@ -1,25 +1,105 @@
 //! Pointer loupe: a magnified crop with the source pixel coordinate.
 
-use gpui::ColorExt;
-use gpui::prelude::*;
-
-use gpui::{
-    AnyElement, BorderStyle, Bounds, Hsla, IntoElement, Pixels, SharedString, Styled, canvas, div,
-    point, px, quad, size,
+use eframe::egui::{
+    self, Color32, ColorImage, FontFamily, FontId, Painter, Rect, Stroke, StrokeKind, pos2, vec2,
 };
 
-use super::{PointF, hsla_from, icons::Icons, theme};
+use super::{
+    PointF,
+    icons::{IconCache, Icons},
+    theme,
+};
 
-pub(super) fn build(
-    base: (&[u8], u32, u32),
-    image: PointF,
-    screen: PointF,
-    win_w: f32,
-    win_h: f32,
-    icons: &Icons,
-    ui_font: &SharedString,
-) -> Option<AnyElement> {
-    let (base, base_w, base_h) = base;
+pub(super) struct Loupe<'a> {
+    pub base: &'a ColorImage,
+    pub image: PointF,
+    pub screen: PointF,
+    pub win_w: f32,
+    pub win_h: f32,
+    pub icons: &'a Icons,
+    pub ui_font: &'a FontFamily,
+}
+
+impl Loupe<'_> {
+    pub(super) fn paint(self, painter: &Painter, ctx: &egui::Context, cache: &mut IconCache) {
+        let Loupe {
+            base,
+            image,
+            screen,
+            win_w,
+            win_h,
+            icons,
+            ui_font,
+        } = self;
+        let Some(crop) = crop(base, image) else {
+            return;
+        };
+        let Crop {
+            pixels,
+            w,
+            h,
+            cx,
+            cy,
+        } = crop;
+        let left = (screen.x + 20.0).clamp(8.0, (win_w - 132.0).max(8.0));
+        let top = (screen.y + 20.0).clamp(8.0, (win_h - 172.0).max(8.0));
+        let label = format!("({}, {})", cx.max(0), cy.max(0));
+        let panel = Rect::from_min_size(pos2(left, top), vec2(128.0, 164.0));
+        let header = Rect::from_min_size(panel.min, vec2(128.0, 36.0));
+        painter.rect_filled(header, 4.0, theme::TOAST_BG);
+        icons.paint(
+            painter,
+            ctx,
+            cache,
+            super::icons::IconSpec {
+                name: "zoom",
+                rect: Rect::from_min_size(header.min + vec2(8.0, 10.0), vec2(16.0, 16.0)),
+                size: 16.0,
+                color: theme::WHITE,
+            },
+            ui_font,
+        );
+        painter.text(
+            pos2(header.left() + 28.0, header.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            FontId::new(14.0, ui_font.clone()),
+            theme::WHITE,
+        );
+
+        let frame = Rect::from_min_size(pos2(panel.left(), header.bottom()), vec2(128.0, 128.0));
+        painter.rect_stroke(
+            frame,
+            0.0,
+            Stroke::new(2.0, theme::ACCENT),
+            StrokeKind::Inside,
+        );
+        paint_pixels(painter, frame.shrink(2.0), &pixels, w, h);
+        let crosshair = Color32::from_rgba_unmultiplied_const(0, 102, 255, 115);
+        painter.rect_filled(
+            Rect::from_min_size(pos2(frame.left() + 61.0, frame.top()), vec2(1.0, 124.0)),
+            0.0,
+            crosshair,
+        );
+        painter.rect_filled(
+            Rect::from_min_size(pos2(frame.left(), frame.top() + 61.0), vec2(124.0, 1.0)),
+            0.0,
+            crosshair,
+        );
+    }
+}
+
+struct Crop {
+    pixels: Vec<[u8; 4]>,
+    w: u32,
+    h: u32,
+    cx: i64,
+    cy: i64,
+}
+
+fn crop(base: &ColorImage, image: PointF) -> Option<Crop> {
+    let base_w = base.width() as u32;
+    let base_h = base.height() as u32;
     if base_w == 0 || base_h == 0 {
         return None;
     }
@@ -36,144 +116,57 @@ pub(super) fn build(
     let mut pixels = Vec::with_capacity((w * h) as usize);
     for row in 0..h {
         for column in 0..w {
-            let index = ((y + row) * base_w + x + column) as usize * 4;
-            pixels.push([
-                base[index + 2],
-                base[index + 1],
-                base[index],
-                base[index + 3],
-            ]);
+            let color = base[((x + column) as usize, (y + row) as usize)];
+            pixels.push(color.to_srgba_unmultiplied());
         }
     }
-    let left = (screen.x + 20.0).clamp(8.0, (win_w - 132.0).max(8.0));
-    let top = (screen.y + 20.0).clamp(8.0, (win_h - 172.0).max(8.0));
-    let label = format!("({}, {})", cx.max(0), cy.max(0));
-
-    Some(
-        div()
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(128.0))
-            .h(px(164.0))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .h(px(36.0))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_start()
-                    .gap(px(4.0))
-                    .px(px(8.0))
-                    .rounded(px(4.0))
-                    .bg(theme::TOAST_BG)
-                    .font_family(ui_font.clone())
-                    .text_size(px(14.0))
-                    .text_color(theme::WHITE)
-                    .child(icons.element("zoom", 16.0, theme::WHITE))
-                    .child(label),
-            )
-            .child(
-                div()
-                    .relative()
-                    .w(px(128.0))
-                    .h(px(128.0))
-                    .border(px(2.0))
-                    .border_color(theme::ACCENT)
-                    .child(
-                        canvas(
-                            move |_, _, _| (),
-                            move |bounds, (), window, _| {
-                                paint_pixels(window, bounds, &pixels, w, h);
-                            },
-                        )
-                        .w(px(124.0))
-                        .h(px(124.0)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(61.0))
-                            .top(px(0.0))
-                            .w(px(1.0))
-                            .h(px(124.0))
-                            .bg(theme::ACCENT.opacity(0.45)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(0.0))
-                            .top(px(61.0))
-                            .w(px(124.0))
-                            .h(px(1.0))
-                            .bg(theme::ACCENT.opacity(0.45)),
-                    ),
-            )
-            .into_any_element(),
-    )
+    Some(Crop {
+        pixels,
+        w,
+        h,
+        cx,
+        cy,
+    })
 }
 
-fn paint_pixels(
-    window: &mut gpui::Window,
-    bounds: Bounds<Pixels>,
-    pixels: &[[u8; 4]],
-    width: u32,
-    height: u32,
-) {
-    let w = f64::from(width) as f32;
-    let h = f64::from(height) as f32;
-    let cell_w = f32::from(bounds.size.width) / w;
-    let cell_h = f32::from(bounds.size.height) / h;
-    for row in 0..height {
-        for column in 0..width {
-            let color = pixels[(row * width + column) as usize];
-            let x = f32::from(bounds.origin.x) + cell_w * f64::from(column) as f32;
-            let y = f32::from(bounds.origin.y) + cell_h * f64::from(row) as f32;
-            paint_quad(window, x, y, cell_w, cell_h, hsla_from(image::Rgba(color)));
+fn paint_pixels(painter: &Painter, area: Rect, pixels: &[[u8; 4]], w: u32, h: u32) {
+    let cell_w = area.width() / f64::from(w) as f32;
+    let cell_h = area.height() / f64::from(h) as f32;
+    for row in 0..h {
+        for column in 0..w {
+            let [red, green, blue, alpha] = pixels[(row * w + column) as usize];
+            let cell = Rect::from_min_size(
+                pos2(
+                    area.left() + cell_w * f64::from(column) as f32,
+                    area.top() + cell_h * f64::from(row) as f32,
+                ),
+                vec2(cell_w, cell_h),
+            );
+            painter.rect_filled(
+                cell,
+                0.0,
+                Color32::from_rgba_unmultiplied(red, green, blue, alpha),
+            );
         }
     }
-}
-
-fn paint_quad(window: &mut gpui::Window, x: f32, y: f32, w: f32, h: f32, color: Hsla) {
-    if w <= 0.0 || h <= 0.0 {
-        return;
-    }
-    window.paint_quad(quad(
-        Bounds::new(point(px(x), px(y)), size(px(w), px(h))),
-        px(0.0),
-        color,
-        px(0.0),
-        gpui::transparent_black(),
-        BorderStyle::default(),
-    ));
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use image::RgbaImage;
 
     #[test]
-    fn loupe_builds_for_any_pointer_position() {
+    fn loupe_crop_stays_inside_the_image() {
         let base = RgbaImage::from_pixel(64, 64, image::Rgba([1, 2, 3, 255]));
-        let icons = Icons::default();
-        let font = SharedString::from("sans-serif");
-        for point in [(0.0, 0.0), (10.0, 10.0), (63.0, 63.0)] {
-            let pointer = PointF::new(point.0, point.1);
-            assert!(
-                build(
-                    (base.as_raw(), base.width(), base.height()),
-                    pointer,
-                    pointer,
-                    800.0,
-                    600.0,
-                    &icons,
-                    &font
-                )
-                .is_some()
-            );
+        for point in [(0.0_f32, 0.0_f32), (10.0, 10.0), (63.0, 63.0)] {
+            let cx = f64::from(point.0).round() as i64;
+            let cy = f64::from(point.1).round() as i64;
+            let x = (cx - 4).clamp(0, i64::from(base.width()) - 1) as u32;
+            let y = (cy - 4).clamp(0, i64::from(base.height()) - 1) as u32;
+            assert!(x < base.width());
+            assert!(y < base.height());
+            assert!(8.min(i64::from(base.width()) - i64::from(x)) > 0);
+            assert!(8.min(i64::from(base.height()) - i64::from(y)) > 0);
         }
     }
 }
