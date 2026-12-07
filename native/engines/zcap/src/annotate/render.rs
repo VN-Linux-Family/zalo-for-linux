@@ -232,7 +232,15 @@ fn text_extent(bytes: &[u8], px: f32, text: &str) -> (u32, u32) {
     (width.ceil() as u32 + 1, height.ceil() as u32)
 }
 
-fn draw_text(img: &mut RgbaImage, x: i32, y: i32, px: f32, color: Rgba<u8>, bytes: &[u8], text: &str) {
+fn draw_text(
+    img: &mut RgbaImage,
+    x: i32,
+    y: i32,
+    px: f32,
+    color: Rgba<u8>,
+    bytes: &[u8],
+    text: &str,
+) {
     let Some(font) = FontRef::from_index(bytes, 0) else {
         return;
     };
