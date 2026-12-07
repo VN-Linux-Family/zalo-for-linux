@@ -1,7 +1,9 @@
-//! Call UI contract, action model, and the existing frontend transport.
+//! Call UI contract and transports.
 //!
-//! The engine communicates directly through this module. The TCP transport
-//! preserves the authenticated loopback protocol opened by plugins/zcall.
+//! The native path spawns the same `zcall` binary in `--ui` mode and talks over
+//! a private Unix socket. The TCP transport is kept as a compatibility harness
+//! for the old integration test; it is only selected when `ZCALL_UI_PORT` is
+//! explicitly present.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -65,7 +67,9 @@ impl UiTransport for NullUiTransport {
     fn send_local_video_frame(&self, _key: bool, _codec: &str, _data: &[u8], _src: Option<u32>) {}
 }
 
+mod native;
 mod tcp;
+pub use native::SpawnedUiTransport;
 pub use tcp::TcpUiTransport;
 
 #[cfg(test)]

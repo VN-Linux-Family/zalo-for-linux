@@ -55,6 +55,7 @@ fn prefs_path() -> Option<PathBuf> {
     std::env::var_os("ZALO_USER_DATA_DIR")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
+        .or_else(crate::config::default_user_data_dir)
         .map(|dir| dir.join("zcall-devices.json"))
 }
 

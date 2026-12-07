@@ -44,10 +44,11 @@ const CLOSE_DELAY_MS = 1500; // keep "Đã kết thúc" visible a moment
 // Zalo's own call icons, sounds and fonts (scripts/extract-zcall-assets.js):
 // app/ next to the root main.js in a checkout, next to the executable when packaged.
 const ASSETS_DIR = (() => {
-    const dev = path.join(__dirname, '..', '..', '..', 'app', 'zcall-assets');
-    return fs.existsSync(dev)
-        ? dev
-        : path.join(path.dirname(process.execPath), 'app', 'zcall-assets');
+    const dev = path.join(__dirname, '..', '..', '..', 'app', 'native', 'zcall', 'assets');
+    const legacy = path.join(__dirname, '..', '..', '..', 'app', 'zcall-assets');
+    if (fs.existsSync(dev)) return dev;
+    if (fs.existsSync(legacy)) return legacy;
+    return path.join(path.dirname(process.execPath), 'app', 'native', 'zcall', 'assets');
 })();
 
 let server = null;

@@ -110,10 +110,16 @@ describe('Rust zcall helper and existing Zalo transports', () => {
         const source = path.join(root, 'native', 'engines', 'zcall', 'src');
         const ui = fs.readFileSync(path.join(source, 'ui', 'mod.rs'), 'utf8');
         const tcp = fs.readFileSync(path.join(source, 'ui', 'tcp.rs'), 'utf8');
+        const native = fs.readFileSync(path.join(source, 'ui', 'native.rs'), 'utf8');
         const main = fs.readFileSync(path.join(source, 'main.rs'), 'utf8');
+        assert.ok(ui.includes('pub use native::SpawnedUiTransport'));
         assert.ok(ui.includes('pub use tcp::TcpUiTransport'));
         assert.ok(tcp.includes('impl UiTransport for TcpUiTransport'));
-        assert.ok(main.includes('use zcall::ui::TcpUiTransport'));
+        assert.ok(native.includes('impl UiTransport for SpawnedUiTransport'));
+        assert.ok(native.includes('--ui'));
+        assert.ok(native.includes('UnixListener::bind'));
+        assert.ok(main.includes('SpawnedUiTransport'));
+        assert.ok(main.includes('TcpUiTransport'));
         assert.ok(main.includes('fn load_callv2_key'));
         assert.ok(!fs.existsSync(path.join(source, 'host')));
     });
@@ -347,17 +353,27 @@ describe('Rust zcall helper and existing Zalo transports', () => {
                 new Promise((resolve) => uiServer.listen(0, '127.0.0.1', resolve)),
             ]);
 
-            proc = spawn(binaryPath, [recvPath, sendPath, '--verbose'], {
-                stdio: ['ignore', 'ignore', 'pipe'],
-                env: {
-                    ...process.env,
-                    ZALO_MAIN_JS: mainJs,
-                    ZCALL_UI_PORT: String(uiServer.address().port),
-                    ZCALL_UI_TOKEN: uiToken,
-                    ZCALL_SEND_UDP: '0',
-                    ZCALL_GROUP: '0',
+            proc = spawn(
+                binaryPath,
+                [
+                    recvPath,
+                    sendPath,
+                    '--verbose',
+                    '--legacy-ui-port',
+                    String(uiServer.address().port),
+                    '--legacy-ui-token',
+                    uiToken,
+                ],
+                {
+                    stdio: ['ignore', 'ignore', 'pipe'],
+                    env: {
+                        ...process.env,
+                        ZALO_MAIN_JS: mainJs,
+                        ZCALL_SEND_UDP: '0',
+                        ZCALL_GROUP: '0',
+                    },
                 },
-            });
+            );
             proc.stderr.setEncoding('utf8');
             proc.stderr.on('data', (data) => {
                 stderr += data;

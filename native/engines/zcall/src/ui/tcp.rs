@@ -1,16 +1,19 @@
-//! Existing Zalo-Linux call-window TCP protocol adapter.
+//! Legacy TCP UI protocol adapter (compatibility/test harness only).
 //!
-//! The frontend opens a loopback listener and exports `ZCALL_UI_PORT` and
-//! `ZCALL_UI_TOKEN`. The helper authenticates with the token, then exchanges
-//! JSON-lines control messages and length-prefixed binary H.264 frames.
+//! The old JS frontend opened a loopback listener and exported `ZCALL_UI_PORT`
+//! and `ZCALL_UI_TOKEN`. The normal engine path is `SpawnedUiTransport`; this
+//! adapter is selected only when the old integration harness explicitly sets
+//! `ZCALL_UI_PORT`.
 
+#[cfg(test)]
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
+#[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{
-    sync_channel, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError,
-};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+#[cfg(test)]
+use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -34,40 +37,10 @@ pub struct TcpUiTransport {
 }
 
 impl TcpUiTransport {
-    /// Connect using the environment exported by plugins/zcall/window.js.
-    #[must_use]
-    pub fn connect_from_env() -> Option<Self> {
-        let port = match std::env::var("ZCALL_UI_PORT")
-            .ok()
-            .and_then(|value| value.parse::<u16>().ok())
-        {
-            Some(port) if port != 0 => port,
-            _ => {
-                crate::zcall_log!("[zcall-ui] ZCALL_UI_PORT is missing; the frontend listener was not ready before helper startup");
-                return None;
-            }
-        };
-        let token = match std::env::var("ZCALL_UI_TOKEN") {
-            Ok(token) if !token.is_empty() => token,
-            _ => {
-                crate::zcall_log!(
-                    "[zcall-ui] ZCALL_UI_TOKEN is missing; refusing unauthenticated UI transport"
-                );
-                return None;
-            }
-        };
-        match Self::connect_retrying(port, &token) {
-            Ok(transport) => Some(transport),
-            Err(error) => {
-                crate::zcall_log!("[zcall-ui] call UI reconnect worker failed: {error}");
-                None
-            }
-        }
-    }
-
     /// Keep the UI channel alive if Zalo starts the helper before the plugin's
     /// ephemeral loopback listener has finished binding, or if the renderer
     /// reconnects after a temporary socket failure.
+    #[cfg(test)]
     fn connect_retrying(port: u16, token: &str) -> io::Result<Self> {
         let (outbound, outbound_rx) = sync_channel(OUTBOUND_QUEUE);
         let (incoming_tx, action_rx) = sync_channel(OUTBOUND_QUEUE);
@@ -86,8 +59,8 @@ impl TcpUiTransport {
         })
     }
 
-    #[cfg(test)]
-    fn connect_with(port: u16, token: &str) -> io::Result<Self> {
+    /// Explicit legacy TCP endpoint, used only by the old integration harness.
+    pub fn connect_with(port: u16, token: &str) -> io::Result<Self> {
         let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
         let mut stream = TcpStream::connect_timeout(&address.into(), Duration::from_secs(3))?;
         stream.set_nodelay(true)?;
@@ -131,6 +104,7 @@ impl TcpUiTransport {
     }
 }
 
+#[cfg(test)]
 fn connect_ui_stream(
     address: SocketAddrV4,
     port: u16,
@@ -192,6 +166,7 @@ fn connect_ui_stream(
     Some((stream, disconnected))
 }
 
+#[cfg(test)]
 fn reconnect_loop(
     port: u16,
     token: &str,
@@ -272,6 +247,7 @@ fn reconnect_loop(
     }
 }
 
+#[cfg(test)]
 fn enqueue_pending(pending: &mut VecDeque<OutboundMessage>, message: OutboundMessage) {
     match message {
         OutboundMessage::Binary(header, data) => {
@@ -306,6 +282,7 @@ fn enqueue_pending(pending: &mut VecDeque<OutboundMessage>, message: OutboundMes
     }
 }
 
+#[cfg(test)]
 fn reader_loop(stream: TcpStream, incoming: &SyncSender<UiAction>) {
     let mut reader = BufReader::new(stream);
     let mut line = Vec::new();
@@ -352,7 +329,6 @@ fn reader_loop(stream: TcpStream, incoming: &SyncSender<UiAction>) {
     crate::zcall_debug!("[zcall-ui] reader loop ended (malformed={malformed})");
 }
 
-#[cfg(test)]
 fn writer_loop(mut stream: TcpStream, receiver: &Receiver<OutboundMessage>) {
     while let Ok(message) = receiver.recv() {
         let result = match message {

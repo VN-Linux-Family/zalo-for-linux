@@ -50,7 +50,7 @@ const APP_PC_DIST = path.join(APP_DIR, 'pc-dist');
 const APP_NATIVE = path.join(APP_DIR, 'native');
 const APP_NATIVE_LIBS = path.join(APP_NATIVE, 'nativelibs');
 const APP_OCR_DIR = path.join(APP_NATIVE, 'ocr');
-const APP_ZCALL_ASSETS = path.join(APP_DIR, 'zcall-assets');
+const APP_ZCALL_ASSETS = path.join(APP_DIR, 'native', 'zcall', 'assets');
 
 /**
  * Resolve binary file either from ZALO_PREBUILT_DIR or local fallback path.

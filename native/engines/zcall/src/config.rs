@@ -7,6 +7,18 @@
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
+/// Zalo's Electron `userData` directory on Linux, used when the host does not
+/// export `ZALO_USER_DATA_DIR` (the JS plugin no longer does).
+#[must_use]
+pub fn default_user_data_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(dir).join("Zalo"));
+    }
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(|home| PathBuf::from(home).join(".config").join("Zalo"))
+}
+
 const FILE_NAME: &str = "zalocall_config.ini";
 
 const INT_KEYS: &[&str] = &[
@@ -74,7 +86,12 @@ impl CallConfig {
             .filter(|path| !path.is_empty())
             .and_then(|path| Path::new(path).parent())
             .map(Path::to_path_buf)
-            .or_else(|| std::env::var_os("ZALO_USER_DATA_DIR").map(PathBuf::from));
+            .or_else(|| {
+                std::env::var_os("ZALO_USER_DATA_DIR")
+                    .filter(|value| !value.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(default_user_data_dir)
+            });
         base.map_or_else(Self::empty, |base| {
             Self::load_from_path(&base.join(FILE_NAME))
         })

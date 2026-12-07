@@ -397,6 +397,14 @@
     "zcall.groupShareStopped": {
       "vi": "Đã dừng chia sẻ màn hình",
       "en": "Screen sharing stopped"
+    },
+    "zcall.speaker": {
+      "vi": "Loa",
+      "en": "Speaker"
+    },
+    "zcall.microphone": {
+      "vi": "Micro",
+      "en": "Microphone"
     }
   }
 }

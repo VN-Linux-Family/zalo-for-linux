@@ -119,16 +119,6 @@ const languageTransport = registerMainTransport({
         // In-memory snapshot only; refresh native/plugin-owned UI without persisting locale.
         if (plugins && typeof plugins.updateLanguage === 'function') plugins.updateLanguage(locale);
         updateTrayVisibilityMenu();
-        if (zcall && typeof zcall.onLanguageUpdateRequest === 'function') {
-            zcall.onLanguageUpdateRequest({
-                type: 'LANGUAGE_UPDATE_REQUEST',
-                requestId: 'main-zcall-' + Date.now(),
-                locale,
-                previousLocale,
-                source: 'zalo',
-                timestamp: Date.now(),
-            });
-        }
     },
 });
 
@@ -171,7 +161,6 @@ if (process.platform === 'linux') {
 // ---------------------------------------------------------------------------
 
 const plugins = require('./plugins');
-const zcall = require('./plugins/zcall');
 const trayHost = require('./plugins/tray-host');
 // Created with the main window: the screen module is not usable before 'ready'.
 let windowState = null;
@@ -268,7 +257,6 @@ app.on('before-quit', () => {
 // window is closed. The native call engine hangs up a call in progress.
 app.on('will-quit', () => {
     languageTransport.dispose();
-    if (isPrimaryInstance()) zcall.stop();
 });
 
 // Registered before Zalo's bootstrap, so this mutates the shared command line
@@ -353,6 +341,16 @@ app.on('browser-window-created', (_evt, win) => {
 // Ready
 // ---------------------------------------------------------------------------
 
+/** Chromium's PipeWire screen-capture switch; the native zcall UI needs no JavaScript host. */
+function configureZcallCapture(app) {
+    const isWayland = (process.env.XDG_SESSION_TYPE || '').trim().toLowerCase() === 'wayland';
+    if (!isWayland) return;
+    if (!process.env.WAYLAND_DISPLAY) process.env.WAYLAND_DISPLAY = 'wayland-0';
+    const features = app.commandLine.getSwitchValue('enable-features').split(',').filter(Boolean);
+    if (!features.includes('WebRTCPipeWireCapturer')) features.push('WebRTCPipeWireCapturer');
+    app.commandLine.appendSwitch('enable-features', features.join(','));
+}
+
 app.once('ready', () => {
     if (!isPrimaryInstance()) return;
     try {
@@ -386,8 +384,6 @@ app.once('ready', () => {
         onTrayMenuChanged: updateTrayVisibilityMenu,
     });
     updateTrayVisibilityMenu();
-
-    zcall.start({ userDataDir: app.getPath('userData') });
 });
 
 // ---------------------------------------------------------------------------
@@ -412,4 +408,4 @@ function bootstrap() {
 // literal "--" before it and a zalo:// URL. macOS delivers URLs via open-url.
 if (process.platform !== 'darwin') deepLink.prepareArguments(process.argv);
 bootstrap();
-zcall.configure(app); // Chromium switches (PipeWire screen capture on Wayland): after Zalo's own
+configureZcallCapture(app); // Chromium switches (PipeWire screen capture on Wayland): after Zalo's own

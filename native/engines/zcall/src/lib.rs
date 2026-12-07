@@ -6,6 +6,8 @@ pub mod config;
 pub mod crypto;
 pub mod devices;
 pub mod engine;
+#[path = "../ui/mod.rs"]
+pub mod gui;
 pub mod logging;
 pub mod media;
 pub mod protocol;

@@ -1,10 +1,9 @@
 //! Standalone Native Call Engine for Zalo Linux (Rust implementation).
 
+use signal_hook::consts::{SIGINT, SIGTERM};
 use zcall::engine::EngineCore;
 use zcall::protocol::callv2_frame::{format_outgoing_frames, FrameEvent, FrameParser};
-use zcall::ui::TcpUiTransport;
-
-use signal_hook::consts::{SIGINT, SIGTERM};
+use zcall::ui::{SpawnedUiTransport, TcpUiTransport};
 
 use std::collections::VecDeque;
 use std::env;
@@ -19,6 +18,22 @@ use std::time::{Duration, Instant};
 fn zalo_main_js_path() -> PathBuf {
     if let Ok(path) = env::var("ZALO_MAIN_JS") {
         return PathBuf::from(path);
+    }
+    if let Ok(exe) = env::current_exe() {
+        let packaged = exe
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .map(|app| app.join("main-dist/main.js"));
+        if let Some(path) = packaged.filter(|path| path.is_file()) {
+            return path;
+        }
+        if let Some(root) = exe.parent().and_then(Path::parent).and_then(Path::parent) {
+            let dev = root.join("app/main-dist/main.js");
+            if dev.is_file() {
+                return dev;
+            }
+        }
     }
     let base = env::var("ZALO_LINUX_DIR")
         .unwrap_or_else(|_| format!("{}/Zalo-Linux", env::var("HOME").unwrap_or_default()));
@@ -47,10 +62,18 @@ struct RuntimeOptions {
     send_udp: bool,
     is_group: bool,
     verbose: bool,
+    legacy_ui: Option<(u16, String)>,
 }
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.iter().any(|arg| arg == "--ui") {
+        if let Err(error) = zcall::gui::run_from_args(&args) {
+            eprintln!("zcall UI failed: {error}");
+            std::process::exit(2);
+        }
+        return;
+    }
     if handle_early_args(&args) {
         return;
     }
@@ -109,9 +132,11 @@ fn handle_early_args(args: &[String]) -> bool {
 fn parse_runtime_options(args: &[String]) -> RuntimeOptions {
     let mut recv_target = None;
     let mut send_target = None;
-    let mut send_udp = env::var("ZCALL_SEND_UDP").is_ok_and(|value| value == "1");
+    let mut send_udp = env::var("ZCALL_SEND_UDP").map_or(true, |value| value == "1");
     let mut is_group = env::var("ZCALL_GROUP").map_or(true, |value| value != "0");
     let mut verbose = env::var("ZCALL_VERBOSE").is_ok_and(|value| !value.is_empty());
+    let mut ui_port = None;
+    let mut ui_token = None;
 
     let default_dir = env::var("TMPDIR").unwrap_or_else(|_| "/tmp".to_string());
     let default_recv = format!("{}/socketzalorecv2021", default_dir.trim_end_matches('/'));
@@ -136,6 +161,12 @@ fn parse_runtime_options(args: &[String]) -> RuntimeOptions {
         } else if arg == "--verbose" {
             verbose = true;
             index += 1;
+        } else if arg == "--legacy-ui-port" && index + 1 < args.len() {
+            ui_port = args[index + 1].parse::<u16>().ok();
+            index += 2;
+        } else if arg == "--legacy-ui-token" && index + 1 < args.len() {
+            ui_token = Some(args[index + 1].clone());
+            index += 2;
         } else if !arg.starts_with("--") {
             positionals.push(arg.clone());
             index += 1;
@@ -157,11 +188,14 @@ fn parse_runtime_options(args: &[String]) -> RuntimeOptions {
         send_udp,
         is_group,
         verbose,
+        legacy_ui: ui_port.zip(ui_token),
     }
 }
 
 fn setup_log_file() -> Option<File> {
-    let log_dir = env::var("ZCALL_LOG_DIR").ok()?;
+    let log_dir = env::var("ZCALL_LOG_DIR").ok().or_else(|| {
+        zcall::config::default_user_data_dir().map(|dir| dir.to_string_lossy().into_owned())
+    })?;
     let filename = format!("zcall-{}.log", chrono_timestamp_date());
     OpenOptions::new()
         .create(true)
@@ -264,17 +298,16 @@ fn log_runtime_environment(log_file: Option<&File>) {
     );
     log(
         log_file,
-        &format!(
-            "ui transport: port_present={}, token_present={}",
-            present("ZCALL_UI_PORT"),
-            present("ZCALL_UI_TOKEN")
-        ),
+        "ui transport: native re-exec (legacy TCP only by CLI flag)",
     );
 }
 
 fn log_file_path() -> Option<PathBuf> {
     env::var("ZCALL_LOG_DIR")
         .ok()
+        .or_else(|| {
+            zcall::config::default_user_data_dir().map(|dir| dir.to_string_lossy().into_owned())
+        })
         .map(|dir| PathBuf::from(dir).join(format!("zcall-{}.log", chrono_timestamp_date())))
 }
 
@@ -446,6 +479,27 @@ fn engine_exit_reason(
     }
 }
 
+fn create_ui_transport(
+    log_file: Option<&File>,
+    legacy: Option<&(u16, String)>,
+) -> Option<Box<dyn zcall::ui::UiTransport>> {
+    if let Some((port, token)) = legacy {
+        return TcpUiTransport::connect_with(*port, token)
+            .ok()
+            .map(|transport| Box::new(transport) as Box<dyn zcall::ui::UiTransport>);
+    }
+    match SpawnedUiTransport::new() {
+        Ok(transport) => Some(Box::new(transport) as Box<dyn zcall::ui::UiTransport>),
+        Err(error) => {
+            log(
+                log_file,
+                &format!("cannot create in-process UI transport: {error}"),
+            );
+            None
+        }
+    }
+}
+
 fn run_engine(
     options: &RuntimeOptions,
     key: [u8; 16],
@@ -458,8 +512,7 @@ fn run_engine(
 
     let running = Arc::new(AtomicBool::new(true));
     let shutdown = register_shutdown_signals(log_file);
-    let ui = TcpUiTransport::connect_from_env()
-        .map(|transport| Box::new(transport) as Box<dyn zcall::ui::UiTransport>);
+    let ui = create_ui_transport(log_file, options.legacy_ui.as_ref());
     if ui.is_some() {
         log(
             log_file,
