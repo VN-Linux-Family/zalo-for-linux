@@ -105,15 +105,19 @@ impl I18n {
 }
 
 fn message(key: &str) -> Option<(&'static str, &'static str)> {
+    media_message(key).or_else(|| call_message(key))
+}
+
+fn media_message(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
         "self" => ("You", "Bạn"),
         "peerCamOff" => ("Camera is off", "Đã tắt camera"),
         "peerMicOff" => ("Microphone is off", "Đã tắt micro"),
-        "peerSharing" => ("Screen is being shared", "Đang chia sẻ màn hình"),
+        "peerSharing" | "sharing" => ("Screen is being shared", "Đang chia sẻ màn hình"),
         "compact" => ("Minimize", "Thu gọn"),
         "expand" => ("Expand", "Phóng to"),
         "screen" => ("Share screen", "Chia sẻ màn hình"),
-        "stopScreen" => ("Stop screen sharing", "Dừng chia sẻ màn hình"),
+        "stopScreen" | "stopShare" => ("Stop screen sharing", "Dừng chia sẻ màn hình"),
         "screenFailed" => ("Screen sharing failed", "Không thể chia sẻ màn hình"),
         "end" => ("End call", "Kết thúc"),
         "mute" => ("Mute microphone", "Tắt micro"),
@@ -121,7 +125,6 @@ fn message(key: &str) -> Option<(&'static str, &'static str)> {
         "cameraOff" => ("Turn camera off", "Tắt camera"),
         "cameraOn" => ("Turn camera on", "Bật camera"),
         "noCamera" => ("No camera available", "Không có camera"),
-        "sharing" => ("Screen is being shared", "Đang chia sẻ màn hình"),
         "chooseCamera" => ("Choose camera", "Chọn camera"),
         "fullscreen" => ("Full screen (F11)", "Toàn màn hình (F11)"),
         "leaveFullscreen" => ("Exit full screen (Esc)", "Thoát toàn màn hình (Esc)"),
@@ -132,12 +135,15 @@ fn message(key: &str) -> Option<(&'static str, &'static str)> {
         "pin" => ("Click to pin / unpin", "Bấm để ghim / bỏ ghim"),
         "member" => ("Participant", "Thành viên"),
         "calling" => ("Calling…", "Đang gọi…"),
-        "ringing" => ("Ringing…", "Đang đổ chuông…"),
+        "ringing" | "groupRinging" => ("Ringing…", "Đang đổ chuông…"),
         "busy" => ("Busy", "Bận"),
         "declined" => ("Declined", "Từ chối"),
         "notPickup" => ("No answer", "Không nhấc máy"),
         "notRingring" => ("Could not ring", "Không đổ chuông được"),
-        "disconnected" => ("Disconnected from the calling service", "Mất kết nối với bộ gọi điện"),
+        "disconnected" => (
+            "Disconnected from the calling service",
+            "Mất kết nối với bộ gọi điện",
+        ),
         "addMember" => ("Add participant", "Thêm thành viên"),
         "muteMember" => ("Mute participant", "Tắt tiếng thành viên"),
         "unmuteMember" => ("Unmute participant", "Bật tiếng thành viên"),
@@ -154,7 +160,16 @@ fn message(key: &str) -> Option<(&'static str, &'static str)> {
         "micAutoGain" => ("Auto-adjust volume", "Tự động chỉnh âm lượng"),
         "micModeAuto" => ("Auto", "Tự động"),
         "micModeManual" => ("Manual", "Thủ công"),
-        "micHint" => ("Speak at a normal level: the meter should not reach red.", "Nói to bình thường: vạch không nên chạm đỏ."),
+        "micHint" => (
+            "Speak at a normal level: the meter should not reach red.",
+            "Nói to bình thường: vạch không nên chạm đỏ.",
+        ),
+        _ => return None,
+    })
+}
+
+fn call_message(key: &str) -> Option<(&'static str, &'static str)> {
+    Some(match key {
         "incoming" => ("Incoming call", "Cuộc gọi đến"),
         "incomingVideo" => ("Incoming video call", "Cuộc gọi video đến"),
         "answer" => ("Answer", "Trả lời"),
@@ -185,7 +200,6 @@ fn message(key: &str) -> Option<(&'static str, &'static str)> {
         "groupNoAnswer" => ("No one answered", "Không ai trả lời"),
         "groupCancelled" => ("Group call cancelled", "Đã huỷ cuộc gọi nhóm"),
         "groupCalling" => ("Calling group…", "Đang gọi nhóm…"),
-        "groupRinging" => ("Ringing…", "Đang đổ chuông…"),
         "groupWaitingOthers" => ("Waiting for others…", "Đang chờ người khác…"),
         "groupParticipants" => ("{count} people: You, {names}", "{count} người: Bạn, {names}"),
         "incomingGroupInvite" => ("{inviter} invited you to a group call", "{inviter} mời bạn vào cuộc gọi nhóm"),
@@ -203,7 +217,6 @@ fn message(key: &str) -> Option<(&'static str, &'static str)> {
         "unstableConnection" => ("Your connection is unstable", "Kết nối không ổn định"),
         "poorConnection" => ("Call ended due to poor connection", "Cuộc gọi kết thúc do kết nối kém"),
         "groupFull" => ("The room is full", "Phòng đã đủ người"),
-        "stopShare" => ("Stop screen sharing", "Dừng chia sẻ màn hình"),
         "groupShareStopped" => ("Screen sharing stopped", "Đã dừng chia sẻ màn hình"),
         "speaker" => ("Speaker", "Loa"),
         "microphone" => ("Microphone", "Micro"),

@@ -3,7 +3,7 @@
 //!
 //! Every line has the same shape: `<unix>.<ms> [zcall] <area> <event>`.
 //! Verbosity is fixed at `debug` so a call log keeps the full transport and
-//! device trace, as ZaloCall's own log does.
+//! device trace, as `ZaloCall`'s own log does.
 use std::fmt;
 use std::fs::File;
 use std::io::Write;

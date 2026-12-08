@@ -54,9 +54,7 @@ fn selected_audio_node_matches_name_serial_or_global_id_and_class() {
             .id,
         12
     );
-    assert!(
-        selected_audio_global(&globals, Some("speaker.usb"), "Audio/Source", None).is_err()
-    );
+    assert!(selected_audio_global(&globals, Some("speaker.usb"), "Audio/Source", None).is_err());
     assert!(selected_audio_global(&globals, Some("missing"), "Audio/Sink", None).is_err());
 }
 
@@ -260,8 +258,8 @@ fn native_pipewire_playback_accepts_silence() {
 #[test]
 #[ignore = "requires a live PipeWire session; changes and restores output sink controls"]
 fn native_pipewire_sink_volume_and_mute_are_applied_and_restored() {
-    let before = super::pipewire_get_sink_info(None)
-        .expect("read default PipeWire output sink controls");
+    let before =
+        super::pipewire_get_sink_info(None).expect("read default PipeWire output sink controls");
     let exercise = || -> Result<(u8, bool), String> {
         let changed_volume = if before.pct >= 90 { 70 } else { 95 };
         super::pipewire_set_sink_volume(None, changed_volume)?;
@@ -283,8 +281,7 @@ fn native_pipewire_sink_volume_and_mute_are_applied_and_restored() {
     restore_mute.expect("restore original PipeWire sink mute");
     assert_eq!(changed_volume, if before.pct >= 90 { 70 } else { 95 });
     assert_eq!(changed_mute, !before.muted);
-    let after =
-        super::pipewire_get_sink_info(None).expect("read restored PipeWire sink controls");
+    let after = super::pipewire_get_sink_info(None).expect("read restored PipeWire sink controls");
     assert_eq!(after.pct, before.pct);
     assert_eq!(after.muted, before.muted);
 }
@@ -316,8 +313,8 @@ fn native_pipewire_source_controls_track_external_changes() {
 #[test]
 #[ignore = "requires a live PipeWire session; changes and restores microphone controls"]
 fn native_pipewire_microphone_volume_and_mute_are_applied_and_restored() {
-    let before = super::pipewire_get_source_info(None)
-        .expect("read default PipeWire microphone controls");
+    let before =
+        super::pipewire_get_source_info(None).expect("read default PipeWire microphone controls");
     let exercise = || -> Result<(u8, bool), String> {
         let changed_volume = if before.pct >= 90 { 70 } else { 95 };
         super::pipewire_set_source_volume(None, changed_volume)?;

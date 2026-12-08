@@ -111,11 +111,16 @@ struct UiFlags {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct InputFlags {
-    local_hidden: bool,
+struct CallEnd {
     closing: bool,
     close_sent: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct InputFlags {
+    local_hidden: bool,
     push_to_talk: bool,
+    end: CallEnd,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -393,7 +398,7 @@ impl App {
         self.update_timer();
         self.update_toasts();
         self.handle_keyboard(ctx);
-        if ctx.input(|input| input.viewport().close_requested()) && !self.input_flags.closing {
+        if ctx.input(|input| input.viewport().close_requested()) && !self.input_flags.end.closing {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if self.dialog.is_some() {
                 self.dialog = None;
@@ -582,8 +587,8 @@ impl App {
         } else {
             self.connection.notice_mode = false;
             self.shake_until = None;
-            if !self.input_flags.close_sent {
-                self.input_flags.closing = false;
+            if !self.input_flags.end.close_sent {
+                self.input_flags.end.closing = false;
             }
             self.input_flags.local_hidden = false;
             if previous == Phase::Incoming {
@@ -819,11 +824,11 @@ impl App {
     /// The engine finished teardown: let the ended surface paint one frame,
     /// then close. No timers, no artificial delay.
     fn close_now(&mut self, ctx: &egui::Context) {
-        if self.input_flags.close_sent {
+        if self.input_flags.end.close_sent {
             return;
         }
-        self.input_flags.close_sent = true;
-        self.input_flags.closing = true;
+        self.input_flags.end.close_sent = true;
+        self.input_flags.end.closing = true;
         // Paint the final ended surface once, then close at the next frame.
         self.close_queued = true;
         ctx.request_repaint();
@@ -832,7 +837,7 @@ impl App {
     /// Local End/Reject/close: show the ended surface immediately and wait for
     /// the engine's `close` instead of guessing how long teardown takes.
     fn mark_ending(&mut self, ctx: &egui::Context) {
-        self.input_flags.closing = true;
+        self.input_flags.end.closing = true;
         if !self.state.is_ended() {
             self.state.phase = Phase::Ended;
             self.state.status_code = "ended".into();
@@ -1237,7 +1242,7 @@ struct Control {
 
 impl App {
     fn input_enabled(&self) -> bool {
-        self.menu.is_none() && self.dialog.is_none() && !self.input_flags.closing
+        self.menu.is_none() && self.dialog.is_none() && !self.input_flags.end.closing
     }
 
     fn control(&self, ui: &egui::Ui, spec: Control, input: bool) -> egui::Response {
@@ -1608,10 +1613,9 @@ impl App {
             || self.state.local.camera_on
     }
 
-    fn draw_bar_right(&mut self, ctx: &egui::Context, _ui: &egui::Ui, rect: Rect) {
+    fn draw_bar_right(&mut self, ctx: &egui::Context, ui: &egui::Ui, rect: Rect) {
         let pos = layout::bar_button_pos(rect.width(), rect.height());
         let size = layout::tool_size(rect.width());
-        let ui = _ui;
         let input = self.input_enabled();
         let connected = self.state.is_connected();
         let video_ui = self.state.flags.group || self.local_video_visible();

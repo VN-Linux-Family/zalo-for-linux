@@ -79,7 +79,7 @@ fn main() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let log_dir = setup_log_dir();
-    let log_file = setup_log_file(&log_dir);
+    let log_file = setup_log_file(log_dir.as_deref());
     zcall::logging::init(log_file.as_ref().and_then(|file| file.try_clone().ok()));
     if let Some(dir) = log_dir.as_ref() {
         zcall::logging::set_dir(dir.clone());
@@ -106,7 +106,7 @@ fn main() {
                 send_stream,
                 engine_log.as_ref(),
                 Box::new(transport),
-                engine_stop,
+                &engine_stop,
             );
             // Electron owns the helper lifecycle: its socket EOF ends us.
             std::process::exit(0);
@@ -158,8 +158,8 @@ fn setup_log_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
-fn setup_log_file(dir: &Option<PathBuf>) -> Option<File> {
-    let dir = dir.as_ref()?;
+fn setup_log_file(dir: Option<&Path>) -> Option<File> {
+    let dir = dir?;
     let filename = format!("zcall-{}.log", chrono_timestamp_date());
     std::fs::OpenOptions::new()
         .create(true)
@@ -409,7 +409,7 @@ fn run_engine(
     send_stream: UnixStream,
     log_file: Option<&File>,
     ui: Box<dyn zcall::ui::UiTransport>,
-    ui_closed: Arc<AtomicBool>,
+    ui_closed: &Arc<AtomicBool>,
 ) {
     set_nonblocking(&recv_stream, log_file, "recv");
     set_nonblocking(&send_stream, log_file, "send");
@@ -464,7 +464,7 @@ fn run_engine(
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    let exit_reason = engine_exit_reason(&running, &shutdown, &ui_closed, &engine);
+    let exit_reason = engine_exit_reason(&running, &shutdown, ui_closed, &engine);
     log(
         log_file,
         &format!("engine loop ending: reason={exit_reason}"),

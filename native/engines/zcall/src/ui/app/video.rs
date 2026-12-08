@@ -1,6 +1,9 @@
 //! Video, group and compact call surfaces.
 
-use super::*;
+use super::{
+    fit_rect, layout, paint, pos2, theme, vec2, Action, App, ButtonStyle, Color32, Control,
+    GroupLayout, Icon, Id, Rect, Sense, Stroke, StrokeKind,
+};
 
 impl App {
     pub(super) fn draw_compact(&mut self, _ctx: &egui::Context, ui: &egui::Ui, rect: Rect) {
@@ -217,42 +220,8 @@ impl App {
         let _ = ctx;
     }
 
-    fn draw_self_pip(&mut self, ctx: &egui::Context, ui: &egui::Ui, rect: Rect) {
+    fn paint_self_pip(&mut self, ui: &egui::Ui, pip: Rect) {
         let painter = ui.painter();
-        let width = (rect.width() / 6.0).max(170.0);
-        let pip = Rect::from_min_size(
-            pos2(rect.right() - width - 16.0, rect.top() + 16.0),
-            vec2(width, width * 9.0 / 16.0),
-        );
-        if self.input_flags.local_hidden {
-            let show = Rect::from_min_size(
-                pos2(rect.right() - 32.0, rect.top() + 18.0),
-                vec2(24.0, 24.0),
-            );
-            if self
-                .control(
-                    ui,
-                    Control {
-                        rect: show,
-                        id: 0x1101,
-                        icon: Icon::Expand,
-                        enabled: true,
-                        active: false,
-                        style: ButtonStyle::bordered(
-                            theme::C15,
-                            theme::R2,
-                            theme::C7,
-                            Color32::TRANSPARENT,
-                        ),
-                    },
-                    self.input_enabled(),
-                )
-                .clicked()
-            {
-                self.input_flags.local_hidden = false;
-            }
-            return;
-        }
         painter.rect_filled(pip, egui::CornerRadius::same(8), theme::C2);
         if let Some(texture) = self.texture(true, 0) {
             let [tw, th] = texture.resolution();
@@ -296,6 +265,44 @@ impl App {
             Stroke::new(1.0, theme::C18),
             StrokeKind::Inside,
         );
+    }
+
+    fn draw_self_pip(&mut self, ctx: &egui::Context, ui: &egui::Ui, rect: Rect) {
+        let width = (rect.width() / 6.0).max(170.0);
+        let pip = Rect::from_min_size(
+            pos2(rect.right() - width - 16.0, rect.top() + 16.0),
+            vec2(width, width * 9.0 / 16.0),
+        );
+        if self.input_flags.local_hidden {
+            let show = Rect::from_min_size(
+                pos2(rect.right() - 32.0, rect.top() + 18.0),
+                vec2(24.0, 24.0),
+            );
+            if self
+                .control(
+                    ui,
+                    Control {
+                        rect: show,
+                        id: 0x1101,
+                        icon: Icon::Expand,
+                        enabled: true,
+                        active: false,
+                        style: ButtonStyle::bordered(
+                            theme::C15,
+                            theme::R2,
+                            theme::C7,
+                            Color32::TRANSPARENT,
+                        ),
+                    },
+                    self.input_enabled(),
+                )
+                .clicked()
+            {
+                self.input_flags.local_hidden = false;
+            }
+            return;
+        }
+        self.paint_self_pip(ui, pip);
         let hide = Rect::from_min_size(pos2(pip.right() - 24.0, pip.top() + 0.0), vec2(24.0, 24.0));
         if self
             .control(

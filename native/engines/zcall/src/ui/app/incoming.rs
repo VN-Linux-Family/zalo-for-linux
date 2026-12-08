@@ -1,6 +1,9 @@
 //! Incoming-call notice window.
 
-use super::*;
+use super::{
+    paint, pos2, theme, vec2, Action, App, ButtonStyle, Color32, Control, Icon, Id, Instant,
+    MenuKind, Rect, Sense, Stroke, StrokeKind,
+};
 
 impl App {
     pub(super) fn draw_incoming(&mut self, _ctx: &egui::Context, ui: &egui::Ui, rect: Rect) {
@@ -138,7 +141,7 @@ impl App {
                     rect: reject_rect,
                     id: 0x1003,
                     icon: Icon::End,
-                    enabled: !self.input_flags.closing,
+                    enabled: !self.input_flags.end.closing,
                     active: false,
                     style: ButtonStyle::filled(theme::C9, theme::R4, theme::C7),
                 },
@@ -173,7 +176,7 @@ impl App {
                     } else {
                         Icon::AcceptAudio
                     },
-                    enabled: !self.input_flags.closing,
+                    enabled: !self.input_flags.end.closing,
                     active: false,
                     style: ButtonStyle::filled(theme::C11, theme::R4, theme::C7),
                 },
@@ -195,7 +198,7 @@ impl App {
                         rect: video_rect,
                         id: 0x1005,
                         icon: Icon::AcceptVideo,
-                        enabled: !self.input_flags.closing,
+                        enabled: !self.input_flags.end.closing,
                         active: false,
                         style: ButtonStyle::filled(theme::C11, theme::R4, theme::C7),
                     },

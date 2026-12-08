@@ -1,6 +1,9 @@
 //! Voice-call window.
 
-use super::*;
+use super::{
+    paint, pos2, theme, vec2, Action, App, ButtonStyle, Color32, Control, Icon, MenuKind, Rect,
+    Stroke, StrokeKind,
+};
 
 impl App {
     pub(super) fn draw_voice(&mut self, ctx: &egui::Context, ui: &egui::Ui, rect: Rect) {
@@ -87,7 +90,7 @@ impl App {
         self.draw_labels(ui.painter(), rect, y);
     }
 
-    fn draw_voice_media_buttons(&mut self, ui: &egui::Ui, rect: Rect, y: f32, input: bool) {
+    fn paint_media_pills(ui: &egui::Ui, rect: Rect, y: f32) {
         let painter = ui.painter();
         for x in [100.0, 308.0] {
             let pill = Rect::from_min_size(pos2(rect.left() + x, y), vec2(80.0, 40.0));
@@ -103,6 +106,10 @@ impl App {
                 StrokeKind::Inside,
             );
         }
+    }
+
+    fn draw_voice_media_buttons(&mut self, ui: &egui::Ui, rect: Rect, y: f32, input: bool) {
+        Self::paint_media_pills(ui, rect, y);
         let speaker = Rect::from_min_size(pos2(rect.left() + 100.0, y), vec2(40.0, 40.0));
         if self
             .control(

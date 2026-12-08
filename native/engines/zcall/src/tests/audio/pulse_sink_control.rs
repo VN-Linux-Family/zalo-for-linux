@@ -1,4 +1,3 @@
-
 #[test]
 #[ignore = "requires a live PulseAudio-compatible server; changes and restores output sink controls"]
 fn pulse_sink_volume_and_mute_are_applied_and_restored() {
@@ -23,8 +22,7 @@ fn pulse_sink_volume_and_mute_are_applied_and_restored() {
     restore_mute.expect("restore original PulseAudio sink mute");
     assert_eq!(changed_volume, if before.pct >= 90 { 70 } else { 95 });
     assert_eq!(changed_mute, !before.muted);
-    let after =
-        super::pulse_get_sink_info(None).expect("read restored PulseAudio sink controls");
+    let after = super::pulse_get_sink_info(None).expect("read restored PulseAudio sink controls");
     assert_eq!(after.pct, before.pct);
     assert_eq!(after.muted, before.muted);
 }
