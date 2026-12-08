@@ -22,5 +22,3 @@ libgles-dev
 libfontconfig1-dev
 libxkbcommon-dev
 libxkbcommon-x11-dev
-alsa-base 
-alsa-utils
