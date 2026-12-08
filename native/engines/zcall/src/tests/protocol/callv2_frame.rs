@@ -33,7 +33,7 @@ fn a_large_frame_is_one_dollar_segment_like_electron_expects() {
     let value = serde_json::json!({"payload":"x".repeat(5000)});
     let wire = format_outgoing_frames(&value, &key);
     assert_eq!(
-        wire.iter().filter(|byte| **byte == b'$').count(),
+        bytecount::count(&wire, b'$'),
         1,
         "Electron decrypts each `$` segment directly; never split a message"
     );
@@ -72,7 +72,7 @@ fn chunked_electron_frame_is_reassembled_before_decrypting() {
     let hex = std::str::from_utf8(&wire[..wire.len() - 1]).unwrap();
     assert!(hex.len() > 4000, "fixture must span several chunks");
     let chunked = electron_build_list_msgs(hex, 77);
-    assert!(chunked.iter().filter(|byte| **byte == b'$').count() > 1);
+    assert!(bytecount::count(&chunked, b'$') > 1);
 
     let mut parser = FrameParser::new(key);
     let mut events = Vec::new();

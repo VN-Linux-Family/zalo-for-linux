@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 bytemuck = "1.25.2"
+bytecount = "0.6"
 signal-hook = "0.3.18"
 rusty-opus = "1.2.1"
 sonora = "0.3.0"

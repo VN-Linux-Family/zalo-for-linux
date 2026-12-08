@@ -422,6 +422,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "bytecount"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "175812e0be2bccb6abe50bb8d566126198344f707e304f45c648fd8f2cc0365e"
+
+[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5685,6 +5691,7 @@ version = "0.1.0"
 dependencies = [
  "aes 0.8.4",
  "ashpd",
+ "bytecount",
  "bytemuck",
  "cbc 0.1.2",
  "eframe",
