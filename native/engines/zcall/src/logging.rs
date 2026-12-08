@@ -2,41 +2,27 @@
 //! all write to the same append-only native-engine log.
 //!
 //! Every line has the same shape: `<unix>.<ms> [zcall] <area> <event>`.
-//! `ZCALL_LOG_LEVEL` selects the verbosity (`off`, `info`, `debug`, `trace`).
-//! `ZCALL_VERBOSE` without a level implies `debug`; the default is `debug` so
-//! a call log keeps the full transport/device trace.
+//! Verbosity is fixed at `debug` so a call log keeps the full transport and
+//! device trace, as ZaloCall's own log does.
 use std::fmt;
 use std::fs::File;
 use std::io::Write;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static LOG_FILE: OnceLock<Mutex<Option<File>>> = OnceLock::new();
-static LEVEL: LazyLock<u8> = LazyLock::new(configured_level);
+static LOG_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+const LEVEL: u8 = LEVEL_DEBUG;
 
 const LEVEL_OFF: u8 = 0;
 const LEVEL_INFO: u8 = 3;
 const LEVEL_DEBUG: u8 = 4;
 const LEVEL_TRACE: u8 = 5;
 
-fn configured_level() -> u8 {
-    if let Ok(value) = std::env::var("ZCALL_LOG_LEVEL") {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "off" | "none" | "silent" => return LEVEL_OFF,
-            "info" => return LEVEL_INFO,
-            "debug" => return LEVEL_DEBUG,
-            "trace" => return LEVEL_TRACE,
-            _ => {}
-        }
-    }
-    // Debug is the default; a set ZCALL_VERBOSE only documents intent.
-    LEVEL_DEBUG
-}
-
 /// Human-readable current level, for startup logging.
 #[must_use]
 pub fn level_name() -> &'static str {
-    match *LEVEL {
+    match LEVEL {
         LEVEL_OFF => "off",
         LEVEL_DEBUG => "debug",
         LEVEL_TRACE => "trace",
@@ -46,12 +32,12 @@ pub fn level_name() -> &'static str {
 
 #[must_use]
 pub fn debug_enabled() -> bool {
-    *LEVEL >= LEVEL_DEBUG
+    LEVEL >= LEVEL_DEBUG
 }
 
 #[must_use]
 pub fn trace_enabled() -> bool {
-    *LEVEL >= LEVEL_TRACE
+    LEVEL >= LEVEL_TRACE
 }
 
 /// Stable, non-reversible short fingerprint for an identifier (account ID,
@@ -122,8 +108,18 @@ pub fn init(file: Option<File>) {
     }
 }
 
+/// Directory the call log lives in; also holds small engine state files.
+pub fn set_dir(dir: std::path::PathBuf) {
+    let _ = LOG_DIR.set(dir);
+}
+
+#[must_use]
+pub fn dir() -> Option<&'static std::path::Path> {
+    LOG_DIR.get().map(std::path::PathBuf::as_path)
+}
+
 pub fn log(message: fmt::Arguments<'_>) {
-    if *LEVEL >= LEVEL_INFO {
+    if LEVEL >= LEVEL_INFO {
         write_line(None, message);
     }
 }
@@ -135,7 +131,7 @@ pub fn debug(message: fmt::Arguments<'_>) {
     }
 }
 
-/// Per-packet / per-frame data. Only enabled at `ZCALL_LOG_LEVEL=trace`.
+/// Per-packet / per-frame data, kept out of the default call log.
 pub fn trace(message: fmt::Arguments<'_>) {
     if trace_enabled() {
         write_line(Some("trace"), message);

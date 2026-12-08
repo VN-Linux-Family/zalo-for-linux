@@ -4,7 +4,6 @@ use super::backend::{
     pulse_get_source_info, pulse_normalize_own_stream, set_source_mute, set_source_volume,
 };
 use super::leveler::MicLeveler;
-use std::env;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -121,7 +120,7 @@ pub struct ClipGuard {
 
 impl ClipGuard {
     pub fn new(device: Option<String>, current_vol: Arc<AtomicU8>) -> Self {
-        let enabled = env::var("ZCALL_MIC_AGC").map_or(true, |v| v != "0");
+        let enabled = true;
         let past = std::time::Instant::now()
             .checked_sub(std::time::Duration::from_secs(10))
             .unwrap();

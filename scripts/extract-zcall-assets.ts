@@ -28,7 +28,7 @@ const logger = require('./utils/logger');
 const { TEMP_DIR, APP_PC_DIST, APP_ZCALL_ASSETS } = require('./utils/paths');
 const SYMBOL = '__Z30qInitResources_ZaloCallWindowsv';
 
-// What plugins/zcall/ui uses: the build fails if one is missing.
+// What the Rust call UI loads: the build fails if one is missing.
 const REQUIRED = [
     'icon2/resources/offical-v2/endcall.png',
     'icon2/resources/offical-v2/accept_audiocall.png',

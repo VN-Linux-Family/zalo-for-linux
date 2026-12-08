@@ -3,11 +3,11 @@
 use signal_hook::consts::{SIGINT, SIGTERM};
 use zcall::engine::EngineCore;
 use zcall::protocol::callv2_frame::{format_outgoing_frames, FrameEvent, FrameParser};
-use zcall::ui::{SpawnedUiTransport, TcpUiTransport};
+use zcall::ui::{channel, Locale, Outbound, WindowKind};
 
 use std::collections::VecDeque;
 use std::env;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -16,9 +16,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn zalo_main_js_path() -> PathBuf {
-    if let Ok(path) = env::var("ZALO_MAIN_JS") {
-        return PathBuf::from(path);
-    }
     if let Ok(exe) = env::current_exe() {
         let packaged = exe
             .parent()
@@ -35,8 +32,7 @@ fn zalo_main_js_path() -> PathBuf {
             }
         }
     }
-    let base = env::var("ZALO_LINUX_DIR")
-        .unwrap_or_else(|_| format!("{}/Zalo-Linux", env::var("HOME").unwrap_or_default()));
+    let base = format!("{}/Zalo-Linux", env::var("HOME").unwrap_or_default());
     PathBuf::from(base).join("app/main-dist/main.js")
 }
 
@@ -59,31 +55,35 @@ fn load_callv2_key(main_js: &Path) -> Result<[u8; 16], String> {
 struct RuntimeOptions {
     recv_path: String,
     send_path: String,
-    send_udp: bool,
-    is_group: bool,
-    verbose: bool,
-    legacy_ui: Option<(u16, String)>,
 }
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.iter().any(|arg| arg == "--ui") {
-        if let Err(error) = zcall::gui::run_from_args(&args) {
-            eprintln!("zcall UI failed: {error}");
-            std::process::exit(2);
-        }
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == "--version" || arg == "-V")
+    {
+        println!("zcall {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    if handle_early_args(&args) {
-        return;
-    }
+    let (Some(recv_path), Some(send_path)) = (args.get(1), args.get(2)) else {
+        eprintln!("zcall: expected <recv-socket> <send-socket>");
+        std::process::exit(2);
+    };
+    let options = RuntimeOptions {
+        recv_path: recv_path.clone(),
+        send_path: send_path.clone(),
+    };
 
-    let options = parse_runtime_options(&args);
-    if options.verbose {
-        env::set_var("ZCALL_LOG_LEVEL", "debug");
-    }
-    let log_file = setup_log_file();
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let log_dir = setup_log_dir();
+    let log_file = setup_log_file(&log_dir);
     zcall::logging::init(log_file.as_ref().and_then(|file| file.try_clone().ok()));
+    if let Some(dir) = log_dir.as_ref() {
+        zcall::logging::set_dir(dir.clone());
+    }
     log_startup(log_file.as_ref(), &options);
     log_process_environment(log_file.as_ref(), &args);
     log_runtime_environment(log_file.as_ref());
@@ -93,119 +93,82 @@ fn main() {
     let recv_stream = connect_socket(&options.recv_path, "recv", log_file.as_ref());
     let send_stream = connect_socket(&options.send_path, "send", log_file.as_ref());
 
-    run_engine(&options, key, recv_stream, send_stream, log_file.as_ref());
-}
+    let (transport, mut inbox) = channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let engine_stop = Arc::clone(&stop);
+    let engine_log = log_file.and_then(|file| file.try_clone().ok());
+    let engine = std::thread::Builder::new()
+        .name("zcall-engine".into())
+        .spawn(move || {
+            run_engine(
+                key,
+                recv_stream,
+                send_stream,
+                engine_log.as_ref(),
+                Box::new(transport),
+                engine_stop,
+            );
+            // Electron owns the helper lifecycle: its socket EOF ends us.
+            std::process::exit(0);
+        })
+        .expect("spawn zcall engine thread");
 
-fn handle_early_args(args: &[String]) -> bool {
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("zcall - native Zalo call signaling/media engine");
-        println!("Usage: zcall [--recv PATH] [--send PATH] [--send-udp] [--group] [--verbose]");
-        println!("       zcall --check");
-        println!("Logging: ZCALL_LOG_DIR=<dir> writes zcall-YYYYMMDD.log;");
-        println!("         ZCALL_LOG_LEVEL=off|info|debug|trace (default debug).");
-        println!("         Tokens, keys, session/account IDs and raw payloads are redacted.");
-        return true;
-    }
-    if args.iter().any(|arg| arg == "--version" || arg == "-V") {
-        println!("zcall {}", env!("CARGO_PKG_VERSION"));
-        return true;
-    }
-    if args.iter().any(|arg| arg == "--check") {
-        let main_js = zalo_main_js_path();
-        match load_callv2_key(&main_js) {
-            Ok(_) => {
-                println!(
-                    "zcall preflight OK; call-v2 transport key loaded from {}",
-                    main_js.display()
-                );
-                return true;
+    // No window at application start: wait for the first call state, exactly
+    // like ZaloCall opens its surface only when a call exists.
+    let mut backlog = Vec::new();
+    let mut kind = loop {
+        match inbox.recv_blocking() {
+            Some(Outbound::Json(value)) => {
+                let is_state = value.get("type").and_then(|v| v.as_str()) == Some("state");
+                let window = is_state.then(|| WindowKind::from_state(&value));
+                backlog.push(Outbound::Json(value));
+                if let Some(window) = window {
+                    break window;
+                }
             }
-            Err(error) => {
-                eprintln!("zcall preflight failed: {error}");
-                std::process::exit(2);
+            Some(Outbound::Video { .. }) => {}
+            None => {
+                stop.store(true, Ordering::Relaxed);
+                let _ = engine.join();
+                return;
             }
         }
-    }
-    false
-}
-
-fn parse_runtime_options(args: &[String]) -> RuntimeOptions {
-    let mut recv_target = None;
-    let mut send_target = None;
-    let mut send_udp = env::var("ZCALL_SEND_UDP").map_or(true, |value| value == "1");
-    let mut is_group = env::var("ZCALL_GROUP").map_or(true, |value| value != "0");
-    let mut verbose = env::var("ZCALL_VERBOSE").is_ok_and(|value| !value.is_empty());
-    let mut ui_port = None;
-    let mut ui_token = None;
-
-    let default_dir = env::var("TMPDIR").unwrap_or_else(|_| "/tmp".to_string());
-    let default_recv = format!("{}/socketzalorecv2021", default_dir.trim_end_matches('/'));
-    let default_send = format!("{}/socketzalosend2021", default_dir.trim_end_matches('/'));
-
-    let mut index = 1;
-    let mut positionals = Vec::new();
-    while index < args.len() {
-        let arg = &args[index];
-        if arg == "--recv" && index + 1 < args.len() {
-            recv_target = Some(args[index + 1].clone());
-            index += 2;
-        } else if arg == "--send" && index + 1 < args.len() {
-            send_target = Some(args[index + 1].clone());
-            index += 2;
-        } else if arg == "--send-udp" {
-            send_udp = true;
-            index += 1;
-        } else if arg == "--group" {
-            is_group = true;
-            index += 1;
-        } else if arg == "--verbose" {
-            verbose = true;
-            index += 1;
-        } else if arg == "--legacy-ui-port" && index + 1 < args.len() {
-            ui_port = args[index + 1].parse::<u16>().ok();
-            index += 2;
-        } else if arg == "--legacy-ui-token" && index + 1 < args.len() {
-            ui_token = Some(args[index + 1].clone());
-            index += 2;
-        } else if !arg.starts_with("--") {
-            positionals.push(arg.clone());
-            index += 1;
-        } else {
-            index += 1;
+    };
+    // If the call advanced before the window existed (for example the user
+    // accepted while the helper was still starting), open the latest surface.
+    while let Some(message) = inbox.try_recv() {
+        if let Outbound::Json(value) = message {
+            if value.get("type").and_then(|v| v.as_str()) == Some("state") {
+                kind = WindowKind::from_state(&value);
+            }
+            backlog.push(Outbound::Json(value));
         }
     }
-
-    let recv_path = recv_target
-        .or_else(|| positionals.first().cloned())
-        .unwrap_or(default_recv);
-    let send_path = send_target
-        .or_else(|| positionals.get(1).cloned())
-        .unwrap_or(default_send);
-
-    RuntimeOptions {
-        recv_path,
-        send_path,
-        send_udp,
-        is_group,
-        verbose,
-        legacy_ui: ui_port.zip(ui_token),
+    let locale = Locale::parse("vi");
+    if let Err(error) = zcall::ui::run(inbox, backlog, kind, locale) {
+        log(None, &format!("call UI failed: {error}"));
     }
+    stop.store(true, Ordering::Relaxed);
+    let _ = engine.join();
 }
 
-fn setup_log_file() -> Option<File> {
-    let log_dir = env::var("ZCALL_LOG_DIR").ok().or_else(|| {
-        zcall::config::default_user_data_dir().map(|dir| dir.to_string_lossy().into_owned())
-    })?;
+fn setup_log_dir() -> Option<PathBuf> {
+    let dir = zcall::config::default_data_dir()?;
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir)
+}
+
+fn setup_log_file(dir: &Option<PathBuf>) -> Option<File> {
+    let dir = dir.as_ref()?;
     let filename = format!("zcall-{}.log", chrono_timestamp_date());
-    OpenOptions::new()
+    std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(PathBuf::from(log_dir).join(filename))
+        .open(dir.join(filename))
         .ok()
 }
 
 fn log_startup(log_file: Option<&File>, options: &RuntimeOptions) {
-    let log_path = log_file_path();
     log(
         log_file,
         &format!(
@@ -225,12 +188,9 @@ fn log_startup(log_file: Option<&File>, options: &RuntimeOptions) {
     log(
         log_file,
         &format!(
-            "engine options: send_udp={}, group={}, verbose={}, log_level={}, log_file={}",
-            options.send_udp,
-            options.is_group,
-            options.verbose,
+            "engine options: log_level={}, log_file={}",
             zcall::logging::level_name(),
-            if log_path.is_some() {
+            if log_file.is_some() {
                 "enabled"
             } else {
                 "stderr-only"
@@ -254,11 +214,7 @@ fn log_process_environment(log_file: Option<&File>, args: &[String]) {
     log(log_file, &format!("argv: {redacted_args:?}"));
     log(
         log_file,
-        &format!(
-            "log mode: level={}, env={:?}",
-            zcall::logging::level_name(),
-            env::var("ZCALL_LOG_LEVEL").ok()
-        ),
+        &format!("log mode: level={}", zcall::logging::level_name()),
     );
 }
 
@@ -278,37 +234,8 @@ fn log_runtime_environment(log_file: Option<&File>) {
     );
     log(
         log_file,
-        &format!(
-            "runtime env: zalo_main_js_present={}, zalo_linux_dir_present={}, user_data_dir_present={}",
-            present("ZALO_MAIN_JS"),
-            present("ZALO_LINUX_DIR"),
-            present("ZALO_USER_DATA_DIR")
-        ),
+        "ui transport: in-process channels (egui on the main thread)",
     );
-    log(
-        log_file,
-        &format!(
-            "runtime switches: media={:?}, send_udp={:?}, group={:?}, verbose={:?}, log_dir_present={}",
-            value("ZCALL_MEDIA"),
-            value("ZCALL_SEND_UDP"),
-            value("ZCALL_GROUP"),
-            value("ZCALL_VERBOSE"),
-            present("ZCALL_LOG_DIR")
-        ),
-    );
-    log(
-        log_file,
-        "ui transport: native re-exec (legacy TCP only by CLI flag)",
-    );
-}
-
-fn log_file_path() -> Option<PathBuf> {
-    env::var("ZCALL_LOG_DIR")
-        .ok()
-        .or_else(|| {
-            zcall::config::default_user_data_dir().map(|dir| dir.to_string_lossy().into_owned())
-        })
-        .map(|dir| PathBuf::from(dir).join(format!("zcall-{}.log", chrono_timestamp_date())))
 }
 
 fn load_transport_key(main_js: &Path, log_file: Option<&File>) -> [u8; 16] {
@@ -370,7 +297,6 @@ struct LoopStats {
     read_bytes: u64,
     json_frames: u64,
     raw_frames: u64,
-    token_frames: u64,
     parse_errors: u64,
     acks: u64,
     queued_frames: u64,
@@ -384,7 +310,6 @@ impl LoopStats {
             read_bytes: self.read_bytes - previous.read_bytes,
             json_frames: self.json_frames - previous.json_frames,
             raw_frames: self.raw_frames - previous.raw_frames,
-            token_frames: self.token_frames - previous.token_frames,
             parse_errors: self.parse_errors - previous.parse_errors,
             acks: self.acks - previous.acks,
             queued_frames: self.queued_frames - previous.queued_frames,
@@ -397,7 +322,6 @@ impl LoopStats {
         self.read_bytes > 0
             || self.json_frames > 0
             || self.raw_frames > 0
-            || self.token_frames > 0
             || self.parse_errors > 0
             || self.acks > 0
             || self.queued_frames > 0
@@ -430,12 +354,11 @@ fn report_loop_stats(
         log(
             log_file,
             &format!(
-                "loop stats (last {}s): read={} bytes (json={}, raw={}, token={}, errors={}), acks={}, queued={}, written={} frames/{} bytes, pending={}",
+                "loop stats (last {}s): read={} bytes (json={}, raw={}, errors={}), acks={}, queued={}, written={} frames/{} bytes, pending={}",
                 last_report.elapsed().as_secs(),
                 delta.read_bytes,
                 delta.json_frames,
                 delta.raw_frames,
-                delta.token_frames,
                 delta.parse_errors,
                 delta.acks,
                 delta.queued_frames,
@@ -453,23 +376,24 @@ fn drain_outgoing(
     engine: &mut EngineCore,
     pending_frames: &mut VecDeque<PendingFrame>,
     key: &[u8; 16],
-    verbose: bool,
     log_file: Option<&File>,
     recv_stream: &mut UnixStream,
     stats: &mut LoopStats,
 ) {
-    stats.queued_frames +=
-        enqueue_outgoing_frames(engine, pending_frames, key, verbose, log_file) as u64;
+    stats.queued_frames += enqueue_outgoing_frames(engine, pending_frames, key, log_file) as u64;
     write_pending_frames(pending_frames, recv_stream, log_file, stats);
 }
 
 fn engine_exit_reason(
     running: &AtomicBool,
     shutdown: &AtomicBool,
+    ui_closed: &AtomicBool,
     engine: &EngineCore,
 ) -> &'static str {
     if shutdown.load(Ordering::Relaxed) {
         "shutdown signal"
+    } else if ui_closed.load(Ordering::Relaxed) {
+        "call window closed"
     } else if engine.exit_requested() {
         "Zalo requested exit"
     } else if running.load(Ordering::Relaxed) {
@@ -479,55 +403,23 @@ fn engine_exit_reason(
     }
 }
 
-fn create_ui_transport(
-    log_file: Option<&File>,
-    legacy: Option<&(u16, String)>,
-) -> Option<Box<dyn zcall::ui::UiTransport>> {
-    if let Some((port, token)) = legacy {
-        return TcpUiTransport::connect_with(*port, token)
-            .ok()
-            .map(|transport| Box::new(transport) as Box<dyn zcall::ui::UiTransport>);
-    }
-    match SpawnedUiTransport::new() {
-        Ok(transport) => Some(Box::new(transport) as Box<dyn zcall::ui::UiTransport>),
-        Err(error) => {
-            log(
-                log_file,
-                &format!("cannot create in-process UI transport: {error}"),
-            );
-            None
-        }
-    }
-}
-
 fn run_engine(
-    options: &RuntimeOptions,
     key: [u8; 16],
     recv_stream: UnixStream,
     send_stream: UnixStream,
     log_file: Option<&File>,
+    ui: Box<dyn zcall::ui::UiTransport>,
+    ui_closed: Arc<AtomicBool>,
 ) {
     set_nonblocking(&recv_stream, log_file, "recv");
     set_nonblocking(&send_stream, log_file, "send");
 
     let running = Arc::new(AtomicBool::new(true));
     let shutdown = register_shutdown_signals(log_file);
-    let ui = create_ui_transport(log_file, options.legacy_ui.as_ref());
-    if ui.is_some() {
-        log(
-            log_file,
-            "UI transport attached; call window actions are live",
-        );
-    } else {
-        log(
-            log_file,
-            "UI transport unavailable; call actions stay headless",
-        );
-    }
-    let mut engine = EngineCore::new(options.send_udp, options.is_group, ui);
+    let mut engine = EngineCore::new(true, true, Some(ui));
     engine.start();
 
-    let mut parser = FrameParser::new(key, false);
+    let mut parser = FrameParser::new(key);
     let mut send_stream = send_stream;
     let mut recv_stream = recv_stream;
     let mut read_buf = [0u8; 8192];
@@ -539,6 +431,7 @@ fn run_engine(
 
     while running.load(Ordering::Relaxed)
         && !shutdown.load(Ordering::Relaxed)
+        && !ui_closed.load(Ordering::Relaxed)
         && !engine.exit_requested()
     {
         if !read_zalo_frames(
@@ -546,7 +439,6 @@ fn run_engine(
             &mut read_buf,
             &mut parser,
             &mut engine,
-            options.verbose,
             log_file,
             &mut stats,
         ) {
@@ -558,7 +450,6 @@ fn run_engine(
             &mut engine,
             &mut pending_frames,
             &key,
-            options.verbose,
             log_file,
             &mut recv_stream,
             &mut stats,
@@ -573,7 +464,7 @@ fn run_engine(
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    let exit_reason = engine_exit_reason(&running, &shutdown, &engine);
+    let exit_reason = engine_exit_reason(&running, &shutdown, &ui_closed, &engine);
     log(
         log_file,
         &format!("engine loop ending: reason={exit_reason}"),
@@ -583,7 +474,6 @@ fn run_engine(
         &mut engine,
         &mut pending_frames,
         &key,
-        options.verbose,
         log_file,
         &mut recv_stream,
         &mut stats,
@@ -591,12 +481,11 @@ fn run_engine(
     log(
         log_file,
         &format!(
-            "zcall engine shutdown complete: uptime={}s, read={} bytes, frames_in={}/{}/{}, parse_errors={}, acks={}, frames_out={}/{} bytes, pending={}",
+            "zcall engine shutdown complete: uptime={}s, read={} bytes, frames_in={}/{}, parse_errors={}, acks={}, frames_out={}/{} bytes, pending={}",
             loop_started.elapsed().as_secs(),
             stats.read_bytes,
             stats.json_frames,
             stats.raw_frames,
-            stats.token_frames,
             stats.parse_errors,
             stats.acks,
             stats.written_frames,
@@ -611,7 +500,6 @@ fn read_zalo_frames(
     read_buf: &mut [u8; 8192],
     parser: &mut FrameParser,
     engine: &mut EngineCore,
-    verbose: bool,
     log_file: Option<&File>,
     stats: &mut LoopStats,
 ) -> bool {
@@ -627,16 +515,6 @@ fn read_zalo_frames(
                 match event {
                     FrameEvent::Json(value) => {
                         stats.json_frames += 1;
-                        if verbose {
-                            let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("?");
-                            let command = value
-                                .get("command")
-                                .map_or_else(|| "?".into(), std::string::ToString::to_string);
-                            log(
-                                log_file,
-                                &format!("<- Zalo JSON: type={kind}, command={command}"),
-                            );
-                        }
                         engine.on_zalo_frame(&value);
                         // Zalo's unix-socket send queue releases one message
                         // per acknowledgement; acknowledge each parsed frame,
@@ -646,22 +524,12 @@ fn read_zalo_frames(
                         }
                         stats.acks += 1;
                     }
-                    FrameEvent::Raw(raw) => {
+                    FrameEvent::Raw(_raw) => {
                         stats.raw_frames += 1;
-                        if verbose {
-                            log(log_file, &format!("<- Zalo RAW: {raw}"));
-                        }
                     }
                     FrameEvent::Error(error) => {
                         stats.parse_errors += 1;
                         log(log_file, &format!("Frame parse error: {error}"));
-                    }
-                    FrameEvent::Token(token) => {
-                        stats.token_frames += 1;
-                        zcall::zcall_debug!(
-                            "<- Zalo token frame: {}",
-                            zcall::logging::redact(&token)
-                        );
                     }
                 }
             }
@@ -725,7 +593,6 @@ fn enqueue_outgoing_frames(
     engine: &mut EngineCore,
     pending: &mut VecDeque<PendingFrame>,
     key: &[u8; 16],
-    verbose: bool,
     log_file: Option<&File>,
 ) -> usize {
     let mut queued = 0usize;
@@ -745,12 +612,6 @@ fn enqueue_outgoing_frames(
             log(
                 log_file,
                 &format!("outgoing Zalo event: type={frame_type}, command={command}"),
-            );
-        }
-        if verbose {
-            log(
-                log_file,
-                &format!("-> Zalo JSON: type={frame_type}, command={command}"),
             );
         }
         let bytes = format_outgoing_frames(&frame, key);
