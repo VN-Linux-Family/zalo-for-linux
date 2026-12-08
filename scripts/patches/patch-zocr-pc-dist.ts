@@ -2,73 +2,66 @@ const fs = require('fs-extra');
 const path = require('path');
 const logger = require('../utils/logger');
 
-const { APP_DIR, APP_PC_DIST, resolveLazyLoginBundles } = require('../utils/paths');
+const { APP_DIR, APP_MAIN_DIST, APP_PC_DIST, resolveLazyLoginBundles } = require('../utils/paths');
 
-function patch(source) {
-    // OCR button visibility (may reside in a split module outside EzwU in newer bundles)
-    const visible = 'show:!0,disabled:"supported"!==$1.support||"ready"!==$1.scanStatus';
-    if (source.includes('show:"unsupported"!==')) {
-        const visibilityRegex =
-            /show:"unsupported"!==([a-zA-Z0-9_$]+)\.support,disabled:"supported"!==\1\.support\|\|"ready"!==\1\.scanStatus/g;
-        if (!visibilityRegex.test(source)) {
-            throw new Error('OCR button pattern changed');
-        }
-        source = source.replace(visibilityRegex, visible);
-    } else if (!source.includes('show:!0,disabled:"supported"!==')) {
-        const alreadyVisible =
-            /show:!0,disabled:"supported"!==([a-zA-Z0-9_$]+)\.support\|\|"ready"!==\1\.scanStatus/;
-        if (!alreadyVisible.test(source)) {
-            throw new Error('OCR button pattern changed');
-        }
-    }
+function escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
-    // OCR feature flag pattern
-    if (source.includes('.key("is_enabled").value')) {
-        const config = /(\w+=\(\)=>)[a-zA-Z0-9_$.]+\.key\("is_enabled"\)\.value(?=;function)/;
-        if (!config.test(source)) {
+function patch(source: string): string {
+    // Unlock OCR through its remote-config gate. The button visibility and
+    // supported/ready state are derived from the runtime, so forcing the flag
+    // keeps the UI usable without patching minified JSX props.
+    const flag = /(AdvancedRemoteConfigs\([^)]*\),([A-Za-z0-9_$]+)=\(\)=>)[^;}]+(?=\})/;
+    const alreadyEnabled = /AdvancedRemoteConfigs\([^)]*\),[A-Za-z0-9_$]+=\(\)=>!0(?=\})/;
+    if (!alreadyEnabled.test(source)) {
+        if (!flag.test(source)) {
             throw new Error('OCR feature flag pattern changed');
         }
-        source = source.replace(config, '$1!0');
-    } else if (!source.includes('()=>!0;function')) {
-        const enabled = /\w+=\(\)=>!0;function/;
-        if (!enabled.test(source)) {
-            throw new Error('OCR feature flag pattern changed');
-        }
+        source = source.replace(flag, '$1!0');
     }
+    if (!source.includes('ocr-text-overlay')) return source;
 
     // A drag starting in OCR can generate its click on the viewer background.
     // Catch that click before React's background handler closes the window.
     const gestureMarker = 'let ocrGestureStarted=!1;';
     if (!source.includes(gestureMarker)) {
-        const reset = /const u=\(\)=>\{const e=(\w+)\.current,t=c\.getSelection\(\);/g;
-        const down = /([a-zA-Z0-9_$]+)=e=>\{var [^;]+;const (\w+)=(\w+)\.current;/g;
-        const resets = [...source.matchAll(reset)];
-        const downs = [...source.matchAll(down)];
-        if (resets.length !== 1 || downs.length !== 1 || resets[0][1] !== downs[0][3]) {
-            throw new Error('OCR selection gesture pattern changed');
+        const ocrIndex = source.indexOf('ocr-text-overlay');
+        const register =
+            /return ([A-Za-z0-9_$]+)\.addEventListener\("mousedown",([A-Za-z0-9_$]+),!0\),/g;
+        register.lastIndex = ocrIndex;
+        const registerMatch = register.exec(source);
+        if (!registerMatch) {
+            throw new Error('OCR selection mousedown listener changed');
         }
-        const handler = downs[0][1];
-        const target = downs[0][2];
-        const textLayer = resets[0][1];
-        const replacements = [
+        const [registerStatement, element, handler] = registerMatch;
+        const handlerPrefix = `${handler}=e=>{var `;
+        const handlerIndex = source.indexOf(handlerPrefix, ocrIndex);
+        if (handlerIndex < 0) {
+            throw new Error('OCR selection mousedown handler changed');
+        }
+        const handlerHead = new RegExp(
+            `^${escapeRegExp(handler)}=e=>\\{var [^;]+;const ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\\.current;`,
+        ).exec(source.slice(handlerIndex, handlerIndex + 512));
+        if (!handlerHead) {
+            throw new Error('OCR selection mousedown handler changed');
+        }
+        const target = handlerHead[1];
+        const ref = handlerHead[2];
+        const startAssignment = `ocrGestureStarted=0===e.button&&Boolean(${target}&&${target}.contains(e.target));`;
+        const clickHandler =
+            `${gestureMarker}const ocrGestureClick=e=>{const t=ocrGestureStarted;` +
+            `ocrGestureStarted=!1;t&&${ref}.current&&!${ref}.current.contains(e.target)&&` +
+            `(e.preventDefault(),e.stopPropagation())};`;
+        const replacements: Array<[string, string]> = [
             [
-                resets[0][0],
-                gestureMarker +
-                    `const ocrGestureClick=e=>{const t=ocrGestureStarted;ocrGestureStarted=!1;t&&${textLayer}.current&&!${textLayer}.current.contains(e.target)&&(e.preventDefault(),e.stopPropagation())},` +
-                    resets[0][0].slice('const '.length),
+                registerStatement,
+                `${clickHandler}return ${element}.addEventListener("click",ocrGestureClick,!0),${registerStatement.slice('return '.length)}`,
             ],
+            [handlerHead[0], handlerHead[0] + startAssignment],
             [
-                downs[0][0],
-                downs[0][0] +
-                    `ocrGestureStarted=0===e.button&&Boolean(${target}&&${target}.contains(e.target));`,
-            ],
-            [
-                `return c.addEventListener("mousedown",${handler},!0),`,
-                `return c.addEventListener("click",ocrGestureClick,!0),c.addEventListener("mousedown",${handler},!0),`,
-            ],
-            [
-                `c.removeEventListener("mousedown",${handler},!0),`,
-                `c.removeEventListener("click",ocrGestureClick,!0),c.removeEventListener("mousedown",${handler},!0),`,
+                `${element}.removeEventListener("mousedown",${handler},!0),`,
+                `${element}.removeEventListener("click",ocrGestureClick,!0),${element}.removeEventListener("mousedown",${handler},!0),`,
             ],
         ];
         for (const [original, replacement] of replacements) {
@@ -103,8 +96,27 @@ function patch(source) {
     return source;
 }
 
-function main() {
+// The main process is the authority: it refuses to start the OCR host while
+// zocrRemoteConfig.key("is_enabled") is false. Force that flag at its gates so
+// the renderer learns OCR is available without patching button props.
+function patchMainContent(source: string): { content: string; changed: boolean } {
+    const flag = /[A-Za-z0-9_$]+\.zocrRemoteConfig\.key\("is_enabled"\)\.boolean/g;
+    if (!flag.test(source)) return { content: source, changed: false };
+    return { content: source.replace(flag, '!0'), changed: true };
+}
+
+function main(): void {
     logger.info('Patching OCR UI...');
+    for (const name of ['main.js', 'compact-app.js']) {
+        const file = path.join(APP_MAIN_DIST, name);
+        if (!fs.existsSync(file)) continue;
+        const source = fs.readFileSync(file, 'utf8');
+        const result = patchMainContent(source);
+        if (result.changed) {
+            fs.writeFileSync(file, result.content, 'utf8');
+            logger.dim(`Patched zocrRemoteConfig.is_enabled in ${name}`);
+        }
+    }
     const root = APP_PC_DIST;
     const files = [
         ...fs
@@ -115,7 +127,7 @@ function main() {
             .map((name) => path.join(root, name)),
         ...resolveLazyLoginBundles(root),
     ];
-    const staged = [];
+    const staged: Array<[string, string]> = [];
     let found = 0;
 
     try {
@@ -140,7 +152,7 @@ function main() {
                 }
             } catch (error) {
                 logger.warn(
-                    `OCR UI: failed to patch ${path.relative(APP_DIR, file)}: ${error.message}`,
+                    `OCR UI: failed to patch ${path.relative(APP_DIR, file)}: ${error instanceof Error ? error.message : error}`,
                 );
                 throw error;
             }
@@ -154,7 +166,7 @@ function main() {
                 logger.dim(`  Patched ${path.relative(APP_DIR, file)}`);
             } catch (error) {
                 logger.warn(
-                    `OCR UI: failed to write ${path.relative(APP_DIR, file)}: ${error.message}`,
+                    `OCR UI: failed to write ${path.relative(APP_DIR, file)}: ${error instanceof Error ? error.message : error}`,
                 );
                 throw error;
             }
@@ -175,9 +187,9 @@ if (require.main === module) {
     try {
         main();
     } catch (error) {
-        logger.error('Failed to patch OCR UI', error.message);
+        logger.error('Failed to patch OCR UI', error instanceof Error ? error.message : error);
         process.exit(1);
     }
 }
 
-module.exports = { main, patch };
+module.exports = { main, patch, patchMainContent };

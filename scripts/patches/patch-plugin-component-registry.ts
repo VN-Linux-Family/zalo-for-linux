@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use strict';
 
 const fs = require('fs');
@@ -8,12 +7,43 @@ const logger = require('../utils/logger');
 const { APP_PC_DIST } = require('../utils/paths');
 const { parseAst, applyEdits, extractEnclosingBlock } = require('../utils/ast-transform');
 
+type SgNode = import('../utils/ast-transform').SgNode;
+type SgEdit = import('../utils/ast-transform').SgEdit;
+
+interface WebpackRuntime {
+    fn: SgNode;
+    requireName: string;
+    moduleId: string;
+    moduleName: string;
+    factoryName: string;
+    cacheName: string;
+    factoryCall: SgNode;
+    depth: number;
+}
+
+interface SettingsAnchor {
+    statement: SgNode;
+    react: string;
+    items: string | undefined;
+}
+
+interface Attachment {
+    replace(value: string): SgEdit;
+    text(): string;
+}
+
+interface SnippetBlock {
+    start: number;
+    end: number;
+    snippet: string;
+}
+
 const MARKER = '/* plugin-component-registry */';
 const SETTINGS_INJECT =
     'const [__pluginSettingsRevision,__setPluginSettingsRevision]=s.a.useState(0);s.a.useEffect(()=>{const __registry=window.ZaloPluginRegistry;if(!__registry||typeof __registry.subscribeSlot!=="function")return;const __unsubscribe=__registry.subscribeSlot("settings-menu",()=>__setPluginSettingsRevision(value=>value+1));if(__registry.getSlot("settings-menu").length)__setPluginSettingsRevision(value=>value+1);return __unsubscribe},[]);if(window.ZaloPluginRegistry){const __pluginSettingsItems=window.ZaloPluginRegistry.getSlot("settings-menu");for(const __pluginSettingsItem of __pluginSettingsItems){if(!te.some(__entry=>__entry.id===__pluginSettingsItem.id))te.push({id:__pluginSettingsItem.id,title:__pluginSettingsItem.title,icon:__pluginSettingsItem.icon,content:typeof __pluginSettingsItem.render==="function"?__pluginSettingsItem.render(s.a):__pluginSettingsItem.content})}};';
 const INJECT = `${MARKER};if(typeof window!=="undefined"){window.__zaloPluginModuleHooks=window.__zaloPluginModuleHooks||[];window.ZaloPluginRegistry=window.ZaloPluginRegistry||(()=>{const hooks=window.__zaloPluginModuleHooks;const runtimes=new Set;const apply=(mod,id,req)=>{for(const hook of hooks){try{if(hook&&(!hook.match||hook.match(id,mod.exports,req))&&typeof hook.transform==="function")hook.transform(mod,id,req)}catch(error){console.error("[Zalo plugin module hook]",hook&&hook.id,error)}}};const slots=Object.create(null);const slotListeners=Object.create(null);const api={registerSlot(slot,item){if(typeof slot!=="string"||!slot||!item||typeof item.id!=="string"||!item.id)throw new TypeError("Slot registration requires slot and item id");const list=slots[slot]||(slots[slot]=[]);if(list.some(entry=>entry.id===item.id))return false;list.push(item);for(const listener of slotListeners[slot]||[]){try{listener(list.slice())}catch(error){console.error("[Zalo plugin slot listener]",slot,error)}}return true},getSlot(slot){return (slots[slot]||[]).slice()},updateSlot(slot,id,updates){const list=slots[slot]||[];const item=list.find(entry=>entry.id===id);if(!item)return false;Object.assign(item,updates);for(const listener of slotListeners[slot]||[]){try{listener(list.slice())}catch(error){console.error("[Zalo plugin slot listener]",slot,error)}}return true},subscribeSlot(slot,listener){if(typeof listener!=="function")throw new TypeError("Slot listener must be a function");const listeners=slotListeners[slot]||(slotListeners[slot]=new Set);listeners.add(listener);return()=>listeners.delete(listener)},registerModuleHook(hook){if(!hook||typeof hook.id!=="string"||!hook.id||typeof hook.transform!=="function")throw new TypeError("Module hook requires id and transform");if(hooks.some(item=>item.id===hook.id))return false;hooks.push(hook);for(const runtime of runtimes)if(runtime&&runtime.c&&typeof runtime.c==="object")for(const key of Object.keys(runtime.c)){const mod=runtime.c[key];if(mod)apply(mod,key,runtime)}return true},registerComponent(spec){if(!spec||typeof spec.id!=="string"||typeof spec.match!=="function"||typeof spec.wrap!=="function")throw new TypeError("Component registration requires id, match and wrap");const added=api.registerModuleHook({id:spec.id,match:spec.moduleMatch,transform(mod,id,require){const exports=mod.exports;const keys=exports&&typeof exports==="object"?["default",...Object.keys(exports)]:["default"];for(const key of new Set(keys)){let component;try{component=key==="default"?(exports&&exports.default||exports):exports[key]}catch(_){continue}if((typeof component!=="function"&&!(component&&typeof component==="object"&&(typeof component.render==="function"||component.type)))||!spec.match(component,id,exports))continue;const wrapped=spec.wrap(component,{moduleId:id,exports,require});if(typeof wrapped!=="function"&&!(wrapped&&typeof wrapped==="object"&&(typeof wrapped.render==="function"||wrapped.type)))throw new TypeError("Component wrapper must return a React component");if(wrapped===component)continue;try{if(key==="default")mod.exports=wrapped;else exports[key]=wrapped}catch(error){console.error("[Zalo component registry] export is not writable",id,key,error)}}}});if(typeof spec.moduleMatch==="function")for(const runtime of runtimes){const factories=runtime&&runtime.m;if(typeof runtime!=="function"||!factories||typeof factories!=="object")continue;for(const id of Object.keys(factories)){let factory;try{factory=factories[id]}catch(_){continue}if(typeof factory!=="function"||!spec.moduleMatch(id,factory))continue;try{runtime(id)}catch(error){console.warn("[Zalo component registry] matched component module could not be initialized",spec.id,id,error)}}}return added}};api.attach=(runtime)=>{if(typeof runtime==="function"&&!runtimes.has(runtime)){runtimes.add(runtime);if(runtime.c&&typeof runtime.c==="object")for(const key of Object.keys(runtime.c)){const mod=runtime.c[key];if(mod)apply(mod,key,runtime)}}return api};api.applyModule=apply;return api})()}`;
 
-function findWebpackRuntime(root) {
+function findWebpackRuntime(root: SgNode): WebpackRuntime {
     const matches = [];
     for (const fn of root.findAll({ rule: { kind: 'function_declaration' } })) {
         const requireName = fn.field('name')?.text();
@@ -82,7 +112,7 @@ function findWebpackRuntime(root) {
     return matches[0];
 }
 
-function findRuntimeAttach(root, runtime) {
+function findRuntimeAttach(root: SgNode, runtime: WebpackRuntime): Attachment {
     // Webpack bundles commonly wrap the runtime in one large IIFE expression.
     // Restrict publication matching to the runtime's own statement block so
     // the outer bundle expression cannot shadow the real publication statement.
@@ -97,7 +127,7 @@ function findRuntimeAttach(root, runtime) {
                 parent?.end.index === scope.end.index
             );
         });
-    const hasAssignment = (statement, property, value) => {
+    const hasAssignment = (statement: SgNode, property: string, value: string | null) => {
         const assignments = statement.findAll({ rule: { kind: 'assignment_expression' } });
         return assignments.some((assignment) => {
             const left = assignment.field('left');
@@ -133,7 +163,7 @@ function findRuntimeAttach(root, runtime) {
     };
 }
 
-function findSettingsAnchor(root) {
+function findSettingsAnchor(root: SgNode): SettingsAnchor | null {
     const matches = root
         .findAll({ rule: { kind: 'variable_declarator' } })
         .filter((declaration) => {
@@ -216,21 +246,31 @@ function findSettingsAnchor(root) {
 // multi-million-node tree even though this patch only edits the bootstrap
 // runtime and (optionally) one Settings-menu declaration. Extract those scopes
 // first and keep the full-file parser as the small-fixture path only.
-function findWebpackRuntimeSnippet(source) {
+function findWebpackRuntimeSnippet(source: string): {
+    root: SgNode;
+    block: SnippetBlock;
+    runtime: WebpackRuntime;
+} {
     const declarations = /function\s+([A-Za-z_$][\w$]*)\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{/g;
-    let match;
-    while ((match = declarations.exec(source))) {
-        const preview = source.slice(match.index, match.index + 4096);
-        if (!preview.includes('.call(') || !preview.includes('exports')) continue;
-        const block = extractEnclosingBlock(source, match.index, { levels: 1 });
-        if (!block || block.snippet.length > 512 * 1024) continue;
-        const root = parseAst(block.snippet);
-        try {
-            const runtime = findWebpackRuntime(root);
-            return { root, block, runtime };
-        } catch (_) {
-            // This candidate's enclosing scope is not the webpack runtime; inspect
-            // the next compact function scope without parsing the whole bundle.
+    // Webpack 5 chunks inline the module table in the same function as the
+    // runtime, so the enclosing scope can exceed the compact-bundle budget.
+    // Retry with a larger cap before failing the build.
+    for (const maxSnippetBytes of [512 * 1024, 4 * 1024 * 1024]) {
+        declarations.lastIndex = 0;
+        let match;
+        while ((match = declarations.exec(source))) {
+            const preview = source.slice(match.index, match.index + 4096);
+            if (!preview.includes('.call(') || !preview.includes('exports')) continue;
+            const block = extractEnclosingBlock(source, match.index, { levels: 1 });
+            if (!block || block.snippet.length > maxSnippetBytes) continue;
+            const root = parseAst(block.snippet);
+            try {
+                const runtime = findWebpackRuntime(root);
+                return { root, block, runtime };
+            } catch (_) {
+                // This candidate's enclosing scope is not the webpack runtime; inspect
+                // the next compact function scope without parsing the whole bundle.
+            }
         }
     }
     throw new Error(
@@ -238,7 +278,11 @@ function findWebpackRuntimeSnippet(source) {
     );
 }
 
-function findSettingsAnchorSnippet(source) {
+function findSettingsAnchorSnippet(source: string): {
+    root: SgNode;
+    block: SnippetBlock;
+    anchor: SettingsAnchor;
+} {
     const candidates = [];
     const pattern = /\.find\(\s*\(\s*\{\s*id\s*:\s*[A-Za-z_$][\w$]*\s*\}\s*\)\s*=>/g;
     let match;
@@ -260,13 +304,25 @@ function findSettingsAnchorSnippet(source) {
 }
 
 function transformWebpackBundle(
-    source,
-    { settings = false, root: parsedRoot, settingsAnchor: parsedSettingsAnchor } = {},
-) {
+    source: string,
+    {
+        settings = false,
+        root: parsedRoot,
+        settingsAnchor: parsedSettingsAnchor,
+    }: {
+        settings?: boolean;
+        root?: SgNode;
+        settingsAnchor?: SettingsAnchor | null;
+    } = {},
+): { content: string; status: 'patched' | 'already' } {
     if (typeof source !== 'string') throw new TypeError('Bundle source must be a string');
     const markerCount = source.split(MARKER).length - 1;
     const useSnippets = !parsedRoot && source.length > 1024 * 1024;
-    const runtimeContext = useSnippets
+    const runtimeContext: {
+        root: SgNode;
+        block: SnippetBlock | null;
+        runtime?: WebpackRuntime;
+    } = useSnippets
         ? findWebpackRuntimeSnippet(source)
         : { root: parsedRoot || parseAst(source), block: null };
     const root = runtimeContext.root;
@@ -374,30 +430,30 @@ function transformWebpackBundle(
     return { content: updated, status: 'patched' };
 }
 
-function patchLazyContent(source) {
+function patchLazyContent(source: string) {
     return transformWebpackBundle(source, { settings: true });
 }
 
-function patchContent(source) {
+function patchContent(source: string) {
     return transformWebpackBundle(source, { settings: true });
 }
 
-function patchRenderContent(source) {
+function patchRenderContent(source: string) {
     return transformWebpackBundle(source);
 }
 
-function patchLazyWorkerContent(source) {
+function patchLazyWorkerContent(source: string) {
     return transformWebpackBundle(source);
 }
 
-function findTarget(directory = APP_PC_DIST) {
+function findTarget(directory: string = APP_PC_DIST): string {
     const files = fs.readdirSync(directory).filter((name) => /^compact-app-pc\..+\.js$/.test(name));
     if (files.length !== 1)
         throw new Error(`Expected one compact-app-pc bundle, found ${files.length}`);
     return path.join(directory, files[0]);
 }
 
-function findRenderTarget(directory = APP_PC_DIST, entries) {
+function findRenderTarget(directory: string = APP_PC_DIST, entries?: string[]): string {
     const files = (entries || fs.readdirSync(directory)).filter((name) =>
         /^render\..+\.js$/.test(name),
     );
@@ -405,7 +461,10 @@ function findRenderTarget(directory = APP_PC_DIST, entries) {
     return path.join(directory, files[0]);
 }
 
-function patchRenderBundle(directory = APP_PC_DIST, entries) {
+function patchRenderBundle(
+    directory: string = APP_PC_DIST,
+    entries?: string[],
+): { file: string; status: 'patched' | 'already' } {
     const renderFile = findRenderTarget(directory, entries);
     const result = patchRenderContent(fs.readFileSync(renderFile, 'utf8'));
     if (result.status === 'patched') {
@@ -420,7 +479,7 @@ function patchRenderBundle(directory = APP_PC_DIST, entries) {
     return { file: renderFile, status: result.status };
 }
 
-function main(directory = APP_PC_DIST) {
+function main(directory: string = APP_PC_DIST) {
     const renderResult = patchRenderBundle(directory);
 
     const file = findTarget(directory);
