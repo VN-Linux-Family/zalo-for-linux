@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 'use strict';
 const { execFileSync } = require('child_process');
 const fs = require('fs-extra');
@@ -19,8 +18,21 @@ const {
 } = require('../utils/paths');
 const { getOnnxRuntimeUrl } = require('../download');
 // Extract the 32-byte seed used by the OCR model vault.
-function extractKey(data) {
-    function requireBytes(offset, length) {
+interface OcrKeys {
+    seed_key: string;
+    text_digest_key: string;
+}
+
+interface PeSection {
+    name: string;
+    virtualSize: number;
+    rva: number;
+    rawSize: number;
+    rawOffset: number;
+}
+
+function extractKey(data: Buffer): OcrKeys {
+    function requireBytes(offset: number, length: number): void {
         if (offset < 0 || offset + length > data.length) {
             throw new Error('Truncated host executable.');
         }
@@ -45,7 +57,7 @@ function extractKey(data) {
             ? Number(data.readBigUInt64LE(peOffset + 48))
             : data.readUInt32LE(peOffset + 52);
 
-    const sections = [];
+    const sections: PeSection[] = [];
     for (let i = 0; i < count; i++) {
         const entry = table + i * 40;
         sections.push({
@@ -56,7 +68,10 @@ function extractKey(data) {
             rawOffset: data.readUInt32LE(entry + 20),
         });
     }
-    const text = sections.findLast((section) => section.name === '.text');
+    const text = sections
+        .slice()
+        .reverse()
+        .find((section) => section.name === '.text');
     if (!text) {
         throw new Error('Missing executable .text section.');
     }
@@ -65,7 +80,7 @@ function extractKey(data) {
         .update(data.subarray(text.rawOffset, text.rawOffset + text.rawSize))
         .digest('hex');
 
-    function chunk(rva) {
+    function chunk(rva: number): Buffer {
         const section = sections.find(
             (section) =>
                 rva >= section.rva &&
@@ -80,7 +95,7 @@ function extractKey(data) {
     // Disassembly of zocr-host.exe at function .text:0x1403b501f shows that the binary
     // derives the 32-byte model vault seed key using four 16-byte RIP-relative loads
     // (movups 0F 10 05) followed by SIMD XORs (xorps 0F 57).
-    function scanKeyBySignature() {
+    function scanKeyBySignature(): OcrKeys | null {
         const textBytes = data.subarray(text.rawOffset, text.rawOffset + text.rawSize);
         for (let i = 0; i < textBytes.length - 100; i++) {
             if (textBytes[i] === 0x0f && textBytes[i + 1] === 0x57) {
@@ -149,7 +164,7 @@ function extractKey(data) {
     };
 }
 
-function patchWithAst(source) {
+function patchWithAst(source: string): string | null {
     const root = parseAst(source);
     const edits = [];
 
@@ -241,7 +256,7 @@ function patchWithAst(source) {
     return root.commitEdits(edits);
 }
 
-function patch(source) {
+function patch(source: string): string {
     if (
         source.includes('process.platform==="linux"') ||
         source.includes('process.platform === "linux"')
@@ -255,7 +270,7 @@ function patch(source) {
     } catch (err) {
         logger.warn(
             'AST patcher encountered an issue, trying legacy replacement fallback:',
-            err.message,
+            err instanceof Error ? err.message : err,
         );
     }
 
@@ -293,7 +308,7 @@ function patch(source) {
     return source;
 }
 
-function build() {
+function build(): boolean {
     logger.info('Installing zocr-host native engine...');
 
     const rootBinary = path.join(ROOT, 'target', 'release', 'zocr-host');
@@ -310,8 +325,12 @@ function build() {
     const destDir = APP_OCR_DIR;
     fs.ensureDirSync(destDir);
     fs.copyFileSync(sourceBinary, path.join(destDir, 'zocr-host'));
-    const version = process.env.ZALO_WIN_VERSION;
-    if (!version) throw new Error('ZALO_WIN_VERSION is required; run prepare-app.js first');
+    const version = resolveWindowsVersion();
+    if (!version) {
+        throw new Error(
+            'OCR plugins not found; run "npm run download" and "npm run extract" first',
+        );
+    }
     const pluginsDir = path.join(
         TEMP_DIR,
         `Zalo-Win-${version}`,
@@ -332,7 +351,41 @@ function build() {
     return true;
 }
 
-function installOnnxRuntime() {
+function compareVersionsDesc(a: string, b: string): number {
+    const left = a.split('.').map(Number);
+    const right = b.split('.').map(Number);
+    for (let i = 0; i < Math.max(left.length, right.length); i++) {
+        const delta = (right[i] || 0) - (left[i] || 0);
+        if (delta !== 0) return delta;
+    }
+    return 0;
+}
+
+function resolveWindowsVersion(): string | null {
+    if (process.env.ZALO_WIN_VERSION) return process.env.ZALO_WIN_VERSION;
+    if (!fs.existsSync(TEMP_DIR)) return null;
+    const versions = fs
+        .readdirSync(TEMP_DIR)
+        .map((name: string) => /^Zalo-Win-(\d+\.\d+\.\d+)$/.exec(name))
+        .filter((match: RegExpExecArray | null): match is RegExpExecArray => match !== null)
+        .map((match: RegExpExecArray) => match[1])
+        .filter((version: string) =>
+            fs.existsSync(
+                path.join(
+                    TEMP_DIR,
+                    `Zalo-Win-${version}`,
+                    `Zalo-${version}`,
+                    'plugins',
+                    'ocr',
+                    'zocr-host.exe',
+                ),
+            ),
+        )
+        .sort(compareVersionsDesc);
+    return versions[0] || null;
+}
+
+function installOnnxRuntime(): void {
     if (process.arch !== 'x64' && process.arch !== 'arm64') {
         throw new Error(`Unsupported architecture for ONNX Runtime: ${process.arch}`);
     }
@@ -357,7 +410,7 @@ function installOnnxRuntime() {
             } catch (error) {
                 fs.removeSync(archive);
                 throw new Error(
-                    `Failed to download ONNX Runtime: ${error.message}. Please run "npm run download" first.`,
+                    `Failed to download ONNX Runtime: ${error instanceof Error ? error.message : error}. Please run "npm run download" first.`,
                 );
             }
         } else {
@@ -382,7 +435,7 @@ function installOnnxRuntime() {
     logger.success('libonnxruntime.so installed');
 }
 
-function main() {
+function main(): void {
     if (!build()) return;
     installOnnxRuntime();
 
@@ -403,7 +456,7 @@ if (require.main === module) {
     try {
         main();
     } catch (error) {
-        logger.error('Failed to patch OCR runtime', error.message);
+        logger.error('Failed to patch OCR runtime', error instanceof Error ? error.message : error);
         process.exitCode = 1;
     }
 }

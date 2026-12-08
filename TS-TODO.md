@@ -60,10 +60,9 @@ không tick gộp khi còn file con chưa đạt.
 ## Wave 1 — Skeleton (xong)
 
 - [x] Rename L1: `scripts/**`, `native/builder`, `benchmarks`, `tests` → `.ts`
-- [x] Rename L2: `plugins/**`, `native/engines/zcall/**`, `zfile-linux`,
-      `extensions/content` → `.ts`
+- [x] Rename L2: `plugins/**`, `zfile-linux`, `extensions/content` → `.ts`
 - [x] Rename L3: `main.js` → `main.ts`
-- [x] Path fixes: `paths.ts`, `main.ts`, plugins, zcall engine, `patch-zfile`
+- [x] Path fixes: `paths.ts`, `main.ts`, plugins, `patch-zfile`
 - [x] Path fixes: test files (ROOT, spawn `build/`, text-vs-vm)
 - [x] Path fixes: GitHub workflows + `build-stage2.sh` + `build-commit`
 - [x] `npm run ts:build` emit toàn cây; `npm test` 434 pass; lint/format pass
@@ -86,7 +85,7 @@ Mục tiêu: biết chính xác cái gì có thể vỡ trước khi sửa type.
       (`app`, `BrowserWindow`, `ipcMain`, `Tray`, `dialog`, `nativeImage`,
       `webContents.executeJavaScript`, `session`)
 - [ ] 2.7 Inventory native addon boundary: zfile, zimage, zjxl, zlang,
-      db-cross-v4, os-sys-info, zcall engine (input/output thực tế)
+      db-cross-v4, os-sys-info (input/output thực tế)
 - [ ] 2.8 Xác nhận danh sách classic renderer vẫn đúng 9 file + `extensions/content`
 - [ ] 2.9 Scan `scripts/patches/**` tìm pattern string trỏ vào source sắp sửa;
       ghi các cặp (patch : source : pattern) có rủi ro
@@ -197,25 +196,12 @@ Thứ tự bắt buộc: utils/build tools trước, runtime plugins sau, test c
       module; chạy test plugin tương ứng
 - [ ] 3.6.12 `plugins/**` pass strict
 
-### 3.7 Native engines & addons
+### 3.7 Native addons
 
-- [ ] 3.7.0 Research: protocol engine ↔ main (`update`, `init`, `updateLocal`,
-      socket payload); đọc `zcall-native.ts` và `engine-core.ts` trước
-- [ ] `native/engines/zcall/native-engine/zcall-native.ts`
-- [ ] `native/engines/zcall/native-engine/engine-core.ts`
-- [ ] `native/engines/zcall/native-engine/call-window.ts`
-- [ ] `native/engines/zcall/native-engine/ui-client.ts`
-- [ ] `native/engines/zcall/native-engine/rtp.ts`
-- [ ] `native/engines/zcall/native-engine/rtcp.ts`
-- [ ] `native/engines/zcall/native-engine/send-rate.ts`
-- [ ] `native/engines/zcall/native-engine/srtp-aes.ts`
-- [ ] `native/engines/zcall/native-engine/zrtp-packet.ts`
-- [ ] `native/engines/zcall/native-engine/video.ts`
-- [ ] `native/engines/zcall/native-engine/backends/stub.ts`
-- [ ] `native/engines/zcall/native-engine/backends/zrtc-media.ts`
-- [ ] `native/engines/zcall/tools/lib/callv2-crypto.ts`
+- [ ] 3.7.0 Research: `native/addons/zfile/zfile-linux.ts` — input/output thực
+      tế, biến môi trường, build script, contract với addon Rust
 - [ ] `native/addons/zfile/zfile-linux.ts`
-- [ ] 3.7.9 `native/**` pass strict (trừ binding sinh tự động nếu có)
+- [ ] 3.7.9 `native/addons/**` pass strict (trừ binding sinh tự động nếu có)
 
 ### 3.8 Extensions & benchmarks
 
@@ -235,7 +221,7 @@ Thứ tự bắt buộc: utils/build tools trước, runtime plugins sau, test c
 - [ ] 3.9.2 Patches A: `patch-app-lock-titlebar`, `patch-auto-launch`,
       `patch-linux-guards`, `patch-network-and-sync`, `patch-offline-startup`,
       `patch-pasting-img`, `patch-pipeline`
-- [ ] 3.9.3 Patches B: `patch-quit-no-show`, `patch-runtime-26-11-20`,
+- [ ] 3.9.3 Patches B: `patch-quit-no-show`, `patch-runtime`,
       `patch-titlebar-linux-css`, `patch-titlebar-linux`, `patch-wco-react`,
       `patch-xdg-user-dirs`, `patch-zadark-translate`, `patch-zcall-callgate`
 - [ ] 3.9.4 Plugins: `plugins-badge-icon`, `plugins-dev-mode`,

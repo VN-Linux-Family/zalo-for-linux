@@ -1424,15 +1424,37 @@ test('native Settings Section exports its hidden SectionContent wrapper and owns
         return;
     }
     const bundle = fs.readFileSync(path.join(pcDistDirectory, bundleName), 'utf8');
-    const sectionStart = bundle.indexOf('const ri=e=>');
-    assert.notEqual(sectionStart, -1, 'the native Settings Section implementation must be present');
-    const sectionEnd = bundle.indexOf(';var si=ri', sectionStart);
-    assert.notEqual(sectionEnd, -1, 'the native Section export boundary must be present');
+    const sectionContent = bundle.indexOf('.SectionContent=');
+    assert.notEqual(
+        sectionContent,
+        -1,
+        'the native Settings Section implementation must be present',
+    );
+    const sectionName = [...bundle.slice(0, sectionContent).matchAll(/const ([\w$]+)=e=>\{/g)].at(
+        -1,
+    )?.[1];
+    assert.ok(sectionName, 'the native Settings Section component must be declared');
+    const sectionStart = bundle.lastIndexOf('const ' + sectionName + '=e=>', sectionContent);
+    const sectionEnd = bundle.indexOf(';var ' + sectionName, sectionContent);
+    assert.ok(
+        new RegExp(';var [\\w$]+=' + sectionName + ';').test(
+            bundle.slice(sectionContent, sectionContent + 2048),
+        ),
+        'the native Section export boundary must be present',
+    );
     const implementation = bundle.slice(sectionStart, sectionEnd);
+    for (const [marker, value] of [
+        ['titleKey:', '""'],
+        ['descKey:', '""'],
+        ['isFirstSection:', '!1'],
+    ]) {
+        assert.match(
+            implementation,
+            new RegExp(marker + '[\\w$]+=' + value),
+            'the native Section contract includes ' + marker,
+        );
+    }
     for (const marker of [
-        'titleKey:t=""',
-        'descKey:i=""',
-        'isFirstSection:l=!1',
         'setting-section-label',
         'setting-section-desc',
         'setting-section-content',
@@ -1442,14 +1464,13 @@ test('native Settings Section exports its hidden SectionContent wrapper and owns
             'the native Section contract includes ' + marker,
         );
     }
-    assert.ok(
-        implementation.includes(
-            'ri.SectionContent=({children:e,className:t=""})=>s.a.createElement("div",{className:"setting-section-content "+t},e)',
-        ),
+    assert.match(
+        implementation,
+        /\.SectionContent=\(\{children:[\w$]+,className:[\w$]+=""\}\)=>s\.a\.createElement\("div",\{className:"setting-section-content "\+[\w$]+\},[\w$]+\)/,
         'SectionContent is a static native subcomponent that renders the setting-section-content wrapper',
     );
     assert.ok(
-        implementation.includes('s.a.createElement("div",{className:Object(o.a)("setting-section"'),
+        implementation.includes('"setting-section"'),
         'the native Section component itself owns the setting-section outer wrapper',
     );
 });

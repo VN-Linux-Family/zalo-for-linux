@@ -417,6 +417,12 @@ async function runMainDistGroup() {
                         return { content: patchZcapLinux.patchContent(content).content };
                     },
                 },
+                {
+                    name: 'patch-zocr-main-flag',
+                    transform: ({ content }) => ({
+                        content: patchZocrPcDist.patchMainContent(content).content,
+                    }),
+                },
                 devtoolsStep(),
                 ...createMainJsFinalContentSteps(),
                 ...createMainJsTailContentSteps(),
@@ -506,6 +512,12 @@ function runCompactAppGroup() {
                 },
             },
             createXdgContentStep(),
+            {
+                name: 'patch-zocr-main-flag',
+                transform: ({ content }) => ({
+                    content: patchZocrPcDist.patchMainContent(content).content,
+                }),
+            },
             devtoolsStep(),
         ],
     });
