@@ -71,10 +71,12 @@ fn outgoing_setup_and_ringing_timeouts_finish_as_zero_duration_outgoing_calls() 
 
         engine.tick();
         let frames = engine.poll_outgoing_frames();
-        let cancel = command(&frames, "sendSignal", 405);
-        assert_eq!(cancel["data"]["toId"], "peer");
-        assert_eq!(cancel["data"]["callType"], 1);
-        assert_eq!(cancel["data"]["status"], 0);
+        assert!(
+            !frames
+                .iter()
+                .any(|frame| { frame["type"] == "sendSignal" && frame["command"] == 405 }),
+            "a timeout must not send a caller-cancel signal"
+        );
         assert!(!frames
             .iter()
             .any(|frame| frame["type"] == "sendSignal" && frame["command"] == 409));
@@ -95,6 +97,20 @@ fn outgoing_setup_and_ringing_timeouts_finish_as_zero_duration_outgoing_calls() 
         assert!(engine.call.is_none());
         assert_eq!(engine.phase, CallPhase::Idle);
     }
+}
+
+#[test]
+fn local_cancel_before_answer_still_sends_caller_cancel() {
+    let mut engine = engine();
+    engine.call = Some(test_call(CallPhase::Outgoing));
+    engine.phase = CallPhase::Outgoing;
+    engine.hangup("local");
+    let frames = engine.poll_outgoing_frames();
+    let cancel = command(&frames, "sendSignal", 405);
+    assert_eq!(cancel["data"]["toId"], "peer");
+    assert_eq!(cancel["data"]["callType"], 1);
+    assert_eq!(cancel["data"]["status"], 0);
+    assert_eq!(command(&frames, "sendSignal", 406)["data"]["status"], 103);
 }
 
 #[test]
@@ -187,6 +203,115 @@ fn sustained_early_audio_connects_a_ringing_caller_before_answer_signal() {
         command(&connected, "sendSignal", 408)["data"]["callId"],
         call_id
     );
+}
+
+#[test]
+fn successful_401_extends_ring_window_and_stale_ids_are_ignored() {
+    let mut engine = engine();
+    engine.on_zalo_frame(&json!({
+        "type":"update","command":"init","data":{"local":{"id":111}}
+    }));
+    engine.on_zalo_frame(&json!({
+        "type":"request","command":"makeCall",
+        "data":{"type":1,"partner":[{"id":"peer-123","name":"Peer"}]}
+    }));
+    let initial = engine.poll_outgoing_frames();
+    let call_id = command(&initial, "sendSignal", 401)["data"]["callId"]
+        .as_u64()
+        .unwrap();
+
+    engine.on_zalo_frame(&json!({
+        "type":"recvSignal","command":401,"data":{
+            "id":call_id,"status":0,"sessId":"012345678901234567890123456789",
+            "fromId":111,"toId":222,
+            "servers":[{"rtpaddr":"127.0.0.1:9000","rtcpaddr":"127.0.0.1:9001"}]
+        }
+    }));
+    let deadline = engine
+        .call
+        .as_ref()
+        .and_then(|call| call.deadline)
+        .expect("successful reservation keeps the ring window");
+    assert!(deadline > Instant::now() + Duration::from_secs(40));
+    assert_eq!(engine.phase, CallPhase::Ringing);
+    assert_eq!(engine.call.as_ref().unwrap().phase, CallPhase::Ringing);
+    assert!(engine
+        .poll_outgoing_frames()
+        .iter()
+        .any(|frame| frame["type"] == "sendSignal" && frame["command"] == 416));
+
+    // A late response for another call must not end the active call.
+    engine.on_zalo_frame(&json!({
+        "type":"recvSignal","command":401,"data":{"id":call_id + 1,"status":3}
+    }));
+    assert!(engine.call.is_some());
+    assert_ne!(engine.phase, CallPhase::Idle);
+    assert_eq!(engine.poll_outgoing_frames(), [] as [Value; 0]);
+}
+
+#[test]
+fn caller_timeout_after_successful_401_logs_no_answer_not_unreachable() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    engine.on_zalo_frame(&json!({
+        "type":"update","command":"init","data":{"local":{"id":111}}
+    }));
+    engine.on_zalo_frame(&json!({
+        "type":"request","command":"makeCall",
+        "data":{"type":1,"partner":[{"id":"peer-123","name":"Peer"}]}
+    }));
+    engine.poll_outgoing_frames();
+    engine.on_zalo_frame(&json!({
+        "type":"recvSignal","command":401,"data":{
+            "status":0,"sessId":"012345678901234567890123456789",
+            "fromId":111,"toId":222,
+            "servers":[{"rtpaddr":"127.0.0.1:9000","rtcpaddr":"127.0.0.1:9001"}]
+        }
+    }));
+    engine.poll_outgoing_frames();
+    engine.call.as_mut().unwrap().deadline = Some(
+        Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap(),
+    );
+    engine.tick();
+    let frames = engine.poll_outgoing_frames();
+    assert!(!frames
+        .iter()
+        .any(|frame| { frame["type"] == "sendSignal" && frame["command"] == 405 }));
+    assert_eq!(command(&frames, "sendSignal", 406)["data"]["status"], 103);
+    let bubble = frames
+        .iter()
+        .find(|frame| frame["type"] == "update" && frame["command"] == "bubble")
+        .unwrap();
+    assert_eq!(bubble["data"]["missed"], true);
+    assert_eq!(bubble["data"]["reason"], 2);
+    assert!(ui.lock().unwrap().iter().any(|message| {
+        message["type"] == "close" && message["statusCode"] == "recipientNoAnswer"
+    }));
+}
+
+#[test]
+fn caller_ring_signal_407_sets_ringing_before_401() {
+    let mut engine = engine();
+    engine.on_zalo_frame(&json!({
+        "type":"update","command":"init","data":{"local":{"id":111}}
+    }));
+    engine.on_zalo_frame(&json!({
+        "type":"request","command":"makeCall",
+        "data":{"type":1,"partner":[{"id":"peer-123","name":"Peer"}]}
+    }));
+    let initial = engine.poll_outgoing_frames();
+    let call_id = command(&initial, "sendSignal", 401)["data"]["callId"]
+        .as_u64()
+        .unwrap();
+
+    engine.on_zalo_frame(&json!({
+        "type":"recvSignal","command":407,"data":{"callId":call_id,"callerId":"peer-123"}
+    }));
+    assert_eq!(engine.phase, CallPhase::Ringing);
+    assert_eq!(engine.call.as_ref().unwrap().phase, CallPhase::Ringing);
+    assert!(engine.call.as_ref().unwrap().deadline.is_some());
 }
 
 #[test]
@@ -302,7 +427,7 @@ fn outgoing_call_negotiates_relay_and_finishes_over_call_v2() {
 }
 
 #[test]
-fn outgoing_remote_timeout_status_six_sends_legacy_unanswered_cancel_signal() {
+fn remote_answer_timeout_does_not_send_caller_cancel() {
     for phase in [CallPhase::Outgoing, CallPhase::Ringing] {
         for status in [6, 3] {
             let mut engine = engine();
@@ -318,15 +443,12 @@ fn outgoing_remote_timeout_status_six_sends_legacy_unanswered_cancel_signal() {
             }));
             let frames = engine.poll_outgoing_frames();
             let ended = command(&frames, "sendSignal", 406);
-            if status == 6 {
-                let cancel = command(&frames, "sendSignal", 405);
-                assert_eq!(cancel["data"]["toId"], "peer");
-                assert_eq!(cancel["data"]["callType"], 1);
-                assert_eq!(cancel["data"]["status"], 0);
-                assert!(!frames
-                    .iter()
-                    .any(|frame| frame["type"] == "sendSignal" && frame["command"] == 409));
-            }
+            assert!(!frames
+                .iter()
+                .any(|frame| { frame["type"] == "sendSignal" && frame["command"] == 405 }));
+            assert!(!frames
+                .iter()
+                .any(|frame| frame["type"] == "sendSignal" && frame["command"] == 409));
             assert_eq!(ended["data"]["duration"], 0);
             assert_eq!(ended["data"]["role"], true);
             assert_eq!(ended["data"]["status"], if status == 6 { 103 } else { 160 });
@@ -334,13 +456,19 @@ fn outgoing_remote_timeout_status_six_sends_legacy_unanswered_cancel_signal() {
                 .iter()
                 .find(|frame| frame["type"] == "update" && frame["command"] == "bubble")
                 .expect("call completion should update the call bubble");
-            assert_eq!(bubble["data"]["missed"], status == 6);
-            if status == 6 {
-                assert_eq!(
-                    bubble["data"]["reason"],
-                    if phase == CallPhase::Ringing { 2 } else { 5 }
-                );
-            }
+            assert_eq!(bubble["data"]["missed"], true);
+            assert_eq!(
+                bubble["data"]["reason"],
+                if status == 6 {
+                    if phase == CallPhase::Ringing {
+                        2
+                    } else {
+                        5
+                    }
+                } else {
+                    3
+                }
+            );
             assert_eq!(engine.phase, CallPhase::Idle);
         }
     }
@@ -2191,6 +2319,65 @@ fn incoming_group_call_can_be_accepted_or_rejected_through_ui_actions() {
 }
 
 #[test]
+fn incoming_group_ring_timeout_answers_not_pickup() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = EngineCore::new(false, true, Some(Box::new(CapturingUi(ui.clone()))));
+    engine.on_zalo_frame(&json!({
+        "type":"control","data":{
+            "act":"group_request",
+            "data":{
+                "id":654_323,"hostCall":222,"receiverId":111,"groupId":987,
+                "callType":1,
+                "callSetting":{
+                    "session":"012345678901234567890123456789",
+                    "servers":[{"rtpaddr":"127.0.0.1:9200","rtcpaddr":"127.0.0.1:9201"}],
+                    "zrtcConfig":{}
+                }
+            }
+        }
+    }));
+    engine.poll_outgoing_frames();
+    engine.group.as_mut().unwrap().deadline = Some(
+        Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap(),
+    );
+    engine.tick();
+    let frames = engine.poll_outgoing_frames();
+    let answer = command(&frames, "sendSignal", 12436);
+    assert_eq!(answer["data"]["status"], 6);
+    assert!(engine.group.is_none());
+    let messages = ui.lock().unwrap();
+    assert!(messages
+        .iter()
+        .any(|message| message["type"] == "close" && message["statusCode"] == "groupNoAnswer"));
+}
+
+#[test]
+fn group_connecting_timeout_reports_not_pickup_not_decline() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = connected_group_engine_with_ui(1, Some(Box::new(CapturingUi(ui.clone()))));
+    if let Some(group) = engine.group.as_mut() {
+        group.phase = GroupPhase::Connecting;
+        group.deadline = Some(
+            Instant::now()
+                .checked_sub(Duration::from_millis(1))
+                .unwrap(),
+        );
+    }
+    engine.tick();
+    let frames = engine.poll_outgoing_frames();
+    let answer = command(&frames, "sendSignal", 12436);
+    assert_eq!(answer["data"]["status"], 6);
+    assert!(engine.group.is_none());
+    assert!(ui
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|message| message["type"] == "close" && message["statusCode"] == "groupJoinRejected"));
+}
+
+#[test]
 fn incoming_group_call_rejects_missing_negative_and_overflow_ids() {
     for id in [None, Some(-1_i64), Some(4_294_967_296_i64)] {
         let mut engine = group_engine();
@@ -3329,10 +3516,216 @@ fn incoming_ring_timeout_answers_status_six_instead_of_declining() {
     let frames = engine.poll_outgoing_frames();
     let answer = command(&frames, "sendSignal", 402);
     assert_eq!(answer["data"]["status"], 6);
+    let ended = command(&frames, "sendSignal", 406);
+    assert_eq!(ended["data"]["status"], 103);
+    assert_eq!(ended["data"]["role"], false);
+    let bubble = frames
+        .iter()
+        .find(|frame| frame["type"] == "update" && frame["command"] == "bubble")
+        .expect("a ring timeout must create a missed-call bubble");
+    assert_eq!(bubble["data"]["missed"], true);
+    assert_eq!(bubble["data"]["reason"], 2);
     let messages = ui.lock().unwrap();
     assert!(messages
         .iter()
-        .any(|message| message["type"] == "close" && message["statusCode"] == "ended"));
+        .any(|message| message["type"] == "close" && message["statusCode"] == "notPickup"));
+}
+
+#[test]
+fn incoming_reject_logs_rejected_status_and_reason() {
+    let mut engine = engine();
+    let mut call = test_call(CallPhase::Incoming);
+    call.role = CallRole::Callee;
+    engine.call = Some(call);
+    engine.phase = CallPhase::Incoming;
+    let reject: UiAction = serde_json::from_value(json!({"action":"reject"})).unwrap();
+    engine.on_ui_action(&reject);
+    let frames = engine.poll_outgoing_frames();
+    let answer = command(&frames, "sendSignal", 402);
+    assert_eq!(answer["data"]["status"], 3);
+    let ended = command(&frames, "sendSignal", 406);
+    assert_eq!(ended["data"]["status"], 160);
+    let bubble = frames
+        .iter()
+        .find(|frame| frame["type"] == "update" && frame["command"] == "bubble")
+        .expect("a rejected call must update the bubble");
+    assert_eq!(bubble["data"]["missed"], true);
+    assert_eq!(bubble["data"]["reason"], 3);
+}
+
+#[test]
+fn setup_end_controls_map_reject_busy_and_cancel_statuses() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut caller = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    caller.call = Some(test_call(CallPhase::Ringing));
+    caller.phase = CallPhase::Ringing;
+    caller.on_zalo_frame(&json!({
+        "type":"control","data":{"act":"reject","data":{"callId":1}}
+    }));
+    let frames = caller.poll_outgoing_frames();
+    assert_eq!(command(&frames, "sendSignal", 406)["data"]["status"], 160);
+    let bubble = frames
+        .iter()
+        .find(|frame| frame["type"] == "update" && frame["command"] == "bubble")
+        .unwrap();
+    assert_eq!(bubble["data"]["missed"], true);
+    assert_eq!(bubble["data"]["reason"], 3);
+    assert!(ui.lock().unwrap().iter().any(|message| {
+        message["type"] == "close" && message["statusCode"] == "recipientDeclined"
+    }));
+
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut caller = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    caller.call = Some(test_call(CallPhase::Outgoing));
+    caller.phase = CallPhase::Outgoing;
+    caller.on_zalo_frame(&json!({
+        "type":"control","data":{"act":"busy","data":{"callId":1}}
+    }));
+    let frames = caller.poll_outgoing_frames();
+    assert_eq!(command(&frames, "sendSignal", 406)["data"]["status"], 160);
+    let bubble = frames
+        .iter()
+        .find(|frame| frame["type"] == "update" && frame["command"] == "bubble")
+        .unwrap();
+    assert_eq!(bubble["data"]["missed"], true);
+    assert_eq!(bubble["data"]["reason"], 1);
+    assert!(ui
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|message| { message["type"] == "close" && message["statusCode"] == "recipientBusy" }));
+
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut callee = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    let mut call = test_call(CallPhase::Incoming);
+    call.role = CallRole::Callee;
+    callee.call = Some(call);
+    callee.phase = CallPhase::Incoming;
+    callee.on_zalo_frame(&json!({
+        "type":"control","data":{"act":"cancel","data":{"callId":1}}
+    }));
+    let frames = callee.poll_outgoing_frames();
+    assert_eq!(command(&frames, "sendSignal", 406)["data"]["status"], 103);
+    let bubble = frames
+        .iter()
+        .find(|frame| frame["type"] == "update" && frame["command"] == "bubble")
+        .unwrap();
+    assert_eq!(bubble["data"]["missed"], true);
+    assert_eq!(bubble["data"]["reason"], 2);
+    assert!(ui
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|message| message["type"] == "close" && message["statusCode"] == "notPickup"));
+}
+
+#[test]
+fn recv_signal_cancel_on_incoming_logs_not_pickup() {
+    let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut engine = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+    let mut call = test_call(CallPhase::Incoming);
+    call.role = CallRole::Callee;
+    engine.call = Some(call);
+    engine.phase = CallPhase::Incoming;
+    engine.on_zalo_frame(&json!({
+        "type":"recvSignal","command":405,"data":{"callId":1}
+    }));
+    let frames = engine.poll_outgoing_frames();
+    assert_eq!(command(&frames, "sendSignal", 406)["data"]["status"], 103);
+    let bubble = frames
+        .iter()
+        .find(|frame| frame["type"] == "update" && frame["command"] == "bubble")
+        .unwrap();
+    assert_eq!(bubble["data"]["missed"], true);
+    assert_eq!(bubble["data"]["reason"], 2);
+    assert!(ui
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|message| message["type"] == "close" && message["statusCode"] == "notPickup"));
+}
+
+#[test]
+fn caller_reservation_statuses_map_busy_declined_and_unanswered() {
+    for (status, log_status, close_code, reason) in [
+        (2, 160, "recipientBusy", 1),
+        (3, 160, "recipientDeclined", 3),
+        (6, 103, "recipientNoAnswer", 2),
+    ] {
+        let ui = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut engine = EngineCore::new(false, false, Some(Box::new(CapturingUi(ui.clone()))));
+        engine.call = Some(test_call(CallPhase::Outgoing));
+        engine.phase = CallPhase::Outgoing;
+        engine.on_zalo_frame(&json!({
+            "type":"recvSignal","command":401,"data":{"status":status}
+        }));
+        let frames = engine.poll_outgoing_frames();
+        assert_eq!(
+            command(&frames, "sendSignal", 406)["data"]["status"],
+            log_status
+        );
+        let bubble = frames
+            .iter()
+            .find(|frame| frame["type"] == "update" && frame["command"] == "bubble")
+            .unwrap();
+        assert_eq!(bubble["data"]["missed"], true);
+        assert_eq!(bubble["data"]["reason"], reason);
+        assert!(ui
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|message| message["type"] == "close" && message["statusCode"] == close_code));
+    }
+}
+
+#[test]
+fn end_bubble_mapping_matches_electron_reason_enum() {
+    let mut caller_ringing = test_call(CallPhase::Ringing);
+    caller_ringing.role = CallRole::Caller;
+    assert_eq!(
+        end_bubble(&caller_ringing, 103, Some("recipientNoAnswer")),
+        (true, 2)
+    );
+    assert_eq!(
+        end_bubble(&caller_ringing, 103, Some("recipientUnreachable")),
+        (true, 2)
+    );
+    assert_eq!(end_bubble(&caller_ringing, 103, Some("ended")), (true, 4));
+
+    let caller_outgoing = test_call(CallPhase::Outgoing);
+    assert_eq!(
+        end_bubble(&caller_outgoing, 103, Some("recipientUnreachable")),
+        (true, 5)
+    );
+    assert_eq!(end_bubble(&caller_outgoing, 103, Some("ended")), (true, 5));
+    assert_eq!(
+        end_bubble(&caller_outgoing, 160, Some("recipientBusy")),
+        (true, 1)
+    );
+    assert_eq!(
+        end_bubble(&caller_outgoing, 160, Some("recipientDeclined")),
+        (true, 3)
+    );
+    assert_eq!(
+        end_bubble(&caller_outgoing, 103, Some("serverUnreachable")),
+        (true, 0)
+    );
+
+    let mut callee = test_call(CallPhase::Incoming);
+    callee.role = CallRole::Callee;
+    assert_eq!(end_bubble(&callee, 103, Some("notPickup")), (true, 2));
+    assert_eq!(end_bubble(&callee, 160, Some("declined")), (true, 3));
+
+    let mut connected = test_call(CallPhase::InCall);
+    connected.role = CallRole::Caller;
+    assert_eq!(
+        end_bubble(&connected, 50, Some("endedWithDuration")),
+        (false, 0)
+    );
+    assert_eq!(
+        end_bubble(&connected, 50, Some("poorConnection")),
+        (false, 0)
+    );
 }
 
 #[test]

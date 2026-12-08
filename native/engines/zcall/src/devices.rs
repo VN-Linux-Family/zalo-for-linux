@@ -52,11 +52,7 @@ pub struct CameraPref {
 }
 
 fn prefs_path() -> Option<PathBuf> {
-    std::env::var_os("ZALO_USER_DATA_DIR")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(crate::config::default_user_data_dir)
-        .map(|dir| dir.join("zcall-devices.json"))
+    crate::config::default_data_dir().map(|dir| dir.join("zcall-devices.json"))
 }
 
 #[must_use]
@@ -73,7 +69,7 @@ fn load_prefs_from(path: &Path) -> DevicePrefs {
 
 pub fn save_prefs(prefs: &DevicePrefs) -> Result<(), String> {
     let Some(path) = prefs_path() else {
-        return Err("ZALO_USER_DATA_DIR is not configured".into());
+        return Err("ZaloData directory is not configured".into());
     };
     save_prefs_to(&path, prefs)
 }
@@ -224,7 +220,7 @@ pub fn zalo_device_list() -> Value {
 
 pub fn update_from_zalo(data: &Value) -> Result<(), String> {
     let Some(path) = prefs_path() else {
-        return Err("ZALO_USER_DATA_DIR is not configured".into());
+        return Err("ZaloData directory is not configured".into());
     };
     update_from_zalo_at(&path, data)
 }
@@ -284,7 +280,7 @@ fn apply_zalo_device_config(prefs: &mut DevicePrefs, data: &Value) {
 
 pub fn update_advanced_options(data: &Value) -> Result<(), String> {
     let Some(path) = prefs_path() else {
-        return Err("ZALO_USER_DATA_DIR is not configured".into());
+        return Err("ZaloData directory is not configured".into());
     };
     update_advanced_options_at(&path, data)
 }

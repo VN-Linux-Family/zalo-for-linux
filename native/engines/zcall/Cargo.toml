@@ -29,19 +29,15 @@ pulseaudio = "0.3.2"
 
 v4l = "0.14"
 
-# egui UI: glow (OpenGL) only. wgpu/Vulkan and default fonts stay off.
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "wayland", "x11"] }
 egui = { version = "0.38.0", default-features = false }
-# Pure-Rust MP3/WAV decoding for Zalo's call tones; playback opens only while a tone is audible.
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3", "wav"] }
-# Decode Zalo's own PNG/SVG call-control assets instead of drawing approximations.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 resvg = { version = "0.48.1", default-features = false }
-ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
-
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 
 x11rb = { version = "0.13", default-features = false, features = ["composite", "shm", "xfixes"] }
-
 
 [lints]
 workspace = true

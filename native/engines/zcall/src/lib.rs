@@ -1,4 +1,4 @@
-//! `ZCall` Rust engine core and its direct UI transport module. Zalo helper lifecycle stays in the binary.
+//! `ZCall` Rust engine core, its egui call UI and the in-process transport. Zalo helper lifecycle stays in the binary.
 
 pub mod audio;
 pub mod camera;
@@ -6,8 +6,6 @@ pub mod config;
 pub mod crypto;
 pub mod devices;
 pub mod engine;
-#[path = "../ui/mod.rs"]
-pub mod gui;
 pub mod logging;
 pub mod media;
 pub mod protocol;

@@ -341,16 +341,6 @@ app.on('browser-window-created', (_evt, win) => {
 // Ready
 // ---------------------------------------------------------------------------
 
-/** Chromium's PipeWire screen-capture switch; the native zcall UI needs no JavaScript host. */
-function configureZcallCapture(app) {
-    const isWayland = (process.env.XDG_SESSION_TYPE || '').trim().toLowerCase() === 'wayland';
-    if (!isWayland) return;
-    if (!process.env.WAYLAND_DISPLAY) process.env.WAYLAND_DISPLAY = 'wayland-0';
-    const features = app.commandLine.getSwitchValue('enable-features').split(',').filter(Boolean);
-    if (!features.includes('WebRTCPipeWireCapturer')) features.push('WebRTCPipeWireCapturer');
-    app.commandLine.appendSwitch('enable-features', features.join(','));
-}
-
 app.once('ready', () => {
     if (!isPrimaryInstance()) return;
     try {
@@ -408,4 +398,3 @@ function bootstrap() {
 // literal "--" before it and a zalo:// URL. macOS delivers URLs via open-url.
 if (process.platform !== 'darwin') deepLink.prepareArguments(process.argv);
 bootstrap();
-configureZcallCapture(app); // Chromium switches (PipeWire screen capture on Wayland): after Zalo's own

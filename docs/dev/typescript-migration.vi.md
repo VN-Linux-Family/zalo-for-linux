@@ -155,7 +155,6 @@ tương đối.
    `module.exports` top-level, không chuyển thành module:
    `plugins/recalled-messages/renderer.ts`,
    `plugins/screenshot/ui/screencap.ts`,
-   `plugins/zcall/ui/{call,assets,i18n,incoming}.ts`,
    `plugins/language-core/renderer.ts`, `plugins/offline/renderer.ts`,
    `plugins/zadark/renderer.ts`, `extensions/zalo-for-linux/content.ts`.
 9. **Phạm vi format.** `npm run format` chỉ đụng code và Markdown. Không format
