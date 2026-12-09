@@ -30,8 +30,6 @@ pub enum Icon {
     Conference,
     Pin,
     Unpin,
-    Fullscreen,
-    FullscreenOff,
     Close,
     Check,
     Plus,

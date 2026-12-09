@@ -19,6 +19,7 @@ mod paint;
 mod session;
 mod state;
 mod theme;
+mod window;
 
 use eframe::egui;
 use serde::Deserialize;
@@ -130,6 +131,24 @@ impl WindowKind {
     }
 }
 
+/// Title shown before the first frame: `Zalo Call - <latest state name>`.
+///
+/// The fallback is `Zalo Call - Zalo`, then the peer name replaces `Zalo`
+/// before the window is created.
+fn initial_title(backlog: &[Outbound]) -> String {
+    let peer = backlog.iter().rev().find_map(|message| match message {
+        Outbound::Json(value) if value.get("type").and_then(Value::as_str) == Some("state") => {
+            value
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        }
+        _ => None,
+    });
+    format!("Zalo Call - {}", peer.as_deref().unwrap_or("Zalo"))
+}
+
 /// Run the one window the first call state asked for.
 pub fn run(
     inbox: UiInbox,
@@ -139,34 +158,13 @@ pub fn run(
 ) -> Result<(), String> {
     let assets = assets::Assets::locate(None)
         .ok_or_else(|| "call UI assets were not found next to the executable".to_string())?;
-    let incoming = matches!(kind, WindowKind::Incoming { .. });
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size(kind.size())
-            .with_decorations(!incoming)
-            .with_resizable(false)
-            .with_always_on_top()
-            .with_title(if incoming { "Zalo" } else { "Zalo Call" }),
-        renderer: eframe::Renderer::Glow,
-        multisampling: 0,
-        depth_buffer: 0,
-        stencil_buffer: 0,
-        centered: false,
-        persist_window: false,
-        system_font_fallback: false,
-        dithering: false,
-        glow_options: eframe::egui_glow::GlowConfiguration {
-            vsync: true,
-            hardware_acceleration: eframe::egui_glow::HardwareAcceleration::Required,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let title = initial_title(&backlog);
+    let options = window::native_options(kind, &title);
     eframe::run_native(
         "Zalo Call",
         options,
         Box::new(move |cc| {
-            app::App::new(cc, assets, inbox, backlog, locale)
+            app::App::new(cc, assets, inbox, backlog, locale, title)
                 .map(|app| Box::new(app) as Box<dyn eframe::App>)
                 .map_err(|error| {
                     Box::new(std::io::Error::other(error))
@@ -175,6 +173,23 @@ pub fn run(
         }),
     )
     .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn window_title_uses_the_latest_state_name() {
+        let peer = "Test Peer";
+        let backlog = vec![
+            Outbound::Json(json!({"type":"state","name":"Old Name"})),
+            Outbound::Json(json!({"type":"state","name":peer})),
+        ];
+        assert_eq!(initial_title(&backlog), format!("Zalo Call - {peer}"));
+        assert_eq!(initial_title(&[]), "Zalo Call - Zalo");
+    }
 }
 
 #[cfg(test)]

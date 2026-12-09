@@ -21,6 +21,7 @@ use crate::ui::paint::{self, ButtonStyle, Icon};
 use crate::ui::session::{self, Session};
 use crate::ui::state::{CallState, Params as StateParams, Phase};
 use crate::ui::theme;
+use crate::ui::window;
 
 mod incoming;
 mod video;
@@ -296,6 +297,7 @@ impl App {
         inbox: crate::ui::UiInbox,
         backlog: Vec<crate::ui::Outbound>,
         locale: Locale,
+        initial_title: String,
     ) -> Result<Self, String> {
         assets.install_fonts(&cc.egui_ctx)?;
         cc.egui_ctx.all_styles_mut(|style| {
@@ -361,6 +363,7 @@ impl App {
             screen_sources: Vec::new(),
         };
         app.rebuild_texts();
+        app.texts.title = initial_title;
         Ok(app)
     }
 
@@ -626,6 +629,7 @@ impl App {
             self.plan = None;
         }
         self.rebuild_texts();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.texts.title.clone()));
         ctx.request_repaint();
     }
 
@@ -930,11 +934,8 @@ impl App {
             self.state.name.clone()
         };
         self.texts.title.clear();
-        self.texts.title.push_str("Zalo Call");
-        if !self.texts.peer_name.is_empty() {
-            self.texts.title.push_str(" - ");
-            self.texts.title.push_str(&self.texts.peer_name);
-        }
+        self.texts.title.push_str("Zalo Call - ");
+        self.texts.title.push_str(&self.texts.peer_name);
         self.texts.peer_initial = first_initial(&self.state.name);
         self.texts.self_initial = first_initial(self.i18n.tr("self"));
         self.texts.status = status_text(&self.i18n, &self.state);
@@ -1295,7 +1296,7 @@ impl App {
         let mut x = stage.center().x - (total - gap).max(0.0) / 2.0;
         for note in notes.iter().flatten() {
             let width = note_pill_width(note);
-            let rect = Rect::from_min_size(pos2(x, stage.top() + 10.0), vec2(width, 26.0));
+            let rect = window::rect(pos2(x, stage.top() + 10.0), vec2(width, 26.0));
             painter.rect_filled(
                 rect,
                 egui::CornerRadius::same(13),
@@ -1306,7 +1307,7 @@ impl App {
         }
         if !self.texts.notice.is_empty() {
             let width = 360.0_f32.min(stage.width() - 32.0);
-            let rect = Rect::from_min_size(
+            let rect = window::rect(
                 pos2(stage.center().x - width / 2.0, stage.top() + 44.0),
                 vec2(width, 32.0),
             );
@@ -1353,7 +1354,7 @@ impl App {
     }
 
     fn draw_bar(&mut self, ctx: &egui::Context, ui: &egui::Ui, rect: Rect) {
-        let bar = Rect::from_min_size(
+        let bar = window::rect(
             pos2(rect.left(), rect.top() + layout::bar_y(rect.size())),
             vec2(rect.width(), 50.0),
         );
@@ -2338,7 +2339,7 @@ impl App {
 
     fn draw_settings(&mut self, _ctx: &egui::Context, ui: &egui::Ui, screen: Rect) {
         let size = vec2(460.0, 680.0);
-        let rect = Rect::from_min_size(
+        let rect = window::rect(
             pos2(
                 screen.left() + (screen.width() - size.x) / 2.0,
                 screen.top() + (screen.height() - size.y) / 2.0,
@@ -3019,8 +3020,7 @@ impl App {
         let mut y = screen.bottom() - 96.0;
         if !self.screen_notice.text.is_empty() {
             let width = 360.0_f32.min(screen.width() - 32.0);
-            let rect =
-                Rect::from_min_size(pos2(screen.center().x - width / 2.0, y), vec2(width, 44.0));
+            let rect = window::rect(pos2(screen.center().x - width / 2.0, y), vec2(width, 44.0));
             ui.painter().rect_filled(
                 rect,
                 egui::CornerRadius::same(paint::radius_u8(theme::R0)),
@@ -3037,8 +3037,7 @@ impl App {
         }
         if !self.toast.text.is_empty() {
             let width = 360.0_f32.min(screen.width() - 32.0);
-            let rect =
-                Rect::from_min_size(pos2(screen.center().x - width / 2.0, y), vec2(width, 44.0));
+            let rect = window::rect(pos2(screen.center().x - width / 2.0, y), vec2(width, 44.0));
             ui.painter().rect_filled(
                 rect,
                 egui::CornerRadius::same(paint::radius_u8(theme::R0)),
@@ -3048,7 +3047,7 @@ impl App {
         }
         if !self.texts.network.is_empty() {
             let width = 280.0_f32.min(screen.width() - 32.0);
-            let rect = Rect::from_min_size(
+            let rect = window::rect(
                 pos2(screen.center().x - width / 2.0, screen.top() + 8.0),
                 vec2(width, 32.0),
             );
@@ -3221,7 +3220,7 @@ fn note_pill_width(text: &str) -> f32 {
 
 fn share_dialog_rect(screen: Rect) -> Rect {
     let size = vec2(470.0, 560.0);
-    Rect::from_min_size(
+    window::rect(
         pos2(
             screen.left() + (screen.width() - size.x) / 2.0,
             screen.top() + (screen.height() - size.y) / 2.0,

@@ -31,6 +31,7 @@ pulseaudio = "0.3.2"
 v4l = "0.14"
 
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "wayland", "x11"] }
+winit = { version = "0.30.13", default-features = false, features = ["wayland-csd-adwaita"] }
 egui = { version = "0.38.0", default-features = false }
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3", "wav"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }

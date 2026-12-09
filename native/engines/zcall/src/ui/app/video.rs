@@ -4,6 +4,7 @@ use super::{
     fit_rect, layout, paint, pos2, theme, vec2, Action, App, ButtonStyle, Color32, Control,
     GroupLayout, Icon, Id, Rect, Sense, Stroke, StrokeKind,
 };
+use crate::ui::window;
 
 impl App {
     pub(super) fn draw_compact(&mut self, _ctx: &egui::Context, ui: &egui::Ui, rect: Rect) {
@@ -269,10 +270,8 @@ impl App {
 
     fn draw_self_pip(&mut self, ctx: &egui::Context, ui: &egui::Ui, rect: Rect) {
         let width = (rect.width() / 6.0).max(170.0);
-        let pip = Rect::from_min_size(
-            pos2(rect.right() - width - 16.0, rect.top() + 16.0),
-            vec2(width, width * 9.0 / 16.0),
-        );
+        let size = window::snap_size(vec2(width, width * 9.0 / 16.0));
+        let pip = window::rect(pos2(rect.right() - size.x - 16.0, rect.top() + 16.0), size);
         if self.input_flags.local_hidden {
             let show = Rect::from_min_size(
                 pos2(rect.right() - 32.0, rect.top() + 18.0),

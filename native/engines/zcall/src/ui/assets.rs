@@ -102,6 +102,14 @@ pub struct IconTextures {
     textures: std::collections::BTreeMap<crate::ui::paint::Icon, egui::TextureHandle>,
 }
 
+/// Icons from the old macOS window chrome. They are never loaded: the desktop
+/// environment owns the title bar and its close/minimize/maximize buttons.
+const LEGACY_WINDOW_CHROME_ASSETS: &[&str] = &[
+    "icon/resources/offical/icn-call-expandwindow@3x.png",
+    "icon/resources/offical/icn-call-minimizewindow@3x.png",
+    "icon/resources/offical/close_white.png",
+];
+
 const ICON_FILES: &[(crate::ui::paint::Icon, &str)] = &[
     (
         crate::ui::paint::Icon::End,
@@ -179,16 +187,8 @@ const ICON_FILES: &[(crate::ui::paint::Icon, &str)] = &[
         "icon/resources/svg/unpin.svg",
     ),
     (
-        crate::ui::paint::Icon::Fullscreen,
-        "icon/resources/offical/icn-call-expandwindow@3x.png",
-    ),
-    (
-        crate::ui::paint::Icon::FullscreenOff,
-        "icon/resources/offical/icn-call-minimizewindow@3x.png",
-    ),
-    (
         crate::ui::paint::Icon::Close,
-        "icon/resources/offical/close_white.png",
+        "icon2/resources/offical-v2/close.png",
     ),
     (
         crate::ui::paint::Icon::Check,
@@ -208,7 +208,7 @@ const ICON_FILES: &[(crate::ui::paint::Icon, &str)] = &[
     ),
     (
         crate::ui::paint::Icon::Expand,
-        "icon/resources/offical/icn-call-expandwindow@3x.png",
+        "icon/resources/offical/icn-call-cameraview-expand@3x.png",
     ),
 ];
 
@@ -250,8 +250,6 @@ impl IconTextures {
             crate::ui::paint::Icon::Conference,
             crate::ui::paint::Icon::Pin,
             crate::ui::paint::Icon::Unpin,
-            crate::ui::paint::Icon::Fullscreen,
-            crate::ui::paint::Icon::FullscreenOff,
             crate::ui::paint::Icon::Close,
             crate::ui::paint::Icon::Check,
             crate::ui::paint::Icon::Plus,
@@ -275,6 +273,11 @@ impl IconTextures {
             let Some((_, relative)) = ICON_FILES.iter().find(|(known, _)| known == icon) else {
                 continue;
             };
+            if LEGACY_WINDOW_CHROME_ASSETS.contains(relative) {
+                return Err(format!(
+                    "window chrome is drawn by the desktop environment: {relative}"
+                ));
+            }
             let bytes = std::fs::read(assets.dir.join(relative))
                 .map_err(|error| format!("cannot read icon {relative}: {error}"))?;
             let is_svg = std::path::Path::new(relative)
@@ -358,6 +361,21 @@ fn render_svg(bytes: &[u8]) -> Result<egui::ColorImage, String> {
         [pixel_width as usize, pixel_height as usize],
         pixmap.data(),
     ))
+}
+
+#[cfg(test)]
+mod chrome_policy_tests {
+    use super::*;
+
+    #[test]
+    fn never_loads_legacy_window_chrome_assets() {
+        for forbidden in LEGACY_WINDOW_CHROME_ASSETS {
+            assert!(
+                !ICON_FILES.iter().any(|(_, path)| *path == *forbidden),
+                "{forbidden} must be provided by the desktop environment"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
