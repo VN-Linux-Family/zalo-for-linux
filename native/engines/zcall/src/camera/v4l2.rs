@@ -1,6 +1,6 @@
 //! V4L2 device probing and capture-format negotiation.
 
-use super::{encode_camera_frame, CameraCapture, CameraFrameContext};
+use super::{encode_camera_frame, nv12_to_yuyv, CameraCapture, CameraFrameContext};
 use openh264::encoder::{
     BitRate, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile, UsageType,
 };
@@ -28,7 +28,7 @@ pub(super) fn open_camera_device(
     device_path: Option<&str>,
     width: u32,
     height: u32,
-) -> Result<(Device, String, usize, usize, usize), String> {
+) -> Result<(Device, String, usize, usize, usize, bool), String> {
     // Inventory only advertises nodes with V4L2 capture + streaming capability
     // and YUYV support. Probe the saved choice first, then try the other verified
     // nodes; a metadata node or a capture node that rejects our format is not a
@@ -49,13 +49,14 @@ pub(super) fn open_camera_device(
     let mut errors = Vec::new();
     for path in candidates {
         match try_open_camera_device(&path, width, height) {
-            Ok((device, actual_width, actual_height, stride)) => {
+            Ok((device, actual_width, actual_height, stride, nv12)) => {
                 crate::zcall_log!(
-                    "[zcall-camera] V4L2 device selected: {path}, {}x{}, stride={stride}",
+                    "[zcall-camera] V4L2 device selected: {path}, {}x{}, stride={stride}, format={}",
                     actual_width,
-                    actual_height
+                    actual_height,
+                    if nv12 { "NV12" } else { "YUYV" }
                 );
-                return Ok((device, path, actual_width, actual_height, stride));
+                return Ok((device, path, actual_width, actual_height, stride, nv12));
             }
             Err(error) => {
                 crate::zcall_debug!("[zcall-camera] V4L2 candidate {path} rejected: {error}");
@@ -64,7 +65,7 @@ pub(super) fn open_camera_device(
         }
     }
     if errors.is_empty() {
-        Err("No usable V4L2 camera found (requires capture, streaming, and YUYV)".into())
+        Err("No usable V4L2 camera found (requires capture, streaming, and YUYV or NV12)".into())
     } else {
         Err(format!("No usable V4L2 camera: {}", errors.join("; ")))
     }
@@ -75,41 +76,60 @@ fn try_open_camera_device(
     path: &str,
     width: u32,
     height: u32,
-) -> Result<(Device, usize, usize, usize), String> {
+) -> Result<(Device, usize, usize, usize, bool), String> {
     let device = Device::with_path(path).map_err(|error| format!("Open {path}: {error}"))?;
-    let mut format = device
+    let base = device
         .format()
         .map_err(|error| format!("Read camera format {path}: {error}"))?;
-    format.width = width.clamp(160, 1920) & !1;
-    format.height = height.clamp(120, 1080) & !1;
-    format.fourcc = FourCC::new(b"YUYV");
-    let format = device
-        .set_format(&format)
-        .map_err(|error| format!("Configure camera {path}: {error}"))?;
-
-    if format.fourcc != FourCC::new(b"YUYV") {
-        return Err(format!(
-            "Camera {path} did not accept YUYV (returned {:?})",
-            format.fourcc
+    let mut errors = Vec::new();
+    for fourcc in [FourCC::new(b"YUYV"), FourCC::new(b"NV12")] {
+        let mut format = base;
+        format.width = width.clamp(160, 1920) & !1;
+        format.height = height.clamp(120, 1080) & !1;
+        format.fourcc = fourcc;
+        let format = match device.set_format(&format) {
+            Ok(format) => format,
+            Err(error) => {
+                errors.push(format!("{fourcc:?}: {error}"));
+                continue;
+            }
+        };
+        if format.fourcc != fourcc {
+            errors.push(format!("{fourcc:?}: device returned {:?}", format.fourcc));
+            continue;
+        }
+        let actual_width = format.width as usize;
+        let actual_height = format.height as usize;
+        let bytes_per_pixel = if fourcc == FourCC::new(b"NV12") { 1 } else { 2 };
+        if actual_width < 2
+            || actual_height < 2
+            || !actual_width.is_multiple_of(2)
+            || !actual_height.is_multiple_of(2)
+            || (format.stride as usize) < actual_width * bytes_per_pixel
+            || (fourcc == FourCC::new(b"NV12") && !actual_height.is_multiple_of(2))
+        {
+            errors.push(format!(
+                "{fourcc:?}: invalid format {actual_width}x{actual_height} stride {}",
+                format.stride
+            ));
+            continue;
+        }
+        return Ok((
+            device,
+            actual_width,
+            actual_height,
+            format.stride as usize,
+            fourcc == FourCC::new(b"NV12"),
         ));
     }
-    let actual_width = format.width as usize;
-    let actual_height = format.height as usize;
-    if actual_width < 2
-        || actual_height < 2
-        || !actual_width.is_multiple_of(2)
-        || !actual_height.is_multiple_of(2)
-        || (format.stride as usize) < actual_width * 2
-    {
-        return Err(format!(
-            "Invalid YUYV camera format {}x{} stride {}",
-            actual_width, actual_height, format.stride
-        ));
-    }
 
-    Ok((device, actual_width, actual_height, format.stride as usize))
+    Err(format!(
+        "Camera {path} accepted no supported format ({})",
+        errors.join("; ")
+    ))
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn start_v4l2(
     device_path: Option<&str>,
     width: u32,
@@ -125,12 +145,13 @@ pub(super) fn start_v4l2(
 
     #[cfg(target_os = "linux")]
     {
-        let (device, path, actual_width, actual_height, stride) =
+        let (device, path, actual_width, actual_height, stride, nv12) =
             open_camera_device(device_path, width, height)?;
         crate::zcall_log!(
-            "[zcall-camera] V4L2 stream opening: path={path}, {}x{}, stride={stride}, requested_fps={fps}, bitrate={bitrate}bps",
+            "[zcall-camera] V4L2 stream opening: path={path}, {}x{}, stride={stride}, format={}, requested_fps={fps}, bitrate={bitrate}bps",
             actual_width,
-            actual_height
+            actual_height,
+            if nv12 { "NV12" } else { "YUYV" }
         );
 
         let frame_context = CameraFrameContext {
@@ -144,7 +165,8 @@ pub(super) fn start_v4l2(
                 .intra_frame_period(IntraFramePeriod::from_num_frames(fps.clamp(5, 30) * 2)),
             actual_width,
             actual_height,
-            stride,
+            // NV12 frames are converted to packed YUYV before encoding.
+            stride: if nv12 { actual_width * 2 } else { stride },
             frame_width: actual_width as u32,
             frame_height: actual_height as u32,
         };
@@ -176,8 +198,23 @@ pub(super) fn start_v4l2(
                                 "[zcall-camera] V4L2 frame {frame_count}: {} bytes",
                                 data.len()
                             );
+                            let converted;
+                            let frame = if nv12 {
+                                let Some(yuyv) =
+                                    nv12_to_yuyv(data, actual_width, actual_height, stride)
+                                else {
+                                    crate::zcall_log!(
+                                        "[zcall-camera] Dropped malformed NV12 frame"
+                                    );
+                                    continue;
+                                };
+                                converted = yuyv;
+                                converted.as_slice()
+                            } else {
+                                data
+                            };
                             if !encode_camera_frame(
-                                data,
+                                frame,
                                 &mut encoder,
                                 &worker_force_keyframe,
                                 &frame_context,
@@ -252,9 +289,11 @@ pub(crate) fn camera_device_paths() -> Vec<(String, String)> {
         let Ok(formats) = device.enum_formats() else {
             continue;
         };
+        // Require a format the capture worker can convert. YUYV is preferred,
+        // but NV12-only ISPs (Asahi) are perfectly usable.
         if !formats
             .iter()
-            .any(|format| format.fourcc == FourCC::new(b"YUYV"))
+            .any(|format| matches!(&format.fourcc.repr, b"YUYV" | b"NV12"))
         {
             continue;
         }
