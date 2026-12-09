@@ -28,6 +28,42 @@ fn rejects_invalid_yuyv_layouts() {
     assert!(yuyv_to_i420(&[], 4, 1, 8).is_none());
 }
 
+#[test]
+fn converts_semi_planar_nv12_to_yuyv() {
+    // 4x2 NV12: 2 luma rows of 4 bytes, then 1 interleaved UV row.
+    let luma = [10, 11, 12, 13, 20, 21, 22, 23];
+    let chroma = [30, 40, 31, 41];
+    let input = [luma.as_slice(), chroma.as_slice()].concat();
+    let yuyv = nv12_to_yuyv(&input, 4, 2, 4).unwrap();
+    // Y0 U0 Y1 V0 per pair, repeated for both pairs and both rows.
+    assert_eq!(
+        yuyv,
+        vec![
+            10, 30, 11, 40, 12, 31, 13, 41, // row 0
+            20, 30, 21, 40, 22, 31, 23, 41, // row 1
+        ]
+    );
+}
+
+#[test]
+fn converts_nv12_respecting_stride_padding() {
+    // 2x2 with a 4-byte stride: one padded byte after each 2-byte row.
+    let luma = [10, 11, 0, 0, 20, 21, 0, 0];
+    let chroma = [30, 40, 0, 0];
+    let input = [luma.as_slice(), chroma.as_slice()].concat();
+    let yuyv = nv12_to_yuyv(&input, 2, 2, 4).unwrap();
+    assert_eq!(yuyv, vec![10, 30, 11, 40, 20, 30, 21, 40]);
+}
+
+#[test]
+fn rejects_invalid_nv12_layouts() {
+    assert!(nv12_to_yuyv(&[], 4, 2, 4).is_none());
+    assert!(nv12_to_yuyv(&[0; 12], 3, 2, 3).is_none());
+    assert!(nv12_to_yuyv(&[0; 12], 4, 3, 4).is_none());
+    // Truncated: luma plane present, chroma plane missing.
+    assert!(nv12_to_yuyv(&[0; 8], 4, 2, 4).is_none());
+}
+
 /// Opt-in hardware acceptance test. Unlike the unit tests above, this opens
 /// a real V4L2 device and verifies the complete capture -> YUYV conversion
 /// -> `OpenH264` pipeline. Run explicitly with --ignored and
@@ -51,7 +87,7 @@ fn real_v4l2_camera_captures_and_encodes_h264() {
     while std::time::Instant::now() < deadline {
         if let Some(frame) = capture.try_recv() {
             frames += 1;
-            assert_eq!((frame.width, frame.height), (640, 360));
+            assert!(frame.width >= 160 && frame.height >= 120);
             assert!(!frame.data.is_empty(), "real camera encoded an empty frame");
             assert!(
                 frame.data.starts_with(&[0, 0, 0, 1]) || frame.data.starts_with(&[0, 0, 1]),

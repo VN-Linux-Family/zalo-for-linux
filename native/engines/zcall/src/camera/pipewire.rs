@@ -1,8 +1,8 @@
 //! Native `PipeWire` camera capture backend.
 
 use super::{
-    bgra_to_yuyv, encode_camera_frame, uyvy_to_yuyv, CameraCapture, CameraFrameContext,
-    EncodedCameraFrame,
+    bgra_to_yuyv, encode_camera_frame, nv12_to_yuyv, uyvy_to_yuyv, CameraCapture,
+    CameraFrameContext, EncodedCameraFrame,
 };
 use openh264::encoder::{
     BitRate, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile, UsageType,
@@ -106,6 +106,10 @@ impl CameraCapture {
                 VideoFormat::Bgrx,
                 VideoFormat::Yuy2,
                 VideoFormat::Uyvy,
+                // Asahi and other ISP pipelines expose NV12 only. Offering it
+                // keeps the stream negotiable instead of failing with
+                // "no more input formats".
+                VideoFormat::Nv12,
             ],
             size: VideoSizeRange {
                 default: (width, height),
@@ -137,7 +141,7 @@ impl CameraCapture {
         let stream = PipeWireStream::connect_with_options(remote, &caps, &options)
             .map_err(|error| format!("Open PipeWire camera stream: {error}"))?;
         crate::zcall_log!(
-            "[zcall-camera] PipeWire camera stream connected: caps=BGRA/BGRx/YUY2/UYVY, size={}x{}..{}x{}, encode={}x{}, fps={}",
+            "[zcall-camera] PipeWire camera stream connected: caps=BGRA/BGRx/YUY2/UYVY/NV12, size={}x{}..{}x{}, encode={}x{}, fps={}",
             caps.size.min.0,
             caps.size.min.1,
             caps.size.max.0,
@@ -245,6 +249,9 @@ fn spawn_pipewire_camera_worker(worker: PipeWireCameraWorker) -> Result<JoinHand
                                 frame_height,
                                 frame_stride,
                             ),
+                            VideoFormat::Nv12 => {
+                                nv12_to_yuyv(&frame.data, frame_width, frame_height, frame_width)
+                            }
                         };
                         let Some(yuyv) = yuyv else {
                             crate::zcall_log!(
