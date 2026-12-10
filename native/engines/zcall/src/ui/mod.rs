@@ -17,11 +17,11 @@ mod i18n;
 mod layout;
 mod paint;
 mod session;
+mod size;
 mod state;
 mod theme;
 mod window;
 
-use eframe::egui;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -114,20 +114,12 @@ impl WindowKind {
 
     #[must_use]
     pub fn size(self) -> [f32; 2] {
-        match self {
-            Self::Incoming { video, no_answer } => {
-                let size = layout::incoming_size(video, no_answer);
-                [size.x, size.y]
-            }
-            Self::Voice => {
-                let size = layout::voice_size(egui::vec2(1920.0, 1080.0));
-                [size.x, size.y]
-            }
-            Self::Video => {
-                let size = layout::video_size(egui::vec2(1920.0, 1080.0));
-                [size.x, size.y]
-            }
-        }
+        let size = match self {
+            Self::Incoming { video, no_answer } => size::incoming(video, no_answer),
+            Self::Voice => size::voice(),
+            Self::Video => size::video(),
+        };
+        [size.x, size.y]
     }
 }
 

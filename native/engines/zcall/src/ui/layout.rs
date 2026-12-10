@@ -10,12 +10,7 @@ pub const THUMB_GAP: f32 = crate::ui::theme::G0;
 pub const COLUMN_GAP: f32 = crate::ui::theme::G1;
 pub const COLUMN_RIGHT: f32 = 2.0;
 
-/// Incoming notice: 344 wide; 291 with video, 232 for voice or "answer without camera".
-#[must_use]
-pub fn incoming_size(video: bool, no_answer: bool) -> Vec2 {
-    window::snap_size(vec2(344.0, if video && !no_answer { 291.0 } else { 232.0 }))
-}
-
+/// Incoming notice anchors at the top-right: `x = Xmax - 344 - 10`, `y = 10`.
 #[must_use]
 pub fn incoming_pos(screen: Vec2) -> Pos2 {
     window::snap_pos(pos2(
@@ -24,30 +19,9 @@ pub fn incoming_pos(screen: Vec2) -> Pos2 {
     ))
 }
 
-/// Default 1:1 video window from `3.2`, with the documented 500x300 minimum.
-#[must_use]
-pub fn video_size(screen: Vec2) -> Vec2 {
-    let w0 = (screen.x / 2.0).max(600.0);
-    let h0 = 9.0 * w0 / 16.0;
-    let w = w0.min(screen.x - 48.0).max(500.0);
-    let h = h0.min(screen.y - 96.0).max(300.0);
-    window::snap_size(vec2(w, h))
-}
-
-#[must_use]
-pub fn voice_size(screen: Vec2) -> Vec2 {
-    let height = window::clamp(screen.y.min(610.0) - 60.0, 420.0, screen.y - 16.0);
-    window::snap_size(vec2(448.0, height))
-}
-
 #[must_use]
 pub fn centered(size: Vec2, screen: Vec2) -> Pos2 {
     window::snap_pos(pos2((screen.x - size.x) / 2.0, (screen.y - size.y) / 2.0))
-}
-
-#[must_use]
-pub fn compact_size() -> Vec2 {
-    window::snap_size(vec2(300.0, 264.0))
 }
 
 #[must_use]
@@ -75,24 +49,25 @@ pub fn center_x(width: f32) -> f32 {
     window::clamp(width / 2.0, 208.0, (width - 208.0).max(208.0)).round()
 }
 
-/// The six positions of the always-present centre cluster and right cluster.
+/// Positions from Zalo's call bar: a camera pill, the end button and a
+/// microphone pill in the centre; share/invite on the left; full screen,
+/// layout and settings on the right.
 #[must_use]
 pub fn bar_button_pos(width: f32, height: f32) -> BarPositions {
     let xc = center_x(width);
     let ybtn = button_row_y(vec2(width, height));
-    let ydrop = (height - 44.0).round();
     BarPositions {
         share: window::snap_pos(pos2(5.0, ybtn)),
-        invite: window::snap_pos(pos2(49.0, ybtn)),
-        add: window::snap_pos(pos2(93.0, ybtn)),
-        speaker: window::snap_pos(pos2(xc - 100.0, ybtn)),
-        speaker_drop: window::snap_pos(pos2(xc - 60.0, ydrop)),
+        invite: window::snap_pos(pos2(width - 180.0, ybtn)),
+        camera: window::snap_pos(pos2(xc - 120.0, ybtn)),
+        camera_drop: window::snap_pos(pos2(xc - 80.0, ybtn)),
         end: window::snap_pos(pos2(xc - 20.0, ybtn)),
-        mic: window::snap_pos(pos2(xc + 20.0, ybtn)),
-        mic_drop: window::snap_pos(pos2(xc + 60.0, ydrop)),
-        layout: window::snap_pos(pos2(width - 117.0, ybtn)),
-        camera: window::snap_pos(pos2(width - 77.0, ybtn)),
-        more: window::snap_pos(pos2(width - 37.0, ybtn)),
+        mic: window::snap_pos(pos2(xc + 40.0, ybtn)),
+        mic_drop: window::snap_pos(pos2(xc + 80.0, ybtn)),
+        fullscreen: window::snap_pos(pos2(width - 135.0, ybtn)),
+        fullscreen_alone: window::snap_pos(pos2(width - 90.0, ybtn)),
+        layout: window::snap_pos(pos2(width - 90.0, ybtn)),
+        settings: window::snap_pos(pos2(width - 45.0, ybtn)),
     }
 }
 
@@ -100,31 +75,21 @@ pub fn bar_button_pos(width: f32, height: f32) -> BarPositions {
 pub struct BarPositions {
     pub share: Pos2,
     pub invite: Pos2,
-    pub add: Pos2,
-    pub speaker: Pos2,
-    pub speaker_drop: Pos2,
+    pub camera: Pos2,
+    pub camera_drop: Pos2,
     pub end: Pos2,
     pub mic: Pos2,
     pub mic_drop: Pos2,
+    pub fullscreen: Pos2,
+    pub fullscreen_alone: Pos2,
     pub layout: Pos2,
-    pub camera: Pos2,
-    pub more: Pos2,
+    pub settings: Pos2,
 }
 
-/// Bottom bar hides the left tools below 720 px and the layout tool below 560.
+/// Radius of a circular control.
 #[must_use]
-pub fn show_left_tools(width: f32) -> bool {
-    width >= 720.0
-}
-
-/// Radius of a circular control; 36 below 560 px, otherwise 40.
-#[must_use]
-pub fn tool_size(width: f32) -> f32 {
-    if width < 560.0 {
-        36.0
-    } else {
-        40.0
-    }
+pub fn tool_size(_width: f32) -> f32 {
+    40.0
 }
 
 /// Grid layout for a group call (`3.9`).

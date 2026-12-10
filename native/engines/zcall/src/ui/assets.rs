@@ -19,19 +19,20 @@ pub struct Assets {
 impl Assets {
     #[must_use]
     pub fn locate(explicit: Option<&Path>) -> Option<Self> {
-        let mut candidates = Vec::with_capacity(4);
+        let mut candidates = Vec::with_capacity(8);
         if let Some(path) = explicit {
             candidates.push(path.to_path_buf());
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 candidates.push(dir.join("assets"));
-                candidates.push(dir.join("../../app/native/zcall/assets"));
+                candidates.extend(nearby_asset_dirs(dir));
             }
         }
         if let Ok(cwd) = std::env::current_dir() {
             candidates.push(cwd.join("app/native/zcall/assets"));
             candidates.push(cwd.join("assets"));
+            candidates.extend(nearby_asset_dirs(&cwd));
         }
         candidates.into_iter().find_map(|dir| {
             if dir.join("fonts/ZaloSegoeUI-Regular.ttf").is_file() {
@@ -91,6 +92,15 @@ impl Assets {
     }
 }
 
+fn nearby_asset_dirs(start: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    start.ancestors().take(8).flat_map(|ancestor| {
+        [
+            ancestor.join("app/native/zcall/assets"),
+            ancestor.join("native/engines/zcall/assets"),
+        ]
+    })
+}
+
 fn normalize(path: PathBuf) -> PathBuf {
     std::fs::canonicalize(&path).unwrap_or(path)
 }
@@ -101,14 +111,6 @@ fn normalize(path: PathBuf) -> PathBuf {
 pub struct IconTextures {
     textures: std::collections::BTreeMap<crate::ui::paint::Icon, egui::TextureHandle>,
 }
-
-/// Icons from the old macOS window chrome. They are never loaded: the desktop
-/// environment owns the title bar and its close/minimize/maximize buttons.
-const LEGACY_WINDOW_CHROME_ASSETS: &[&str] = &[
-    "icon/resources/offical/icn-call-expandwindow@3x.png",
-    "icon/resources/offical/icn-call-minimizewindow@3x.png",
-    "icon/resources/offical/close_white.png",
-];
 
 const ICON_FILES: &[(crate::ui::paint::Icon, &str)] = &[
     (
@@ -152,21 +154,28 @@ const ICON_FILES: &[(crate::ui::paint::Icon, &str)] = &[
         "icon/resources/svg/micoff.svg",
     ),
     (
-        crate::ui::paint::Icon::Speaker,
-        "icon2/resources/offical-v2/speak.png",
+        crate::ui::paint::Icon::MenuMic,
+        "icon2/resources/offical-v2/voice.png",
     ),
     (
-        crate::ui::paint::Icon::SpeakerOff,
-        "icon2/resources/offical-v2/speaker_off.png",
+        crate::ui::paint::Icon::MenuCamera,
+        "icon2/resources/offical-v2/video.png",
+    ),
+    (
+        crate::ui::paint::Icon::MenuSpeaker,
+        "icon2/resources/offical-v2/speak.png",
     ),
     (
         crate::ui::paint::Icon::Caret,
         "icon/resources/svg/dropup.svg",
     ),
-    (crate::ui::paint::Icon::More, "icon/resources/svg/more.svg"),
+    (
+        crate::ui::paint::Icon::CaretDisabled,
+        "icon/resources/svg/dropupdisable.svg",
+    ),
     (
         crate::ui::paint::Icon::Settings,
-        "icon2/resources/offical-v2/setting.png",
+        "icon/resources/svg/setting.svg",
     ),
     (
         crate::ui::paint::Icon::Share,
@@ -187,13 +196,30 @@ const ICON_FILES: &[(crate::ui::paint::Icon, &str)] = &[
         "icon/resources/svg/unpin.svg",
     ),
     (
+        crate::ui::paint::Icon::Fullscreen,
+        "icon/resources/offical/icn-call-expandwindow@3x.png",
+    ),
+    (
+        crate::ui::paint::Icon::FullscreenOff,
+        "icon/resources/offical/icn-call-minimizewindow@3x.png",
+    ),
+    (
         crate::ui::paint::Icon::Close,
-        "icon2/resources/offical-v2/close.png",
+        "icon/resources/offical/close_white.png",
     ),
     (
         crate::ui::paint::Icon::Check,
         "icon/resources/offical/icn_callsetting_check.png",
     ),
+    (
+        crate::ui::paint::Icon::Speaker,
+        "icon2/resources/offical-v2/speaker.png",
+    ),
+    (
+        crate::ui::paint::Icon::SpeakerOff,
+        "icon2/resources/offical-v2/speaker_off.png",
+    ),
+    (crate::ui::paint::Icon::More, "icon/resources/svg/more.svg"),
     (
         crate::ui::paint::Icon::Plus,
         "icon/resources/offical/icn-call-add@3x.png",
@@ -201,14 +227,6 @@ const ICON_FILES: &[(crate::ui::paint::Icon, &str)] = &[
     (
         crate::ui::paint::Icon::Window,
         "icon/resources/svg/sharescreen.svg",
-    ),
-    (
-        crate::ui::paint::Icon::Minimize,
-        "icon/resources/svg/collapse.svg",
-    ),
-    (
-        crate::ui::paint::Icon::Expand,
-        "icon/resources/offical/icn-call-cameraview-expand@3x.png",
     ),
 ];
 
@@ -223,39 +241,48 @@ impl IconTextures {
             Icon::CameraOff,
             Icon::Settings,
             Icon::Close,
+            Icon::MenuMic,
+            Icon::MenuSpeaker,
+            Icon::MenuCamera,
+            Icon::Check,
         ]
     }
 
     #[must_use]
     pub fn all() -> &'static [crate::ui::paint::Icon] {
+        use crate::ui::paint::Icon;
         &[
-            crate::ui::paint::Icon::End,
-            crate::ui::paint::Icon::AcceptAudio,
-            crate::ui::paint::Icon::AcceptVideo,
-            crate::ui::paint::Icon::Camera,
-            crate::ui::paint::Icon::CameraOff,
-            crate::ui::paint::Icon::CameraDisabled,
-            crate::ui::paint::Icon::Mic,
-            crate::ui::paint::Icon::MicOff,
-            crate::ui::paint::Icon::MicDisabled,
-            crate::ui::paint::Icon::MicMuted,
-            crate::ui::paint::Icon::Speaker,
-            crate::ui::paint::Icon::SpeakerOff,
-            crate::ui::paint::Icon::Caret,
-            crate::ui::paint::Icon::More,
-            crate::ui::paint::Icon::Settings,
-            crate::ui::paint::Icon::Share,
-            crate::ui::paint::Icon::ShareOff,
-            crate::ui::paint::Icon::Grid,
-            crate::ui::paint::Icon::Conference,
-            crate::ui::paint::Icon::Pin,
-            crate::ui::paint::Icon::Unpin,
-            crate::ui::paint::Icon::Close,
-            crate::ui::paint::Icon::Check,
-            crate::ui::paint::Icon::Plus,
-            crate::ui::paint::Icon::Window,
-            crate::ui::paint::Icon::Minimize,
-            crate::ui::paint::Icon::Expand,
+            Icon::End,
+            Icon::AcceptAudio,
+            Icon::AcceptVideo,
+            Icon::Camera,
+            Icon::CameraOff,
+            Icon::CameraDisabled,
+            Icon::Mic,
+            Icon::MicOff,
+            Icon::MicDisabled,
+            Icon::MicMuted,
+            Icon::MenuMic,
+            Icon::MenuCamera,
+            Icon::MenuSpeaker,
+            Icon::Caret,
+            Icon::CaretDisabled,
+            Icon::Settings,
+            Icon::Share,
+            Icon::ShareOff,
+            Icon::Grid,
+            Icon::Conference,
+            Icon::Pin,
+            Icon::Unpin,
+            Icon::Fullscreen,
+            Icon::FullscreenOff,
+            Icon::Close,
+            Icon::Check,
+            Icon::Speaker,
+            Icon::SpeakerOff,
+            Icon::More,
+            Icon::Plus,
+            Icon::Window,
         ]
     }
 
@@ -273,11 +300,6 @@ impl IconTextures {
             let Some((_, relative)) = ICON_FILES.iter().find(|(known, _)| known == icon) else {
                 continue;
             };
-            if LEGACY_WINDOW_CHROME_ASSETS.contains(relative) {
-                return Err(format!(
-                    "window chrome is drawn by the desktop environment: {relative}"
-                ));
-            }
             let bytes = std::fs::read(assets.dir.join(relative))
                 .map_err(|error| format!("cannot read icon {relative}: {error}"))?;
             let is_svg = std::path::Path::new(relative)
@@ -364,15 +386,66 @@ fn render_svg(bytes: &[u8]) -> Result<egui::ColorImage, String> {
 }
 
 #[cfg(test)]
-mod chrome_policy_tests {
+mod icon_registry_tests {
     use super::*;
 
     #[test]
-    fn never_loads_legacy_window_chrome_assets() {
-        for forbidden in LEGACY_WINDOW_CHROME_ASSETS {
+    fn every_icon_has_a_registered_file() {
+        for icon in IconTextures::all() {
             assert!(
-                !ICON_FILES.iter().any(|(_, path)| *path == *forbidden),
-                "{forbidden} must be provided by the desktop environment"
+                ICON_FILES.iter().any(|(known, _)| known == icon),
+                "{icon:?} has no file in the icon registry"
+            );
+        }
+    }
+
+    #[test]
+    fn registry_uses_the_javascript_asset_paths() {
+        let expected = [
+            "icon2/resources/offical-v2/endcall.png",
+            "icon2/resources/offical-v2/accept_audiocall.png",
+            "icon2/resources/offical-v2/accept_videocall.png",
+            "icon2/resources/offical-v2/camera1.png",
+            "icon2/resources/offical-v2/camera_off1.png",
+            "icon2/resources/offical-v2/camera_disabled1.png",
+            "icon2/resources/offical-v2/mic1.png",
+            "icon2/resources/offical-v2/mic_off1.png",
+            "icon2/resources/offical-v2/mic_disabled1.png",
+            "icon/resources/svg/micoff.svg",
+            "icon2/resources/offical-v2/voice.png",
+            "icon2/resources/offical-v2/video.png",
+            "icon2/resources/offical-v2/speak.png",
+            "icon/resources/svg/dropup.svg",
+            "icon/resources/svg/dropupdisable.svg",
+            "icon/resources/svg/setting.svg",
+            "icon/resources/svg/sharescreen.svg",
+            "icon/resources/svg/sharescreenoff.svg",
+            "icon/resources/svg/grid.svg",
+            "icon/resources/svg/conference.svg",
+            "icon/resources/svg/pin.svg",
+            "icon/resources/svg/unpin.svg",
+            "icon/resources/offical/icn-call-expandwindow@3x.png",
+            "icon/resources/offical/icn-call-minimizewindow@3x.png",
+            "icon/resources/offical/close_white.png",
+            "icon/resources/offical/icn_callsetting_check.png",
+        ];
+        for path in expected {
+            assert!(
+                ICON_FILES.iter().any(|(_, known)| *known == path),
+                "legacy JavaScript icon {path} is missing from the Rust registry"
+            );
+        }
+    }
+
+    #[test]
+    fn registered_files_exist_in_the_source_assets() {
+        let Some(assets) = Assets::locate(None) else {
+            return;
+        };
+        for (icon, path) in ICON_FILES {
+            assert!(
+                assets.dir.join(*path).is_file(),
+                "{icon:?} points at missing asset {path}"
             );
         }
     }

@@ -13,7 +13,7 @@ fn first_state_selects_the_surface_and_never_a_startup_window() {
             no_answer: false
         }
     );
-    assert_eq!(incoming.size(), [344.0, 291.0]);
+    assert_eq!(incoming.size(), [344.0, 290.0]);
 
     let unsupported = WindowKind::from_state(&json!({
         "type":"state","phase":"incoming","video":true,"group":true,

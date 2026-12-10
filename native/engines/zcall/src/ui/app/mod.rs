@@ -19,6 +19,7 @@ use crate::ui::i18n::{I18n, Locale, Params};
 use crate::ui::layout;
 use crate::ui::paint::{self, ButtonStyle, Icon};
 use crate::ui::session::{self, Session};
+use crate::ui::size;
 use crate::ui::state::{CallState, Params as StateParams, Phase};
 use crate::ui::theme;
 use crate::ui::window;
@@ -49,10 +50,9 @@ enum GroupLayout {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MenuKind {
     Mic,
-    Speaker,
+    Camera,
     All,
     Share,
-    More,
     Member(u32),
 }
 
@@ -61,21 +61,16 @@ struct MenuItem {
     selected: bool,
     header: bool,
     separator: bool,
+    icon: Option<Icon>,
     action: Option<Vec<u8>>,
     local: Option<LocalAction>,
 }
 
 #[derive(Clone, Copy, Debug)]
 enum LocalAction {
-    Fullscreen,
-    Layout,
-    Settings,
-    Compact,
-    HideSelf,
-    Share,
+    SpeakerToggle,
     ShareMonitor,
     ShareList,
-    Invite,
 }
 
 struct Menu {
@@ -452,20 +447,20 @@ impl App {
             return;
         }
         let screen = screen_size(ctx);
-        let (size, position) = match desired {
+        let (window_size, position) = match desired {
             WindowPlan::Incoming { no_answer } => (
-                layout::incoming_size(self.state.flags.video, no_answer),
+                size::incoming(self.state.flags.video, no_answer),
                 layout::incoming_pos(screen),
             ),
-            WindowPlan::Voice => (
-                layout::voice_size(screen),
-                layout::centered(layout::voice_size(screen), screen),
-            ),
-            WindowPlan::Video => (
-                layout::video_size(screen),
-                layout::centered(layout::video_size(screen), screen),
-            ),
-            WindowPlan::Compact => (layout::compact_size(), layout::compact_pos(screen)),
+            WindowPlan::Voice => {
+                let size = size::voice();
+                (size, layout::centered(size, screen))
+            }
+            WindowPlan::Video => {
+                let size = size::video();
+                (size, layout::centered(size, screen))
+            }
+            WindowPlan::Compact => (size::compact(), layout::compact_pos(screen)),
             WindowPlan::Settings => (
                 vec2(460.0, 680.0),
                 layout::dialog_pos(vec2(460.0, 680.0), screen),
@@ -479,7 +474,17 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             self.flags.fullscreen = false;
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        // Only the video/group surface is resizable; its minimum comes from
+        // the JS spec. Every other surface is fixed to its specified size.
+        let resizable = matches!(desired, WindowPlan::Video);
+        let minimum = if resizable {
+            size::video_minimum()
+        } else {
+            window_size
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(minimum));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(resizable));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(window_size));
         ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
         self.plan = Some(desired);
     }
@@ -1273,7 +1278,6 @@ impl App {
             self.draw_video(ctx, ui, rect);
         } else {
             self.draw_voice(ctx, ui, rect);
-            return;
         }
         self.draw_top_controls(ctx, ui, rect);
         self.draw_bar(ctx, ui, rect);
@@ -1366,9 +1370,6 @@ impl App {
     }
 
     fn draw_bar_left(&mut self, ui: &egui::Ui, rect: Rect) {
-        if !layout::show_left_tools(rect.width()) {
-            return;
-        }
         let pos = layout::bar_button_pos(rect.width(), rect.height());
         let size = layout::tool_size(rect.width());
         let input = self.input_enabled();
@@ -1380,61 +1381,44 @@ impl App {
                 vec2(size, size),
             )
         };
-        let share_rect = button(pos.share);
-        if self
-            .control(
-                ui,
-                Control {
-                    rect: share_rect,
-                    id: 0x4001,
-                    icon: if self.state.local.sharing {
-                        Icon::ShareOff
-                    } else {
-                        Icon::Share
-                    },
-                    enabled: connected && self.state.has_video(),
-                    active: self.state.local.sharing,
-                    style: ButtonStyle::transparent(theme::R3),
-                },
-                input,
-            )
-            .clicked()
-        {
-            if self.state.local.sharing {
-                self.send(Action::ScreenStop);
-            } else {
-                self.open_share_menu(share_rect);
-            }
-        }
-        let invite_rect = button(pos.invite);
-        let invite_enabled = connected && (!self.state.flags.group || self.state.flags.host);
-        if self
-            .control(
-                ui,
-                Control {
-                    rect: invite_rect,
-                    id: 0x4002,
-                    icon: Icon::Plus,
-                    enabled: invite_enabled,
-                    active: false,
-                    style: ButtonStyle::transparent(theme::R3),
-                },
-                input,
-            )
-            .clicked()
-        {
-            self.send(Action::InviteMembers);
-        }
-        if self.state.flags.group && layout::show_left_tools(rect.width()) {
-            let add_rect = button(pos.add);
+        if self.state.has_video() && connected {
+            let share_rect = button(pos.share);
             if self
                 .control(
                     ui,
                     Control {
-                        rect: add_rect,
-                        id: 0x4003,
+                        rect: share_rect,
+                        id: 0x4001,
+                        icon: if self.state.local.sharing {
+                            Icon::ShareOff
+                        } else {
+                            Icon::Share
+                        },
+                        enabled: connected,
+                        active: self.state.local.sharing,
+                        style: ButtonStyle::transparent(theme::R3),
+                    },
+                    input,
+                )
+                .clicked()
+            {
+                if self.state.local.sharing {
+                    self.send(Action::ScreenStop);
+                } else {
+                    self.open_share_menu(share_rect);
+                }
+            }
+        }
+        if self.state.flags.group && connected && self.state.flags.host {
+            let invite_rect = button(pos.invite);
+            if self
+                .control(
+                    ui,
+                    Control {
+                        rect: invite_rect,
+                        id: 0x4002,
                         icon: Icon::Plus,
-                        enabled: invite_enabled,
+                        enabled: true,
                         active: false,
                         style: ButtonStyle::transparent(theme::R3),
                     },
@@ -1449,11 +1433,12 @@ impl App {
 
     fn draw_bar_center(&mut self, ui: &egui::Ui, rect: Rect) {
         let pos = layout::bar_button_pos(rect.width(), rect.height());
+        let size = layout::tool_size(rect.width());
         let painter = ui.painter();
-        for x in [pos.speaker.x, pos.mic.x] {
+        for x in [pos.camera.x, pos.mic.x] {
             let pill = Rect::from_min_size(
-                pos2(rect.left() + x, rect.top() + pos.speaker.y),
-                vec2(80.0, 40.0),
+                pos2(rect.left() + x, rect.top() + pos.camera.y),
+                vec2(80.0, size),
             );
             painter.rect_filled(
                 pill,
@@ -1467,66 +1452,15 @@ impl App {
                 StrokeKind::Inside,
             );
         }
-        self.draw_bar_speaker(ui, rect);
+        self.draw_bar_camera(ui, rect);
+        self.draw_bar_end(ui, rect);
         self.draw_bar_mic(ui, rect);
     }
 
-    fn draw_bar_speaker(&mut self, ui: &egui::Ui, rect: Rect) {
+    fn draw_bar_end(&mut self, ui: &egui::Ui, rect: Rect) {
         let pos = layout::bar_button_pos(rect.width(), rect.height());
         let size = layout::tool_size(rect.width());
         let input = self.input_enabled();
-        let connected = self.state.is_connected();
-        let speaker_rect = Rect::from_min_size(
-            pos2(rect.left() + pos.speaker.x, rect.top() + pos.speaker.y),
-            vec2(size, size),
-        );
-        if self
-            .control(
-                ui,
-                Control {
-                    rect: speaker_rect,
-                    id: 0x4004,
-                    icon: if self.state.audio.speaker_off {
-                        Icon::SpeakerOff
-                    } else {
-                        Icon::Speaker
-                    },
-                    enabled: connected,
-                    active: self.state.audio.speaker_off,
-                    style: ButtonStyle::transparent(theme::R3),
-                },
-                input,
-            )
-            .clicked()
-        {
-            self.send(Action::Speaker {
-                off: !self.state.audio.speaker_off,
-            });
-        }
-        let speaker_drop = Rect::from_min_size(
-            pos2(
-                rect.left() + pos.speaker_drop.x,
-                rect.top() + pos.speaker_drop.y,
-            ),
-            vec2(37.0, 37.0),
-        );
-        if self
-            .control(
-                ui,
-                Control {
-                    rect: speaker_drop,
-                    id: 0x4005,
-                    icon: Icon::Caret,
-                    enabled: connected,
-                    active: false,
-                    style: ButtonStyle::transparent(theme::R0),
-                },
-                input,
-            )
-            .clicked()
-        {
-            self.open_device_menu(MenuKind::Speaker, speaker_drop);
-        }
         let end_rect = Rect::from_min_size(
             pos2(rect.left() + pos.end.x, rect.top() + pos.end.y),
             vec2(size, size),
@@ -1540,7 +1474,7 @@ impl App {
                     icon: Icon::End,
                     enabled: !self.state.is_ended(),
                     active: false,
-                    style: ButtonStyle::filled(theme::C9, theme::R3, theme::C7),
+                    style: ButtonStyle::filled(theme::C9, theme::R4, theme::C7),
                 },
                 input,
             )
@@ -1548,6 +1482,71 @@ impl App {
         {
             self.send(Action::Hangup);
             self.mark_ending(ui.ctx());
+        }
+    }
+
+    fn draw_bar_camera(&mut self, ui: &egui::Ui, rect: Rect) {
+        let pos = layout::bar_button_pos(rect.width(), rect.height());
+        let size = layout::tool_size(rect.width());
+        let input = self.input_enabled();
+        let sharing = self.state.local.sharing && !self.state.flags.group;
+        let usable = self.state.has_video() && !self.state.is_ended() && !sharing;
+        let camera_rect = Rect::from_min_size(
+            pos2(rect.left() + pos.camera.x, rect.top() + pos.camera.y),
+            vec2(size, size),
+        );
+        if self
+            .control(
+                ui,
+                Control {
+                    rect: camera_rect,
+                    id: 0x4004,
+                    icon: if !usable {
+                        Icon::CameraDisabled
+                    } else if self.state.local.camera_on {
+                        Icon::Camera
+                    } else {
+                        Icon::CameraOff
+                    },
+                    enabled: usable,
+                    active: false,
+                    style: ButtonStyle::transparent(theme::R4),
+                },
+                input,
+            )
+            .clicked()
+        {
+            self.send(Action::Camera {
+                on: !self.state.local.camera_on,
+            });
+        }
+        let camera_drop = Rect::from_min_size(
+            pos2(
+                rect.left() + pos.camera_drop.x,
+                rect.top() + pos.camera_drop.y,
+            ),
+            vec2(size, size),
+        );
+        if self
+            .control(
+                ui,
+                Control {
+                    rect: camera_drop,
+                    id: 0x4005,
+                    icon: if usable {
+                        Icon::Caret
+                    } else {
+                        Icon::CaretDisabled
+                    },
+                    enabled: usable,
+                    active: false,
+                    style: ButtonStyle::transparent(theme::R4),
+                },
+                input,
+            )
+            .clicked()
+        {
+            self.open_device_menu(MenuKind::Camera, camera_drop);
         }
     }
 
@@ -1575,7 +1574,7 @@ impl App {
                     },
                     enabled: connected,
                     active: self.state.audio.muted,
-                    style: ButtonStyle::transparent(theme::R3),
+                    style: ButtonStyle::transparent(theme::R4),
                 },
                 input,
             )
@@ -1587,7 +1586,7 @@ impl App {
         }
         let mic_drop = Rect::from_min_size(
             pos2(rect.left() + pos.mic_drop.x, rect.top() + pos.mic_drop.y),
-            vec2(37.0, 37.0),
+            vec2(size, size),
         );
         if self
             .control(
@@ -1595,10 +1594,14 @@ impl App {
                 Control {
                     rect: mic_drop,
                     id: 0x4008,
-                    icon: Icon::Caret,
+                    icon: if connected {
+                        Icon::Caret
+                    } else {
+                        Icon::CaretDisabled
+                    },
                     enabled: connected,
                     active: false,
-                    style: ButtonStyle::transparent(theme::R0),
+                    style: ButtonStyle::transparent(theme::R4),
                 },
                 input,
             )
@@ -1608,19 +1611,46 @@ impl App {
         }
     }
 
-    fn local_video_visible(&self) -> bool {
-        self.texture(true, 0).is_some()
-            || (self.texture(false, 0).is_some() && !self.state.peer.cam_off)
-            || self.state.local.camera_on
-    }
-
     fn draw_bar_right(&mut self, ctx: &egui::Context, ui: &egui::Ui, rect: Rect) {
         let pos = layout::bar_button_pos(rect.width(), rect.height());
         let size = layout::tool_size(rect.width());
         let input = self.input_enabled();
         let connected = self.state.is_connected();
-        let video_ui = self.state.flags.group || self.local_video_visible();
-        if video_ui {
+        let show_layout = self.state.flags.group && connected;
+        let full_pos = if show_layout {
+            pos.fullscreen
+        } else {
+            pos.fullscreen_alone
+        };
+        if self.state.has_video() && !self.flags.compact {
+            let full = Rect::from_min_size(
+                pos2(rect.left() + full_pos.x, rect.top() + full_pos.y),
+                vec2(size, size),
+            );
+            if self
+                .control(
+                    ui,
+                    Control {
+                        rect: full,
+                        id: 0x400b,
+                        icon: if self.flags.fullscreen {
+                            Icon::FullscreenOff
+                        } else {
+                            Icon::Fullscreen
+                        },
+                        enabled: !self.state.is_ended(),
+                        active: false,
+                        style: ButtonStyle::transparent(theme::R3),
+                    },
+                    input,
+                )
+                .clicked()
+            {
+                self.flags.fullscreen = !self.flags.fullscreen;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.flags.fullscreen));
+            }
+        }
+        if show_layout {
             let layout_rect = Rect::from_min_size(
                 pos2(rect.left() + pos.layout.x, rect.top() + pos.layout.y),
                 vec2(size, size),
@@ -1630,7 +1660,7 @@ impl App {
                     ui,
                     Control {
                         rect: layout_rect,
-                        id: 0x400b,
+                        id: 0x400c,
                         icon: if self.group_layout == GroupLayout::Grid {
                             Icon::Conference
                         } else {
@@ -1654,63 +1684,30 @@ impl App {
                 }
                 self.send(Action::Log("group layout toggle"));
             }
-            let cam_rect = Rect::from_min_size(
-                pos2(rect.left() + pos.camera.x, rect.top() + pos.camera.y),
-                vec2(size, size),
-            );
-            let cam_enabled = connected && self.state.has_video() && !self.state.local.sharing;
-            if self
-                .control(
-                    ui,
-                    Control {
-                        rect: cam_rect,
-                        id: 0x400c,
-                        icon: if !cam_enabled {
-                            Icon::CameraDisabled
-                        } else if self.state.local.camera_on {
-                            Icon::Camera
-                        } else {
-                            Icon::CameraOff
-                        },
-                        enabled: cam_enabled,
-                        active: self.state.local.camera_on && cam_enabled,
-                        style: ButtonStyle::transparent(theme::R3),
-                    },
-                    input,
-                )
-                .clicked()
-            {
-                self.send(Action::Camera {
-                    on: !self.state.local.camera_on,
-                });
-            }
         }
-        let more_rect = Rect::from_min_size(
-            pos2(rect.left() + pos.more.x, rect.top() + pos.more.y),
-            vec2(32.0, 40.0),
+        let settings = Rect::from_min_size(
+            pos2(rect.left() + pos.settings.x, rect.top() + pos.settings.y),
+            vec2(size, size),
         );
         if self
             .control(
                 ui,
                 Control {
-                    rect: more_rect,
+                    rect: settings,
                     id: 0x400d,
-                    icon: Icon::More,
-                    enabled: connected,
+                    icon: Icon::Settings,
+                    enabled: !self.state.is_ended(),
                     active: false,
-                    style: ButtonStyle::transparent(theme::R0),
+                    style: ButtonStyle::transparent(theme::R3),
                 },
                 input,
             )
             .clicked()
         {
-            self.open_more_menu(more_rect);
+            self.open_settings();
         }
-        let _ = ctx;
     }
-}
 
-impl App {
     fn set_compact(&mut self, compact: bool) {
         if compact && self.flags.fullscreen {
             self.flags.fullscreen = false;
@@ -1742,6 +1739,7 @@ impl App {
                     selected: false,
                     header: false,
                     separator: false,
+                    icon: None,
                     action: None,
                     local: Some(LocalAction::ShareMonitor),
                 },
@@ -1750,87 +1748,9 @@ impl App {
                     selected: false,
                     header: false,
                     separator: false,
+                    icon: None,
                     action: None,
                     local: Some(LocalAction::ShareList),
-                },
-            ],
-            mic_row: false,
-        });
-    }
-
-    fn open_more_menu(&mut self, anchor: Rect) {
-        self.menu = Some(Menu {
-            kind: MenuKind::More,
-            anchor: pos2(anchor.center().x, anchor.top()),
-            rect: Rect::NOTHING,
-            items: vec![
-                MenuItem {
-                    label: if self.flags.fullscreen {
-                        self.i18n.tr("leaveFullscreen").to_owned()
-                    } else {
-                        self.i18n.tr("fullscreen").to_owned()
-                    },
-                    selected: self.flags.fullscreen,
-                    header: false,
-                    separator: false,
-                    action: None,
-                    local: Some(LocalAction::Fullscreen),
-                },
-                MenuItem {
-                    label: self.i18n.tr("layout").to_owned(),
-                    selected: self.group_layout == GroupLayout::Conference,
-                    header: false,
-                    separator: false,
-                    action: None,
-                    local: Some(LocalAction::Layout),
-                },
-                MenuItem {
-                    label: self.i18n.tr("devices").to_owned(),
-                    selected: false,
-                    header: false,
-                    separator: true,
-                    action: None,
-                    local: Some(LocalAction::Settings),
-                },
-                MenuItem {
-                    label: if self.state.local.sharing {
-                        self.i18n.tr("stopScreen").to_owned()
-                    } else {
-                        self.i18n.tr("screen").to_owned()
-                    },
-                    selected: self.state.local.sharing,
-                    header: false,
-                    separator: false,
-                    action: None,
-                    local: Some(LocalAction::Share),
-                },
-                MenuItem {
-                    label: self.i18n.tr("addMember").to_owned(),
-                    selected: false,
-                    header: false,
-                    separator: false,
-                    action: None,
-                    local: Some(LocalAction::Invite),
-                },
-                MenuItem {
-                    label: self.i18n.tr("compact").to_owned(),
-                    selected: self.flags.compact,
-                    header: false,
-                    separator: true,
-                    action: None,
-                    local: Some(LocalAction::Compact),
-                },
-                MenuItem {
-                    label: if self.input_flags.local_hidden {
-                        self.i18n.tr("expand").to_owned()
-                    } else {
-                        self.i18n.tr("self").to_owned()
-                    },
-                    selected: self.input_flags.local_hidden,
-                    header: false,
-                    separator: false,
-                    action: None,
-                    local: Some(LocalAction::HideSelf),
                 },
             ],
             mic_row: false,
@@ -1855,6 +1775,7 @@ impl App {
                 selected: false,
                 header: true,
                 separator: false,
+                icon: None,
                 action: None,
                 local: None,
             });
@@ -1868,6 +1789,7 @@ impl App {
                 selected: false,
                 header: false,
                 separator: false,
+                icon: None,
                 action: Some(
                     json!({"action":"muteMember","userId":src.to_string(),"on":!member.media.muted})
                         .to_string()
@@ -1881,6 +1803,7 @@ impl App {
                     selected: false,
                     header: false,
                     separator: false,
+                    icon: None,
                     action: Some(
                         json!({"action":"stopShare","userId":member.owner_uid.max(src).to_string()})
                             .to_string()
@@ -1894,6 +1817,7 @@ impl App {
                 selected: false,
                 header: false,
                 separator: false,
+                icon: None,
                 action: Some(
                     json!({"action":"removeMember","userId":src.to_string()})
                         .to_string()
@@ -1917,7 +1841,10 @@ impl App {
         };
         let mut items = Vec::new();
         if matches!(kind, MenuKind::Mic | MenuKind::All) {
-            items.push(header_item(self.i18n.tr("chooseMic")));
+            items.push(header_item_with_icon(
+                self.i18n.tr("chooseMic"),
+                Icon::MenuMic,
+            ));
             push_devices(
                 &mut items,
                 &self.devices.mics,
@@ -1927,11 +1854,14 @@ impl App {
                 self.i18n.tr("defaultDevice"),
             );
         }
-        if matches!(kind, MenuKind::Speaker | MenuKind::All) {
+        if matches!(kind, MenuKind::Mic | MenuKind::All) {
             if !items.is_empty() {
                 items.push(separator_item());
             }
-            items.push(header_item(self.i18n.tr("chooseSpeaker")));
+            items.push(header_item_with_icon(
+                self.i18n.tr("chooseSpeaker"),
+                Icon::MenuSpeaker,
+            ));
             push_devices(
                 &mut items,
                 &self.devices.speakers,
@@ -1940,12 +1870,30 @@ impl App {
                 &self.devices.default_speaker,
                 self.i18n.tr("defaultDevice"),
             );
+            items.push(MenuItem {
+                label: if self.state.audio.speaker_off {
+                    self.i18n.tr("unmuteSpeaker").to_owned()
+                } else {
+                    self.i18n.tr("muteSpeaker").to_owned()
+                },
+                selected: self.state.audio.speaker_off,
+                header: false,
+                separator: false,
+                icon: None,
+                action: None,
+                local: Some(LocalAction::SpeakerToggle),
+            });
         }
-        if matches!(kind, MenuKind::All) && (!self.state.local.sharing || self.state.flags.group) {
+        if matches!(kind, MenuKind::Camera | MenuKind::All)
+            && (!self.state.local.sharing || self.state.flags.group)
+        {
             if !items.is_empty() {
                 items.push(separator_item());
             }
-            items.push(header_item(self.i18n.tr("chooseCamera")));
+            items.push(header_item_with_icon(
+                self.i18n.tr("chooseCamera"),
+                Icon::MenuCamera,
+            ));
             push_devices(
                 &mut items,
                 &self.devices.cameras,
@@ -1956,7 +1904,7 @@ impl App {
             );
         }
         let has_any = items.iter().any(|item| !item.header && !item.separator);
-        if !has_any && !matches!(kind, MenuKind::Share | MenuKind::More) {
+        if !has_any && !matches!(kind, MenuKind::Share) {
             items.push(header_item(self.i18n.tr("noDevices")));
         }
         if let Some(menu) = self.menu.as_mut() {
@@ -1997,7 +1945,7 @@ impl App {
         );
         let (clicked, cursor) = self.draw_menu_items(ui, rect);
         if let Some(index) = clicked {
-            self.apply_menu_pick(ctx, index, rect);
+            self.apply_menu_pick(index);
             return;
         }
         if mic_row {
@@ -2034,9 +1982,22 @@ impl App {
                     Stroke::new(1.0, theme::C13),
                 );
             } else if item.header {
+                let mut text_rect = row.shrink2(vec2(8.0, 0.0));
+                if let Some(icon) = item.icon {
+                    self.icons.paint(
+                        painter,
+                        icon,
+                        Rect::from_center_size(
+                            pos2(row.left() + 26.0, row.center().y),
+                            vec2(20.0, 20.0),
+                        ),
+                        theme::C7,
+                    );
+                    text_rect.set_left(row.left() + 45.0);
+                }
                 paint::text_left(
-                    &painter.with_clip_rect(row),
-                    row.shrink2(vec2(8.0, 0.0)),
+                    &painter.with_clip_rect(text_rect),
+                    text_rect,
                     &item.label,
                     theme::t5(),
                     theme::C8,
@@ -2082,7 +2043,7 @@ impl App {
         (clicked, cursor)
     }
 
-    fn apply_menu_pick(&mut self, ctx: &egui::Context, index: usize, rect: Rect) {
+    fn apply_menu_pick(&mut self, index: usize) {
         let (action, local) = if let Some(menu) = self.menu.as_mut() {
             menu.items
                 .get_mut(index)
@@ -2096,9 +2057,8 @@ impl App {
             return;
         }
         if let Some(local) = local {
-            let anchor = self.menu.as_ref().map_or(rect.center(), |menu| menu.anchor);
             self.menu = None;
-            self.handle_local(ctx, local, anchor);
+            self.handle_local(local);
             return;
         }
         self.menu = None;
@@ -2244,37 +2204,11 @@ impl App {
         );
     }
 
-    fn handle_local(&mut self, ctx: &egui::Context, action: LocalAction, anchor: Pos2) {
+    fn handle_local(&mut self, action: LocalAction) {
         match action {
-            LocalAction::Fullscreen => {
-                if self.state.has_video() && !self.flags.compact {
-                    self.flags.fullscreen = !self.flags.fullscreen;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.flags.fullscreen));
-                }
-            }
-            LocalAction::Layout => {
-                if self.state.flags.group {
-                    self.group_layout = if self.group_layout == GroupLayout::Grid {
-                        GroupLayout::Conference
-                    } else {
-                        GroupLayout::Grid
-                    };
-                    if self.group_layout == GroupLayout::Grid {
-                        self.pinned = None;
-                    }
-                    self.send(Action::Log("group layout menu"));
-                }
-            }
-            LocalAction::Settings => self.open_settings(),
-            LocalAction::Compact => self.set_compact(!self.flags.compact),
-            LocalAction::HideSelf => self.input_flags.local_hidden = !self.input_flags.local_hidden,
-            LocalAction::Share => {
-                if self.state.local.sharing {
-                    self.send(Action::ScreenStop);
-                } else {
-                    self.open_share_menu(Rect::from_center_size(anchor, vec2(1.0, 1.0)));
-                }
-            }
+            LocalAction::SpeakerToggle => self.send(Action::Speaker {
+                off: !self.state.audio.speaker_off,
+            }),
             LocalAction::ShareMonitor => {
                 let request = self.next_request;
                 self.next_request = self.next_request.wrapping_add(1).max(1);
@@ -2282,7 +2216,6 @@ impl App {
                 self.send(Action::ScreenStartMonitor { request });
             }
             LocalAction::ShareList => self.send(Action::ListScreenSources),
-            LocalAction::Invite => self.send(Action::InviteMembers),
         }
     }
 
@@ -2550,7 +2483,11 @@ impl App {
             );
             self.icons.paint(
                 ui.painter(),
-                Icon::Caret,
+                if count == 0 {
+                    Icon::CaretDisabled
+                } else {
+                    Icon::Caret
+                },
                 Rect::from_min_size(
                     pos2(field.right() - 24.0, field.center().y - 6.0),
                     vec2(12.0, 12.0),
@@ -3075,8 +3012,6 @@ fn menu_height(menu: &Menu) -> f32 {
 fn menu_item_height(item: &MenuItem) -> f32 {
     if item.separator {
         9.0
-    } else if item.header {
-        24.0
     } else {
         30.0
     }
@@ -3088,6 +3023,19 @@ fn header_item(label: &str) -> MenuItem {
         selected: false,
         header: true,
         separator: false,
+        icon: None,
+        action: None,
+        local: None,
+    }
+}
+
+fn header_item_with_icon(label: &str, icon: Icon) -> MenuItem {
+    MenuItem {
+        label: label.to_owned(),
+        selected: false,
+        header: true,
+        separator: false,
+        icon: Some(icon),
         action: None,
         local: None,
     }
@@ -3099,6 +3047,7 @@ fn separator_item() -> MenuItem {
         selected: false,
         header: false,
         separator: true,
+        icon: None,
         action: None,
         local: None,
     }
@@ -3126,6 +3075,7 @@ fn push_devices(
             selected: !preferred.is_empty() && preferred == device.id,
             header: false,
             separator: false,
+            icon: None,
             action: Some(session::device_action(kind, &device.id, &device.label)),
             local: None,
         });
@@ -3136,6 +3086,7 @@ fn push_devices(
             selected: preferred.is_empty() || preferred == default_id && default_id.is_empty(),
             header: false,
             separator: false,
+            icon: None,
             action: Some(session::device_action(kind, "", default_label)),
             local: None,
         });

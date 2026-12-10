@@ -1,19 +1,25 @@
 use super::*;
 
 #[test]
-fn video_window_matches_the_960x540_reference_on_a_1080p_screen() {
-    assert_eq!(video_size(vec2(1920.0, 1080.0)), vec2(960.0, 540.0));
+fn video_window_uses_the_js_spec_size_on_a_1080p_screen() {
+    let scale = vec2(1920.0, 1080.0);
+    let size = crate::ui::size::video();
+    assert_eq!(size, vec2(640.0, 400.0));
+    assert_eq!(centered(size, scale), pos2(640.0, 340.0));
 }
 
 #[test]
-fn voice_window_matches_the_448x550_reference() {
-    assert_eq!(voice_size(vec2(1920.0, 1080.0)), vec2(448.0, 550.0));
+fn voice_window_uses_the_js_spec_size() {
+    let scale = vec2(1920.0, 1080.0);
+    let size = crate::ui::size::voice();
+    assert_eq!(size, vec2(450.0, 672.0));
+    assert_eq!(centered(size, scale), pos2(735.0, 204.0));
 }
 
 #[test]
 fn incoming_notice_uses_the_right_height_and_corner() {
-    assert_eq!(incoming_size(true, false), vec2(344.0, 291.0));
-    assert_eq!(incoming_size(true, true), vec2(344.0, 232.0));
+    assert_eq!(crate::ui::size::incoming(true, false), vec2(344.0, 290.0));
+    assert_eq!(crate::ui::size::incoming(true, true), vec2(344.0, 232.0));
     assert_eq!(incoming_pos(vec2(1920.0, 1080.0)), pos2(1566.0, 10.0));
 }
 
@@ -30,7 +36,8 @@ fn grid_uses_the_largest_cell_and_centres_it() {
 }
 
 #[test]
-fn compact_window_sits_at_the_top_right() {
+fn compact_window_uses_the_js_spec_size_and_stays_top_right() {
+    assert_eq!(crate::ui::size::compact(), vec2(320.0, 230.0));
     assert_eq!(compact_pos(vec2(1920.0, 1080.0)), pos2(1581.0, 64.0));
 }
 

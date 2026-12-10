@@ -7,6 +7,8 @@ use egui::{
 
 use crate::ui::theme;
 
+/// Every image the legacy JavaScript call UI could load, in the same order as
+/// its `ICON` table, plus the controls the desktop layout adds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum Icon {
     End,
@@ -19,10 +21,11 @@ pub enum Icon {
     MicOff,
     MicDisabled,
     MicMuted,
-    Speaker,
-    SpeakerOff,
+    MenuMic,
+    MenuCamera,
+    MenuSpeaker,
     Caret,
-    More,
+    CaretDisabled,
     Settings,
     Share,
     ShareOff,
@@ -30,12 +33,15 @@ pub enum Icon {
     Conference,
     Pin,
     Unpin,
+    Fullscreen,
+    FullscreenOff,
     Close,
     Check,
+    Speaker,
+    SpeakerOff,
+    More,
     Plus,
     Window,
-    Minimize,
-    Expand,
 }
 
 #[derive(Clone, Copy)]

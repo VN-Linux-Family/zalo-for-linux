@@ -71,7 +71,7 @@ impl App {
                 Control {
                     rect: max,
                     id: 0x8001,
-                    icon: Icon::Expand,
+                    icon: Icon::Fullscreen,
                     enabled: true,
                     active: false,
                     style: ButtonStyle::filled(theme::C15, theme::R3, theme::C7),
@@ -283,7 +283,7 @@ impl App {
                     Control {
                         rect: show,
                         id: 0x1101,
-                        icon: Icon::Expand,
+                        icon: Icon::Fullscreen,
                         enabled: true,
                         active: false,
                         style: ButtonStyle::bordered(
@@ -310,9 +310,9 @@ impl App {
                     rect: hide,
                     id: 0x1102,
                     icon: if self.input_flags.local_hidden {
-                        Icon::Expand
+                        Icon::Fullscreen
                     } else {
-                        Icon::Minimize
+                        Icon::FullscreenOff
                     },
                     enabled: true,
                     active: false,

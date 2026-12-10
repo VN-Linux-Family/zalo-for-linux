@@ -150,6 +150,8 @@ fn media_message(key: &str) -> Option<(&'static str, &'static str)> {
         "removeMember" => ("Remove from call", "Mời ra khỏi cuộc gọi"),
         "chooseMic" => ("Choose microphone", "Chọn micro"),
         "chooseSpeaker" => ("Choose speaker", "Chọn loa"),
+        "muteSpeaker" => ("Mute speaker", "Tắt loa"),
+        "unmuteSpeaker" => ("Unmute speaker", "Bật loa"),
         "defaultDevice" => ("Default device", "Thiết bị mặc định"),
         "chooseScreen" => ("Entire screen", "Toàn màn hình"),
         "chooseWindow" => ("Choose a window", "Chọn cửa sổ"),

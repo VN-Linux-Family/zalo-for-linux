@@ -8,7 +8,7 @@
 
 use egui::{pos2, Pos2, Rect, Vec2};
 
-use crate::ui::WindowKind;
+use crate::ui::{size, WindowKind};
 
 /// Call windows always use server-side decorations (SSD).
 ///
@@ -26,13 +26,13 @@ pub fn native_options(kind: WindowKind, title: &str) -> eframe::NativeOptions {
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size(kind.size())
         .with_decorations(SERVER_SIDE_DECORATIONS)
-        // Only the 1:1/group video surface has a resize formula; the notice,
-        // voice, compact and dialog surfaces keep their specified client size.
+        // Only the 1:1/group video surface is resizable (JS spec §4.1); the
+        // notice, voice, compact and dialog surfaces keep their specified size.
         .with_resizable(video)
         .with_always_on_top()
         .with_title(title);
     let viewport = if video {
-        viewport.with_min_inner_size([500.0, 300.0])
+        viewport.with_min_inner_size(size::video_minimum())
     } else {
         viewport
     };
@@ -101,6 +101,32 @@ mod tests {
             assert_eq!(options.viewport.minimize_button, None);
             assert_eq!(options.viewport.maximize_button, None);
         }
+    }
+
+    #[test]
+    fn initial_sizes_come_from_the_js_spec() {
+        let video = native_options(WindowKind::Video, "Zalo Call - Zalo");
+        assert_eq!(video.viewport.inner_size, Some(size::video()));
+        assert_eq!(video.viewport.min_inner_size, Some(size::video_minimum()));
+        assert_eq!(video.viewport.resizable, Some(true));
+
+        let voice = native_options(WindowKind::Voice, "Zalo Call - Zalo");
+        assert_eq!(voice.viewport.inner_size, Some(size::voice()));
+        assert_eq!(voice.viewport.min_inner_size, None);
+        assert_eq!(voice.viewport.resizable, Some(false));
+
+        let incoming = native_options(
+            WindowKind::Incoming {
+                video: true,
+                no_answer: false,
+            },
+            "Zalo Call - Zalo",
+        );
+        assert_eq!(
+            incoming.viewport.inner_size,
+            Some(size::incoming(true, false))
+        );
+        assert_eq!(incoming.viewport.resizable, Some(false));
     }
 
     #[test]
