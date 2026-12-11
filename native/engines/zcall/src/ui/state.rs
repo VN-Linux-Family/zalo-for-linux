@@ -86,7 +86,6 @@ pub struct Member {
     pub avatar: String,
     pub state: String,
     pub media: MemberMedia,
-    pub screen: bool,
     pub owner_uid: u32,
 }
 
@@ -109,10 +108,6 @@ impl Member {
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
             },
-            screen: value
-                .get("screen")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
             owner_uid: value
                 .get("ownerUid")
                 .and_then(Value::as_u64)
@@ -175,7 +170,6 @@ pub struct CallState {
     pub notice_params: Params,
     pub members: Vec<Member>,
     pub mic_volume: u8,
-    pub network_kbps: Option<u32>,
 }
 
 impl Default for CallState {
@@ -198,7 +192,6 @@ impl Default for CallState {
             notice_params: Params::default(),
             members: Vec::new(),
             mic_volume: 100,
-            network_kbps: None,
         }
     }
 }
@@ -253,11 +246,6 @@ impl CallState {
             .and_then(Value::as_f64)
             .filter(|value| value.is_finite())
             .map_or(100, |value| value.round().clamp(0.0, 100.0) as u8);
-        self.network_kbps = value
-            .get("networkKbps")
-            .or_else(|| value.get("bitrateKbps"))
-            .and_then(Value::as_u64)
-            .and_then(|kbps| u32::try_from(kbps).ok());
         if let Some(members) = value.get("members").and_then(Value::as_array) {
             self.members.clear();
             self.members.reserve(members.len());

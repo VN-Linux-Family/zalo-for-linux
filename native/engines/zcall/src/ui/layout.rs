@@ -2,8 +2,8 @@ use egui::{pos2, vec2, Pos2, Rect, Vec2};
 
 use crate::ui::{theme, window};
 
-pub const GAP: f32 = crate::ui::theme::G2;
-pub const CELL_RATIO: f32 = 1.7;
+pub const GAP: f32 = 4.0;
+pub const CELL_RATIO: f32 = 820.0 / 482.0;
 pub const THUMB_RATIO: f32 = 437.0 / 285.0;
 pub const COLUMN_SHARE: f32 = 437.0 / 1996.0;
 pub const THUMB_GAP: f32 = crate::ui::theme::G0;
@@ -92,7 +92,7 @@ pub fn tool_size(_width: f32) -> f32 {
     40.0
 }
 
-/// Grid layout for a group call (`3.9`).
+/// Grid layout for a group call (`6.9`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GridLayout {
     pub cols: usize,
@@ -101,6 +101,8 @@ pub struct GridLayout {
     pub cell_h: f32,
     pub origin_x: f32,
     pub origin_y: f32,
+    pub count: usize,
+    pub stage_w: f32,
     pub valid: bool,
 }
 
@@ -109,32 +111,17 @@ pub fn grid_layout(n: usize, width: f32, height: f32) -> GridLayout {
     if n == 0 {
         return GridLayout::default();
     }
-    if n == 1 {
-        let size = window::snap_size(vec2((width - 16.0).max(1.0), (height - 16.0).max(1.0)));
-        return GridLayout {
-            cols: 1,
-            rows: 1,
-            cell_w: size.x,
-            cell_h: size.y,
-            origin_x: 8.0,
-            origin_y: 8.0,
-            valid: true,
-        };
-    }
     let mut best = GridLayout::default();
     let mut best_w = 0.0_f32;
     for cols in 1..=n {
         let rows = n.div_ceil(cols);
-        let wt = (width - (theme::f32_of(cols) + 1.0) * GAP) / theme::f32_of(cols);
-        let ht = (height - (theme::f32_of(rows) + 1.0) * GAP) / theme::f32_of(rows);
+        let wt = (width - theme::f32_of(cols - 1) * GAP) / theme::f32_of(cols);
+        let ht = (height - theme::f32_of(rows - 1) * GAP) / theme::f32_of(rows);
         let tw = wt.min(CELL_RATIO * ht);
-        let th = tw / CELL_RATIO;
-        let valid =
-            theme::f32_of(rows) * th + (theme::f32_of(rows) + 1.0) * GAP <= height && tw > 0.0;
-        if valid && tw > best_w {
-            best_w = tw;
-            let used_w = theme::f32_of(cols) * tw + (theme::f32_of(cols) - 1.0) * GAP;
-            let used_h = theme::f32_of(rows) * th + (theme::f32_of(rows) - 1.0) * GAP;
+        if tw > 0.0 && tw > best_w + 0.5 {
+            let th = tw / CELL_RATIO;
+            let used_w = theme::f32_of(cols) * tw + theme::f32_of(cols - 1) * GAP;
+            let used_h = theme::f32_of(rows) * th + theme::f32_of(rows - 1) * GAP;
             best = GridLayout {
                 cols,
                 rows,
@@ -142,27 +129,34 @@ pub fn grid_layout(n: usize, width: f32, height: f32) -> GridLayout {
                 cell_h: th,
                 origin_x: (width - used_w) / 2.0,
                 origin_y: (height - used_h) / 2.0,
+                count: n,
+                stage_w: width,
                 valid: true,
             };
+            best_w = tw;
         }
     }
     if !best.valid {
         best = GridLayout {
             cols: 1,
             rows: n,
-            cell_w: (width - 2.0 * GAP).max(1.0),
-            cell_h: ((height - (theme::f32_of(n) + 1.0) * GAP) / theme::f32_of(n)).max(1.0),
-            origin_x: GAP,
-            origin_y: GAP,
+            cell_w: width.max(1.0),
+            cell_h: ((height - theme::f32_of(n.saturating_sub(1)) * GAP) / theme::f32_of(n))
+                .max(1.0),
+            origin_x: 0.0,
+            origin_y: 0.0,
+            count: n,
+            stage_w: width,
             valid: true,
         };
     }
     let size = window::snap_size(vec2(best.cell_w, best.cell_h));
-    let origin = window::snap_pos(pos2(best.origin_x, best.origin_y));
+    let used_w = theme::f32_of(best.cols) * size.x + theme::f32_of(best.cols - 1) * GAP;
+    let used_h = theme::f32_of(best.rows) * size.y + theme::f32_of(best.rows - 1) * GAP;
     best.cell_w = size.x;
     best.cell_h = size.y;
-    best.origin_x = origin.x;
-    best.origin_y = origin.y;
+    best.origin_x = window::snap_pos(pos2((best.stage_w - used_w) / 2.0, 0.0)).x;
+    best.origin_y = window::snap_pos(pos2(0.0, (height - used_h) / 2.0)).y;
     best
 }
 
@@ -170,7 +164,18 @@ pub fn grid_layout(n: usize, width: f32, height: f32) -> GridLayout {
 pub fn grid_cell(layout: &GridLayout, index: usize) -> Rect {
     let col = index.checked_rem(layout.cols).unwrap_or(0);
     let row = index.checked_div(layout.cols).unwrap_or(0);
-    let x = layout.origin_x + theme::f32_of(col) * (layout.cell_w + GAP);
+    let in_row = if row + 1 == layout.rows {
+        layout
+            .count
+            .saturating_sub(row.saturating_mul(layout.cols))
+            .max(1)
+    } else {
+        layout.cols
+    };
+    let row_width =
+        theme::f32_of(in_row) * layout.cell_w + theme::f32_of(in_row.saturating_sub(1)) * GAP;
+    let left = (layout.stage_w - row_width) / 2.0;
+    let x = left + theme::f32_of(col) * (layout.cell_w + GAP);
     let y = layout.origin_y + theme::f32_of(row) * (layout.cell_h + GAP);
     window::rect(pos2(x, y), vec2(layout.cell_w, layout.cell_h))
 }
@@ -226,17 +231,30 @@ pub fn conference_thumb(layout: &ConferenceLayout, index: usize) -> Rect {
     window::rect(pos2(x, y), vec2(layout.thumb_w, layout.thumb_h))
 }
 
-/// Floating menu (`3.10`): 220 wide, 30 per item plus 12.
-#[must_use]
-pub fn menu_pos(anchor: Pos2, width: f32, height: f32, screen: Vec2) -> Pos2 {
-    let x = window::clamp(anchor.x, 8.0, screen.x - width - 8.0);
-    let y = window::clamp(anchor.y, 8.0, screen.y - height - 8.0);
-    window::snap_pos(pos2(x, y))
-}
-
 #[must_use]
 pub fn dialog_pos(size: Vec2, screen: Vec2) -> Pos2 {
     window::snap_pos(pos2((screen.x - size.x) / 2.0, (screen.y - size.y) / 2.0))
+}
+
+#[cfg(test)]
+mod alignment_tests {
+    use super::*;
+
+    #[test]
+    fn bar_positions_match_the_reference_window() {
+        let positions = bar_button_pos(640.0, 400.0);
+        assert_eq!(positions.share, pos2(5.0, 355.0));
+        assert_eq!(positions.invite, pos2(460.0, 355.0));
+        assert_eq!(positions.camera, pos2(200.0, 355.0));
+        assert_eq!(positions.camera_drop, pos2(240.0, 355.0));
+        assert_eq!(positions.end, pos2(300.0, 355.0));
+        assert_eq!(positions.mic, pos2(360.0, 355.0));
+        assert_eq!(positions.mic_drop, pos2(400.0, 355.0));
+        assert_eq!(positions.fullscreen, pos2(505.0, 355.0));
+        assert_eq!(positions.fullscreen_alone, pos2(550.0, 355.0));
+        assert_eq!(positions.layout, pos2(550.0, 355.0));
+        assert_eq!(positions.settings, pos2(595.0, 355.0));
+    }
 }
 
 #[cfg(test)]

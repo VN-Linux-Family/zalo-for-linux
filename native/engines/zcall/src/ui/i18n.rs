@@ -129,6 +129,7 @@ fn media_message(key: &str) -> Option<(&'static str, &'static str)> {
         "fullscreen" => ("Full screen (F11)", "Toàn màn hình (F11)"),
         "leaveFullscreen" => ("Exit full screen (Esc)", "Thoát toàn màn hình (Esc)"),
         "devices" => ("Devices", "Thiết bị"),
+        "deviceSettings" => ("Device settings", "Cài đặt thiết bị"),
         "layout" => ("Change layout", "Đổi bố cục"),
         "speakerLayout" => ("Speaker layout", "Bố cục người nói chính"),
         "gridLayout" => ("Grid layout", "Bố cục lưới"),

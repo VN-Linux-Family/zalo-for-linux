@@ -29,6 +29,7 @@ mod video;
 mod voice;
 
 const TOAST_TIME: Duration = Duration::from_millis(6000);
+const MENU_MIC_ROW_H: f32 = 108.0;
 const INCOMING_SHAKE: Duration = Duration::from_millis(6000);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,7 +39,6 @@ enum WindowPlan {
     Video,
     Compact,
     Settings,
-    SharePicker,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,6 +53,7 @@ enum MenuKind {
     Camera,
     All,
     Share,
+    ShareWindows,
     Member(u32),
 }
 
@@ -66,19 +67,30 @@ struct MenuItem {
     local: Option<LocalAction>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum LocalAction {
     SpeakerToggle,
+    Settings,
     ShareMonitor,
     ShareList,
+    ShareWindow { source: String, request: u32 },
 }
 
 struct Menu {
     kind: MenuKind,
-    anchor: Pos2,
+    anchor: Rect,
     rect: Rect,
     items: Vec<MenuItem>,
-    mic_row: bool,
+    mic_row_at: Option<usize>,
+    row_h: f32,
+    scroll: f32,
+}
+
+#[derive(Clone, Copy)]
+struct MenuText {
+    size: f32,
+    left: f32,
+    compact: bool,
 }
 
 struct SettingsDraft {
@@ -104,6 +116,13 @@ struct UiFlags {
     compact: bool,
     auto_compact: bool,
     fullscreen: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum ViewLayout {
+    #[default]
+    Merged,
+    Split,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -132,17 +151,8 @@ enum DialogCombo {
     Speaker,
 }
 
-struct ShareDraft {
-    sources: Vec<ScreenSource>,
-    selected: Option<usize>,
-    audio: bool,
-    page: usize,
-    action: Option<Vec<u8>>,
-}
-
 enum Dialog {
     Settings(SettingsDraft),
-    Share(ShareDraft),
 }
 
 struct MemberText {
@@ -253,6 +263,7 @@ pub struct App {
     texts: Texts,
     devices: Devices,
     network: NetworkState,
+    network_until: Option<Instant>,
     avatar_tx: Sender<AvatarMessage>,
     avatar_rx: Receiver<AvatarMessage>,
     avatars: BTreeMap<String, egui::TextureHandle>,
@@ -265,6 +276,7 @@ pub struct App {
     dialog: Option<Dialog>,
     textures: Vec<VideoTexture>,
     flags: UiFlags,
+    view_layout: ViewLayout,
     input_flags: InputFlags,
     connection: ConnectionFlags,
     group_layout: GroupLayout,
@@ -316,6 +328,7 @@ impl App {
             texts: Texts::default(),
             devices: Devices::default(),
             network: NetworkState::Stable,
+            network_until: None,
             avatar_tx,
             avatar_rx,
             avatars: BTreeMap::new(),
@@ -334,6 +347,7 @@ impl App {
             dialog: None,
             textures: Vec::new(),
             flags: UiFlags::default(),
+            view_layout: ViewLayout::default(),
             input_flags: InputFlags::default(),
             connection: ConnectionFlags {
                 engine_connected: true,
@@ -430,8 +444,6 @@ impl App {
     fn apply_plan(&mut self, ctx: &egui::Context) {
         let desired = if matches!(self.dialog, Some(Dialog::Settings(_))) {
             WindowPlan::Settings
-        } else if matches!(self.dialog, Some(Dialog::Share(_))) {
-            WindowPlan::SharePicker
         } else if self.flags.compact {
             WindowPlan::Compact
         } else if self.connection.notice_mode {
@@ -465,10 +477,6 @@ impl App {
                 vec2(460.0, 680.0),
                 layout::dialog_pos(vec2(460.0, 680.0), screen),
             ),
-            WindowPlan::SharePicker => (
-                vec2(470.0, 560.0),
-                layout::dialog_pos(vec2(470.0, 560.0), screen),
-            ),
         };
         if self.flags.fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -477,10 +485,12 @@ impl App {
         // Only the video/group surface is resizable; its minimum comes from
         // the JS spec. Every other surface is fixed to its specified size.
         let resizable = matches!(desired, WindowPlan::Video);
+        // Wayland rejects a minimum equal to the clamped maximum on fixed
+        // surfaces, so only the resizable video window carries a minimum.
         let minimum = if resizable {
             size::video_minimum()
         } else {
-            window_size
+            egui::Vec2::ZERO
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(minimum));
         ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(resizable));
@@ -522,6 +532,15 @@ impl App {
         {
             self.screen_notice.clear();
         }
+        if self.network == NetworkState::Switching
+            && self
+                .network_until
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            self.network = NetworkState::Stable;
+            self.network_until = None;
+            self.rebuild_network_text();
+        }
     }
 
     fn handle_event(&mut self, ctx: &egui::Context, event: Event) {
@@ -534,7 +553,6 @@ impl App {
             Event::Disconnected => {
                 self.connection.engine_connected = false;
                 self.rebuild_texts();
-                self.show_toast(self.i18n.tr("reconnecting").to_owned());
             }
             Event::Message(message) => self.apply_message(ctx, message),
         }
@@ -578,6 +596,7 @@ impl App {
             self.connection.notice_mode = true;
             self.flags.compact = false;
             self.flags.fullscreen = false;
+            self.view_layout = ViewLayout::Merged;
             self.shake_until = if self.state.status_code == "incomingGroupUnsupported" {
                 None
             } else {
@@ -601,6 +620,9 @@ impl App {
             self.input_flags.local_hidden = false;
             if previous == Phase::Incoming {
                 self.plan = None;
+            }
+            if !self.state.has_video() || self.state.flags.group {
+                self.view_layout = ViewLayout::Merged;
             }
             if self.state.phase == Phase::Outgoing {
                 self.sound.play(Sound::Ringback, true);
@@ -695,6 +717,7 @@ impl App {
                 self.state.since_ms = None;
                 self.flags.compact = false;
                 self.flags.fullscreen = false;
+                self.view_layout = ViewLayout::Merged;
                 self.close_now(ctx);
                 self.shake_until = None;
                 self.sound.play(Sound::End, false);
@@ -751,6 +774,11 @@ impl App {
             }
             Message::Network(state) => {
                 self.network = state;
+                self.network_until = if state == NetworkState::Switching {
+                    Some(Instant::now() + TOAST_TIME)
+                } else {
+                    None
+                };
                 self.rebuild_network_text();
             }
             Message::Notice(code) => {
@@ -765,7 +793,7 @@ impl App {
         match message {
             Message::ScreenSources(sources) => {
                 self.screen_sources = sources;
-                self.open_share_dialog();
+                self.open_share_window_menu();
             }
             Message::ScreenSourceMode(source) => {
                 let request = self.next_request;
@@ -854,6 +882,7 @@ impl App {
             self.state.since_ms = None;
             self.flags.compact = false;
             self.flags.fullscreen = false;
+            self.view_layout = ViewLayout::Merged;
             self.shake_until = None;
             self.rebuild_texts();
         }
@@ -909,12 +938,7 @@ impl App {
                 texture.id(),
                 target,
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                Color32::from_rgb(150, 150, 150),
-            );
-            painter.rect_filled(
-                rect,
-                egui::CornerRadius::ZERO,
-                Color32::from_black_alpha(70),
+                Color32::from_rgb(82, 82, 82),
             );
         }
     }
@@ -973,14 +997,6 @@ impl App {
     }
 
     fn rebuild_network_text(&mut self) {
-        if let Some(kbps) = self.state.network_kbps {
-            let mut buffer = [0u8; 16];
-            let len = theme::format_kbps(kbps, &mut buffer);
-            std::str::from_utf8(&buffer[..len])
-                .unwrap_or("")
-                .clone_into(&mut self.texts.network);
-            return;
-        }
         self.texts.network = match self.network {
             NetworkState::Stable => String::new(),
             NetworkState::Unstable => self.i18n.tr("unstableConnection").to_owned(),
@@ -1150,7 +1166,7 @@ impl eframe::App for App {
         {
             ctx.request_repaint_after(Duration::from_millis(40));
         } else if self.state.is_connected() {
-            ctx.request_repaint_after(Duration::from_secs(1));
+            ctx.request_repaint_after(Duration::from_millis(500));
         }
     }
 
@@ -1171,7 +1187,6 @@ impl eframe::App for App {
         }
         self.draw_menu(ctx, ui, rect);
         self.draw_dialog(ctx, ui, rect);
-        self.draw_toasts(ui, rect);
     }
 }
 
@@ -1230,7 +1245,13 @@ fn status_text(i18n: &I18n, state: &CallState) -> String {
     let key = match state.phase {
         Phase::Outgoing => "calling",
         Phase::Connecting => "connecting",
-        Phase::Incoming => "incoming",
+        Phase::Incoming => {
+            if state.flags.video {
+                "incomingVideo"
+            } else {
+                "incomingVoice"
+            }
+        }
         _ => "connected",
     };
     i18n.tr(key).to_owned()
@@ -1270,6 +1291,7 @@ impl App {
     fn draw_call(&mut self, ctx: &egui::Context, ui: &egui::Ui, rect: Rect) {
         if self.flags.compact {
             self.draw_compact(ctx, ui, rect);
+            self.draw_top_controls(ctx, ui, rect);
             return;
         }
         if self.state.flags.group {
@@ -1284,43 +1306,86 @@ impl App {
     }
 
     fn draw_peer_notes(&self, painter: &egui::Painter, stage: Rect) {
-        let notes = [
-            (self.state.flags.video && self.state.peer.cam_off && self.state.is_connected())
-                .then(|| self.i18n.tr("peerCamOff")),
-            (self.state.peer.muted && self.state.is_connected())
-                .then(|| self.i18n.tr("peerMicOff")),
-            (self.state.peer.sharing && self.state.is_connected())
-                .then(|| self.i18n.tr("peerSharing")),
-        ];
-        let gap = 6.0;
-        let mut total = 0.0;
-        for note in notes.iter().flatten() {
-            total += note_pill_width(note) + gap;
+        let mut chips: Vec<(&str, bool)> = Vec::with_capacity(8);
+        if self.state.flags.video && self.state.peer.cam_off && self.state.is_connected() {
+            chips.push((self.i18n.tr("peerCamOff"), false));
         }
-        let mut x = stage.center().x - (total - gap).max(0.0) / 2.0;
-        for note in notes.iter().flatten() {
-            let width = note_pill_width(note);
-            let rect = window::rect(pos2(x, stage.top() + 10.0), vec2(width, 26.0));
-            painter.rect_filled(
-                rect,
-                egui::CornerRadius::same(13),
-                Color32::from_rgb(0x0A, 0x0A, 0x0A),
-            );
-            paint::text_center(painter, rect, note, theme::t4(), theme::C7);
-            x += width + gap;
+        if self.state.peer.muted && self.state.is_connected() {
+            chips.push((self.i18n.tr("peerMicOff"), false));
+        }
+        if self.state.peer.sharing && self.state.is_connected() {
+            chips.push((self.i18n.tr("peerSharing"), false));
         }
         if !self.texts.notice.is_empty() {
-            let width = 360.0_f32.min(stage.width() - 32.0);
-            let rect = window::rect(
-                pos2(stage.center().x - width / 2.0, stage.top() + 44.0),
-                vec2(width, 32.0),
-            );
-            painter.rect_filled(
-                rect,
-                egui::CornerRadius::same(paint::radius_u8(theme::R0)),
-                Color32::from_rgba_unmultiplied(176, 32, 32, 220),
-            );
-            paint::text_center(painter, rect, &self.texts.notice, theme::t4(), theme::C7);
+            chips.push((&self.texts.notice, true));
+        }
+        if !self.screen_notice.text.is_empty() {
+            chips.push((&self.screen_notice.text, true));
+        }
+        if !self.toast.text.is_empty() {
+            chips.push((&self.toast.text, true));
+        }
+        if !self.connection.engine_connected {
+            chips.push((self.i18n.tr("reconnecting"), true));
+        }
+        if !self.texts.network.is_empty() {
+            chips.push((&self.texts.network, true));
+        }
+        if chips.is_empty() {
+            return;
+        }
+        let gap = 6.0;
+        let max_width = (stage.width() - 160.0).max(120.0);
+        let widths: Vec<(f32, bool)> = chips
+            .iter()
+            .map(|(text, warning)| {
+                let base = if *warning { 24.0 } else { 20.0 };
+                let width = base + theme::f32_of(text.chars().count()) * 7.2;
+                (width.min(max_width), *warning)
+            })
+            .collect();
+        let mut rows: Vec<Vec<usize>> = Vec::new();
+        let mut row = Vec::new();
+        let mut row_width = 0.0_f32;
+        for (index, (width, _)) in widths.iter().enumerate() {
+            let extra = if row.is_empty() { *width } else { gap + *width };
+            if !row.is_empty() && row_width + extra > max_width {
+                rows.push(std::mem::take(&mut row));
+                row_width = 0.0;
+            }
+            row_width += if row.is_empty() { *width } else { gap + *width };
+            row.push(index);
+        }
+        if !row.is_empty() {
+            rows.push(row);
+        }
+        let mut y = stage.top() + 10.0;
+        for row in rows {
+            let total = row.iter().map(|index| widths[*index].0).sum::<f32>()
+                + gap * theme::f32_of(row.len().saturating_sub(1));
+            let mut x = stage.center().x - total / 2.0;
+            for index in row {
+                let (width, warning) = widths[index];
+                let rect = window::rect(pos2(x, y), vec2(width, 26.0));
+                painter.rect_filled(
+                    rect,
+                    egui::CornerRadius::same(13),
+                    if warning {
+                        Color32::from_rgba_premultiplied(176, 32, 32, 217)
+                    } else {
+                        Color32::from_rgba_premultiplied(0, 0, 0, 178)
+                    },
+                );
+                paint::text_center(
+                    &painter.with_clip_rect(rect.shrink2(vec2(10.0, 0.0))),
+                    rect,
+                    chips[index].0,
+                    theme::font_regular(13.0),
+                    theme::C7,
+                );
+                x += width + gap;
+            }
+            y += 32.0;
         }
     }
 
@@ -1329,24 +1394,26 @@ impl App {
         if !self.flags.compact && !self.state.local.sharing {
             return;
         }
-        let pill = Rect::from_min_size(
-            pos2(rect.right() - 116.0, rect.top() + 6.0),
-            vec2(80.0, 26.0),
-        );
         let label = if self.flags.compact {
             self.i18n.tr("expand")
         } else {
             self.i18n.tr("compact")
         };
+        let width = 20.0 + theme::f32_of(label.chars().count()) * 6.6;
+        let pill = Rect::from_min_size(
+            pos2(rect.right() - 6.0 - width, rect.top() + 6.0),
+            vec2(width, 26.0),
+        );
         if paint::text_button(
             ui,
             pill,
             0x3002,
             label,
             paint::TextButtonStyle {
-                font: theme::t5(),
-                background: theme::C15,
+                font: theme::font_regular(13.0),
+                background: Color32::from_rgba_premultiplied(0, 0, 0, 178),
                 text_color: theme::C7,
+                radius: 13.0,
             },
             true,
             input,
@@ -1443,12 +1510,12 @@ impl App {
             painter.rect_filled(
                 pill,
                 egui::CornerRadius::same(paint::radius_u8(theme::R3)),
-                Color32::from_rgb(0x1D, 0x1D, 0x1D),
+                theme::C0,
             );
             painter.rect_stroke(
                 pill,
                 egui::CornerRadius::same(paint::radius_u8(theme::R3)),
-                Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3A)),
+                Stroke::new(1.0, theme::C18),
                 StrokeKind::Inside,
             );
         }
@@ -1491,6 +1558,13 @@ impl App {
         let input = self.input_enabled();
         let sharing = self.state.local.sharing && !self.state.flags.group;
         let usable = self.state.has_video() && !self.state.is_ended() && !sharing;
+        let (camera_icon, camera_color) = if !usable {
+            (Icon::CameraDisabled, theme::C7)
+        } else if self.state.local.camera_on {
+            (Icon::Camera, theme::C7)
+        } else {
+            (Icon::CameraOff, theme::C9)
+        };
         let camera_rect = Rect::from_min_size(
             pos2(rect.left() + pos.camera.x, rect.top() + pos.camera.y),
             vec2(size, size),
@@ -1501,16 +1575,15 @@ impl App {
                 Control {
                     rect: camera_rect,
                     id: 0x4004,
-                    icon: if !usable {
-                        Icon::CameraDisabled
-                    } else if self.state.local.camera_on {
-                        Icon::Camera
-                    } else {
-                        Icon::CameraOff
-                    },
+                    icon: camera_icon,
                     enabled: usable,
                     active: false,
-                    style: ButtonStyle::transparent(theme::R4),
+                    style: ButtonStyle {
+                        background: None,
+                        radius: theme::R4,
+                        icon: camera_color,
+                        border: None,
+                    },
                 },
                 input,
             )
@@ -1555,6 +1628,13 @@ impl App {
         let size = layout::tool_size(rect.width());
         let input = self.input_enabled();
         let connected = self.state.is_connected();
+        let (mic_icon, mic_color) = if !connected {
+            (Icon::MicDisabled, theme::C7)
+        } else if self.state.audio.muted {
+            (Icon::MicOff, theme::C9)
+        } else {
+            (Icon::Mic, theme::C7)
+        };
         let mic_rect = Rect::from_min_size(
             pos2(rect.left() + pos.mic.x, rect.top() + pos.mic.y),
             vec2(size, size),
@@ -1565,16 +1645,15 @@ impl App {
                 Control {
                     rect: mic_rect,
                     id: 0x4007,
-                    icon: if !connected {
-                        Icon::MicDisabled
-                    } else if self.state.audio.muted {
-                        Icon::MicOff
-                    } else {
-                        Icon::Mic
-                    },
+                    icon: mic_icon,
                     enabled: connected,
-                    active: self.state.audio.muted,
-                    style: ButtonStyle::transparent(theme::R4),
+                    active: false,
+                    style: ButtonStyle {
+                        background: None,
+                        radius: theme::R4,
+                        icon: mic_color,
+                        border: None,
+                    },
                 },
                 input,
             )
@@ -1616,74 +1695,29 @@ impl App {
         let size = layout::tool_size(rect.width());
         let input = self.input_enabled();
         let connected = self.state.is_connected();
-        let show_layout = self.state.flags.group && connected;
-        let full_pos = if show_layout {
-            pos.fullscreen
-        } else {
-            pos.fullscreen_alone
-        };
-        if self.state.has_video() && !self.flags.compact {
-            let full = Rect::from_min_size(
-                pos2(rect.left() + full_pos.x, rect.top() + full_pos.y),
-                vec2(size, size),
-            );
-            if self
-                .control(
-                    ui,
-                    Control {
-                        rect: full,
-                        id: 0x400b,
-                        icon: if self.flags.fullscreen {
-                            Icon::FullscreenOff
-                        } else {
-                            Icon::Fullscreen
-                        },
-                        enabled: !self.state.is_ended(),
-                        active: false,
-                        style: ButtonStyle::transparent(theme::R3),
+        let peer_video = self.texture(false, 0).is_some() && !self.state.peer.cam_off;
+        let show_layout = connected && (self.state.flags.group || peer_video);
+        let full = Rect::from_min_size(
+            pos2(
+                rect.left()
+                    + if show_layout {
+                        pos.fullscreen.x
+                    } else {
+                        pos.fullscreen_alone.x
                     },
-                    input,
-                )
-                .clicked()
-            {
-                self.flags.fullscreen = !self.flags.fullscreen;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.flags.fullscreen));
-            }
+                rect.top() + pos.fullscreen.y,
+            ),
+            vec2(size, size),
+        );
+        if self.state.has_video() && !self.flags.compact {
+            self.draw_bar_fullscreen(ctx, ui, full, input);
         }
         if show_layout {
             let layout_rect = Rect::from_min_size(
                 pos2(rect.left() + pos.layout.x, rect.top() + pos.layout.y),
                 vec2(size, size),
             );
-            if self
-                .control(
-                    ui,
-                    Control {
-                        rect: layout_rect,
-                        id: 0x400c,
-                        icon: if self.group_layout == GroupLayout::Grid {
-                            Icon::Conference
-                        } else {
-                            Icon::Grid
-                        },
-                        enabled: connected,
-                        active: self.group_layout == GroupLayout::Conference,
-                        style: ButtonStyle::transparent(theme::R3),
-                    },
-                    input,
-                )
-                .clicked()
-            {
-                self.group_layout = if self.group_layout == GroupLayout::Grid {
-                    GroupLayout::Conference
-                } else {
-                    GroupLayout::Grid
-                };
-                if self.group_layout == GroupLayout::Grid {
-                    self.pinned = None;
-                }
-                self.send(Action::Log("group layout toggle"));
-            }
+            self.draw_bar_layout_toggle(ui, layout_rect, input, connected);
         }
         let settings = Rect::from_min_size(
             pos2(rect.left() + pos.settings.x, rect.top() + pos.settings.y),
@@ -1704,7 +1738,77 @@ impl App {
             )
             .clicked()
         {
-            self.open_settings();
+            self.open_device_menu(MenuKind::All, settings);
+        }
+    }
+
+    fn draw_bar_fullscreen(&mut self, ctx: &egui::Context, ui: &egui::Ui, rect: Rect, input: bool) {
+        if self
+            .control(
+                ui,
+                Control {
+                    rect,
+                    id: 0x400b,
+                    icon: if self.flags.fullscreen {
+                        Icon::FullscreenOff
+                    } else {
+                        Icon::Fullscreen
+                    },
+                    enabled: !self.state.is_ended(),
+                    active: false,
+                    style: ButtonStyle::transparent(theme::R3),
+                },
+                input,
+            )
+            .clicked()
+        {
+            self.flags.fullscreen = !self.flags.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.flags.fullscreen));
+        }
+    }
+
+    fn draw_bar_layout_toggle(&mut self, ui: &egui::Ui, rect: Rect, input: bool, connected: bool) {
+        let icon = if self.state.flags.group && self.group_layout == GroupLayout::Grid {
+            Icon::Conference
+        } else {
+            Icon::Grid
+        };
+        let active = if self.state.flags.group {
+            self.group_layout == GroupLayout::Conference
+        } else {
+            self.view_layout == ViewLayout::Split
+        };
+        if !self
+            .control(
+                ui,
+                Control {
+                    rect,
+                    id: 0x400c,
+                    icon,
+                    enabled: connected,
+                    active,
+                    style: ButtonStyle::transparent(theme::R3),
+                },
+                input,
+            )
+            .clicked()
+        {
+            return;
+        }
+        if self.state.flags.group {
+            self.group_layout = if self.group_layout == GroupLayout::Grid {
+                GroupLayout::Conference
+            } else {
+                GroupLayout::Grid
+            };
+            if self.group_layout == GroupLayout::Grid {
+                self.pinned = None;
+            }
+            self.send(Action::Log("group layout toggle"));
+        } else if self.view_layout == ViewLayout::Split {
+            self.view_layout = ViewLayout::Merged;
+        } else {
+            self.view_layout = ViewLayout::Split;
         }
     }
 
@@ -1713,6 +1817,7 @@ impl App {
             self.flags.fullscreen = false;
         }
         self.flags.compact = compact;
+        self.menu = None;
         self.plan = None;
     }
 
@@ -1720,10 +1825,12 @@ impl App {
         self.send(Action::ListDevices);
         self.menu = Some(Menu {
             kind,
-            anchor: pos2(anchor.center().x, anchor.top()),
+            anchor,
             rect: Rect::NOTHING,
             items: Vec::new(),
-            mic_row: matches!(kind, MenuKind::Mic | MenuKind::All),
+            mic_row_at: None,
+            row_h: if self.flags.compact { 26.0 } else { 30.0 },
+            scroll: 0.0,
         });
         self.rebuild_menu();
     }
@@ -1731,7 +1838,7 @@ impl App {
     fn open_share_menu(&mut self, anchor: Rect) {
         self.menu = Some(Menu {
             kind: MenuKind::Share,
-            anchor: pos2(anchor.center().x, anchor.top()),
+            anchor,
             rect: Rect::NOTHING,
             items: vec![
                 MenuItem {
@@ -1753,7 +1860,41 @@ impl App {
                     local: Some(LocalAction::ShareList),
                 },
             ],
-            mic_row: false,
+            mic_row_at: None,
+            row_h: 30.0,
+            scroll: 0.0,
+        });
+    }
+
+    fn open_share_window_menu(&mut self) {
+        let mut items = Vec::with_capacity(self.screen_sources.len().max(1));
+        if self.screen_sources.is_empty() {
+            items.push(header_item(self.i18n.tr("noWindows")));
+        }
+        for source in &self.screen_sources {
+            let request = self.next_request;
+            self.next_request = self.next_request.wrapping_add(1).max(1);
+            items.push(MenuItem {
+                label: source.label.clone(),
+                selected: false,
+                header: false,
+                separator: false,
+                icon: None,
+                action: None,
+                local: Some(LocalAction::ShareWindow {
+                    source: source.id.clone(),
+                    request,
+                }),
+            });
+        }
+        self.menu = Some(Menu {
+            kind: MenuKind::ShareWindows,
+            anchor: Rect::NOTHING,
+            rect: Rect::NOTHING,
+            items,
+            mic_row_at: None,
+            row_h: 30.0,
+            scroll: 0.0,
         });
     }
 
@@ -1828,10 +1969,12 @@ impl App {
         }
         self.menu = Some(Menu {
             kind: MenuKind::Member(src),
-            anchor,
+            anchor: Rect::from_min_size(anchor, egui::Vec2::ZERO),
             rect: Rect::NOTHING,
             items,
-            mic_row: false,
+            mic_row_at: None,
+            row_h: if self.flags.compact { 26.0 } else { 30.0 },
+            scroll: 0.0,
         });
     }
 
@@ -1839,6 +1982,9 @@ impl App {
         let Some(kind) = self.menu.as_ref().map(|menu| menu.kind) else {
             return;
         };
+        if !matches!(kind, MenuKind::Mic | MenuKind::Camera | MenuKind::All) {
+            return;
+        }
         let mut items = Vec::new();
         if matches!(kind, MenuKind::Mic | MenuKind::All) {
             items.push(header_item_with_icon(
@@ -1852,8 +1998,14 @@ impl App {
                 &self.devices.preferred_mic,
                 &self.devices.default_mic,
                 self.i18n.tr("defaultDevice"),
+                self.i18n.tr("noDevices"),
             );
         }
+        let mic_row_at = if matches!(kind, MenuKind::Mic | MenuKind::All) {
+            Some(items.len())
+        } else {
+            None
+        };
         if matches!(kind, MenuKind::Mic | MenuKind::All) {
             if !items.is_empty() {
                 items.push(separator_item());
@@ -1869,6 +2021,7 @@ impl App {
                 &self.devices.preferred_speaker,
                 &self.devices.default_speaker,
                 self.i18n.tr("defaultDevice"),
+                self.i18n.tr("noDevices"),
             );
             items.push(MenuItem {
                 label: if self.state.audio.speaker_off {
@@ -1901,14 +2054,24 @@ impl App {
                 &self.devices.preferred_camera,
                 "",
                 self.i18n.tr("defaultDevice"),
+                self.i18n.tr("noDevices"),
             );
         }
-        let has_any = items.iter().any(|item| !item.header && !item.separator);
-        if !has_any && !matches!(kind, MenuKind::Share) {
-            items.push(header_item(self.i18n.tr("noDevices")));
+        if matches!(kind, MenuKind::All) {
+            items.push(separator_item());
+            items.push(MenuItem {
+                label: self.i18n.tr("deviceSettings").to_owned(),
+                selected: false,
+                header: false,
+                separator: false,
+                icon: None,
+                action: None,
+                local: Some(LocalAction::Settings),
+            });
         }
         if let Some(menu) = self.menu.as_mut() {
             menu.items = items;
+            menu.mic_row_at = mic_row_at;
             menu.rect = Rect::NOTHING;
         }
     }
@@ -1918,39 +2081,47 @@ impl App {
             return;
         };
         let kind = menu.kind;
-        let anchor = menu.anchor;
-        let mic_row = menu.mic_row;
-        let width = if matches!(kind, MenuKind::Share) {
-            180.0
+        let compact = self.flags.compact;
+        let width = menu_width(kind, screen_rect);
+        let content_height = menu_height(menu);
+        let cap = if compact {
+            screen_rect.height() - 62.0
         } else {
-            220.0
+            screen_rect.height() - 90.0
         };
-        let height = menu_height(menu);
-        let (x, y) = match kind {
-            MenuKind::Member(_) => (anchor.x, anchor.y),
-            _ => (anchor.x - width / 2.0, anchor.y - height - 8.0),
-        };
-        let rect = Rect::from_min_size(
-            layout::menu_pos(pos2(x, y), width, height, screen_rect.size()),
-            vec2(width, height),
-        );
+        let height = content_height.min(cap.max(1.0));
+        let rect = menu_rect(kind, menu.anchor, width, height, screen_rect, compact);
+        let scroll_max = (content_height - height).max(0.0);
+        if scroll_max > 0.0
+            && ctx
+                .input(|input| input.pointer.hover_pos())
+                .is_some_and(|pos| rect.contains(pos))
+        {
+            let wheel = ctx.input(|input| input.smooth_scroll_delta.y);
+            if wheel != 0.0 {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.scroll = (menu.scroll - wheel).clamp(0.0, scroll_max);
+                }
+            }
+        }
+        let scroll = self.menu.as_ref().map_or(0.0, |menu| menu.scroll);
         if let Some(menu) = self.menu.as_mut() {
             menu.rect = rect;
         }
         paint::shadow(ui.painter(), rect);
-        ui.painter().rect_filled(
-            rect,
-            egui::CornerRadius::same(paint::radius_u8(theme::R0)),
-            theme::C7,
-        );
-        let (clicked, cursor) = self.draw_menu_items(ui, rect);
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(6), theme::C7);
+        let (clicked, _cursor, mic_row_y) = self.draw_menu_items(ui, rect, scroll);
         if let Some(index) = clicked {
             self.apply_menu_pick(index);
             return;
         }
-        if mic_row {
-            self.draw_mic_row(ui, rect, cursor);
+        if let Some(y) = mic_row_y {
+            if y < rect.bottom() && y + MENU_MIC_ROW_H > rect.top() {
+                self.draw_mic_row(ui, rect, y);
+            }
         }
+        draw_menu_scrollbar(ui, rect, scroll, scroll_max, height, content_height);
         if ctx.input(|input| input.pointer.primary_pressed())
             && ctx
                 .input(|input| input.pointer.interact_pos())
@@ -1960,94 +2131,147 @@ impl App {
         }
     }
 
-    fn draw_menu_items(&self, ui: &egui::Ui, rect: Rect) -> (Option<usize>, f32) {
-        let painter = ui.painter();
-        let mut cursor = rect.top() + 6.0;
-        let mut clicked = None;
+    fn draw_menu_items(
+        &self,
+        ui: &egui::Ui,
+        rect: Rect,
+        scroll: f32,
+    ) -> (Option<usize>, f32, Option<f32>) {
+        let painter = ui.painter().with_clip_rect(rect);
         let Some(menu) = self.menu.as_ref() else {
-            return (None, cursor);
+            return (None, rect.top(), None);
         };
+        let compact = menu.row_h < 30.0;
+        let padding = if compact { 6.0 } else { 10.0 };
+        let text = MenuText {
+            size: if compact { 13.0 } else { 15.0 },
+            left: if compact {
+                36.0
+            } else if matches!(
+                menu.kind,
+                MenuKind::Share | MenuKind::ShareWindows | MenuKind::Member(_)
+            ) {
+                16.0
+            } else {
+                45.0
+            },
+            compact,
+        };
+        let mut cursor = rect.top() + padding - scroll;
+        let mut clicked = None;
+        let mut mic_row_y = None;
         for (index, item) in menu.items.iter().enumerate() {
-            let row_height = menu_item_height(item);
-            let row = Rect::from_min_size(
-                pos2(rect.left() + theme::G0, cursor),
-                vec2(rect.width() - theme::G1, row_height),
-            );
+            if menu.mic_row_at == Some(index) {
+                mic_row_y = Some(cursor);
+                cursor += MENU_MIC_ROW_H;
+            }
+            let row_height = menu_item_height(item, menu.row_h);
+            let row =
+                Rect::from_min_size(pos2(rect.left(), cursor), vec2(rect.width(), row_height));
+            if row.bottom() < rect.top() || row.top() > rect.bottom() {
+                cursor += row_height;
+                continue;
+            }
             if item.separator {
                 painter.line_segment(
                     [
                         pos2(row.left() + 4.0, row.center().y),
                         pos2(row.right() - 4.0, row.center().y),
                     ],
-                    Stroke::new(1.0, theme::C13),
+                    Stroke::new(1.0, theme::MENU_LINE),
                 );
             } else if item.header {
-                let mut text_rect = row.shrink2(vec2(8.0, 0.0));
-                if let Some(icon) = item.icon {
-                    self.icons.paint(
-                        painter,
-                        icon,
-                        Rect::from_center_size(
-                            pos2(row.left() + 26.0, row.center().y),
-                            vec2(20.0, 20.0),
-                        ),
-                        theme::C7,
-                    );
-                    text_rect.set_left(row.left() + 45.0);
-                }
-                paint::text_left(
-                    &painter.with_clip_rect(text_rect),
-                    text_rect,
-                    &item.label,
-                    theme::t5(),
-                    theme::C8,
-                );
-            } else {
-                let response = ui.interact(row, Id::unique(0x5000 + index as u64), Sense::click());
-                if response.hovered() {
-                    painter.rect_filled(
-                        row,
-                        egui::CornerRadius::same(paint::radius_u8(theme::R0)),
-                        theme::C6,
-                    );
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if response.clicked() {
-                    clicked = Some(index);
-                }
-                let mut text_rect = row;
-                if item.selected {
-                    self.icons.paint(
-                        painter,
-                        Icon::Check,
-                        Rect::from_min_size(
-                            pos2(row.left() + 6.0, row.center().y - 8.0),
-                            vec2(16.0, 16.0),
-                        ),
-                        theme::C3,
-                    );
-                    text_rect.set_left(row.left() + 26.0);
-                } else {
-                    text_rect.set_left(row.left() + 10.0);
-                }
-                paint::text_left(
-                    &painter.with_clip_rect(text_rect),
-                    text_rect,
-                    &item.label,
-                    theme::t3(),
-                    theme::DARK_TEXT,
-                );
+                self.paint_menu_header(&painter, row, item, text);
+            } else if self.paint_menu_item(ui, &painter, row, item, index, text) {
+                clicked = Some(index);
             }
             cursor += row_height;
         }
-        (clicked, cursor)
+        if menu.mic_row_at == Some(menu.items.len()) {
+            mic_row_y = Some(cursor);
+            cursor += MENU_MIC_ROW_H;
+        }
+        (clicked, cursor, mic_row_y)
+    }
+
+    fn paint_menu_header(
+        &self,
+        painter: &egui::Painter,
+        row: Rect,
+        item: &MenuItem,
+        text: MenuText,
+    ) {
+        let mut text_rect = row;
+        text_rect.set_left(row.left() + text.left);
+        if let Some(icon) = item.icon {
+            let icon_left = if text.compact { 10.0 } else { 16.0 };
+            let icon_size = if text.compact { 18.0 } else { 20.0 };
+            self.icons.paint(
+                painter,
+                icon,
+                Rect::from_min_size(
+                    pos2(row.left() + icon_left, row.center().y - icon_size / 2.0),
+                    vec2(icon_size, icon_size),
+                ),
+                theme::C7,
+            );
+        }
+        paint::text_left(
+            &painter.with_clip_rect(text_rect),
+            text_rect,
+            &item.label,
+            theme::font_regular(text.size),
+            theme::MENU_MUTED,
+        );
+    }
+
+    fn paint_menu_item(
+        &self,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        row: Rect,
+        item: &MenuItem,
+        index: usize,
+        text: MenuText,
+    ) -> bool {
+        let response = ui.interact(row, Id::unique(0x5000 + index as u64), Sense::click());
+        if response.hovered() {
+            painter.rect_filled(row, egui::CornerRadius::ZERO, theme::MENU_HOVER);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if item.selected {
+            let (check_left, check_top, check_size) = if text.compact {
+                (12.0, 7.0, 12.0)
+            } else {
+                (18.0, 8.0, 14.0)
+            };
+            self.icons.paint(
+                painter,
+                Icon::Check,
+                Rect::from_min_size(
+                    pos2(row.left() + check_left, row.top() + check_top),
+                    vec2(check_size, check_size),
+                ),
+                theme::C3,
+            );
+        }
+        let mut text_rect = row;
+        text_rect.set_left(row.left() + text.left);
+        paint::text_left(
+            &painter.with_clip_rect(text_rect),
+            text_rect,
+            &item.label,
+            theme::font_regular(text.size),
+            theme::MENU_TEXT,
+        );
+        response.clicked()
     }
 
     fn apply_menu_pick(&mut self, index: usize) {
         let (action, local) = if let Some(menu) = self.menu.as_mut() {
             menu.items
                 .get_mut(index)
-                .map_or((None, None), |item| (item.action.take(), item.local))
+                .map_or((None, None), |item| (item.action.take(), item.local.take()))
         } else {
             (None, None)
         };
@@ -2065,44 +2289,87 @@ impl App {
     }
 
     fn draw_mic_row(&mut self, ui: &egui::Ui, menu: Rect, top: f32) {
+        let compact = self.flags.compact;
+        let left_pad = if compact { 36.0 } else { 45.0 };
+        let right_pad = if compact { 12.0 } else { 16.0 };
         let row = Rect::from_min_size(
-            pos2(menu.left() + theme::G3, top),
-            vec2(menu.width() - 20.0, 92.0),
+            pos2(menu.left() + left_pad, top),
+            vec2(
+                (menu.width() - left_pad - right_pad).max(1.0),
+                MENU_MIC_ROW_H,
+            ),
         );
-        ui.painter().line_segment(
-            [pos2(row.left(), row.top()), pos2(row.right(), row.top())],
-            Stroke::new(1.0, theme::C13),
-        );
+        self.draw_mic_title(ui, row);
         self.draw_mic_slider(ui, row);
         self.draw_mic_auto_toggle(ui, row);
+        if !compact {
+            let hint =
+                Rect::from_min_size(pos2(row.left(), row.top() + 86.0), vec2(row.width(), 16.0));
+            paint::text_left(
+                &ui.painter().with_clip_rect(hint),
+                hint,
+                self.i18n.tr("micHint"),
+                theme::font_regular(12.0),
+                theme::MENU_MUTED,
+            );
+        }
     }
 
-    fn draw_mic_slider(&mut self, ui: &egui::Ui, row: Rect) {
+    fn draw_mic_title(&self, ui: &egui::Ui, row: Rect) {
         let painter = ui.painter();
-        let title = Rect::from_min_size(
-            pos2(row.left() + 2.0, row.top() + 6.0),
-            vec2(row.width() - 74.0, 18.0),
-        );
+        let title = Rect::from_min_size(pos2(row.left(), row.top() + 6.0), vec2(row.width(), 20.0));
         paint::text_left(
             painter,
             title,
             self.i18n.tr("micVolume"),
-            theme::t5(),
-            theme::DARK_TEXT,
+            theme::font_regular(13.0),
+            theme::MENU_MUTED,
         );
         let percent =
-            Rect::from_min_size(pos2(row.right() - 70.0, row.top() + 6.0), vec2(68.0, 18.0));
+            Rect::from_min_size(pos2(row.right() - 38.0, row.top() + 6.0), vec2(38.0, 20.0));
         paint::text_right(
             painter,
             percent,
             self.texts.mic_percent(),
-            theme::t4(),
-            theme::DARK_TEXT_2,
+            theme::font_regular(13.0),
+            theme::MENU_TEXT,
         );
-        let slider = Rect::from_min_size(
-            pos2(row.left() + 2.0, row.top() + 31.0),
-            vec2(row.width() - 4.0, 18.0),
+        let label = if self.mic_auto {
+            self.i18n.tr("micModeAuto")
+        } else {
+            self.i18n.tr("micModeManual")
+        };
+        let badge_width = 12.0 + theme::f32_of(label.chars().count()) * 6.0;
+        let badge = Rect::from_min_size(
+            pos2(percent.left() - 6.0 - badge_width, row.top() + 8.0),
+            vec2(badge_width, 16.0),
         );
+        painter.rect_filled(
+            badge,
+            egui::CornerRadius::same(paint::radius_u8(9.0)),
+            if self.mic_auto {
+                theme::MENU_AUTO_BG
+            } else {
+                Color32::from_rgba_premultiplied(0, 0, 0, 18)
+            },
+        );
+        paint::text_center(
+            painter,
+            badge,
+            label,
+            theme::font_regular(11.0),
+            if self.mic_auto {
+                theme::MENU_AUTO_TEXT
+            } else {
+                theme::MENU_MUTED
+            },
+        );
+    }
+
+    fn draw_mic_slider(&mut self, ui: &egui::Ui, row: Rect) {
+        let painter = ui.painter();
+        let slider =
+            Rect::from_min_size(pos2(row.left(), row.top() + 30.0), vec2(row.width(), 16.0));
         let response = ui.interact(slider, Id::unique(0x6001u64), Sense::click_and_drag());
         let value = if response.dragged() || response.clicked() {
             let x = response
@@ -2116,26 +2383,19 @@ impl App {
         };
         if value != self.mic_volume {
             self.mic_volume = value;
+            self.texts.set_mic_percent(value);
             if self.last_mic_sent.elapsed() >= Duration::from_millis(120) || !response.dragged() {
                 self.last_mic_sent = Instant::now();
                 self.send(Action::MicVolume { value });
             }
         }
         let track = Rect::from_center_size(slider.center(), vec2(slider.width(), 4.0));
-        painter.rect_filled(track, egui::CornerRadius::same(2), theme::C13);
+        painter.rect_filled(track, egui::CornerRadius::same(2), theme::MENU_LINE);
         let active = Rect::from_min_size(
             track.min,
             vec2(track.width() * f32::from(self.mic_volume) / 100.0, 4.0),
         );
-        painter.rect_filled(
-            active,
-            egui::CornerRadius::same(2),
-            if self.mic_volume > 80 {
-                theme::C12
-            } else {
-                theme::C11
-            },
-        );
+        painter.rect_filled(active, egui::CornerRadius::same(2), theme::C3);
         painter.circle_filled(
             pos2(
                 track.left() + track.width() * f32::from(self.mic_volume) / 100.0,
@@ -2144,15 +2404,12 @@ impl App {
             7.0,
             theme::C3,
         );
-        let meter = Rect::from_min_size(
-            pos2(row.left() + 2.0, row.top() + 51.0),
-            vec2(row.width() - 4.0, 3.0),
-        );
-        painter.rect_filled(meter, egui::CornerRadius::same(1), theme::C13);
-        let level = f32::from(self.mic_level).min(60.0) / 60.0;
+        let meter = Rect::from_min_size(pos2(row.left(), row.top() + 50.0), vec2(row.width(), 6.0));
+        painter.rect_filled(meter, egui::CornerRadius::same(3), theme::MENU_LINE);
+        let level = 1.0 - f32::from(self.mic_level.min(60)) / 60.0;
         painter.rect_filled(
-            Rect::from_min_size(meter.min, vec2(meter.width() * level, 3.0)),
-            egui::CornerRadius::same(1),
+            Rect::from_min_size(meter.min, vec2(meter.width() * level, 6.0)),
+            egui::CornerRadius::same(3),
             if self.mic_level <= 9 {
                 theme::C9
             } else {
@@ -2163,20 +2420,18 @@ impl App {
 
     fn draw_mic_auto_toggle(&mut self, ui: &egui::Ui, row: Rect) {
         let painter = ui.painter();
-        let auto_row = Rect::from_min_size(
-            pos2(row.left() + 2.0, row.top() + 58.0),
-            vec2(row.width() - 4.0, 24.0),
-        );
+        let auto_row =
+            Rect::from_min_size(pos2(row.left(), row.top() + 64.0), vec2(row.width(), 18.0));
         paint::text_left(
             painter,
             auto_row,
             self.i18n.tr("micAutoGain"),
-            theme::t4(),
-            theme::DARK_TEXT,
+            theme::font_regular(13.0),
+            theme::MENU_TEXT,
         );
         let toggle = Rect::from_min_size(
-            pos2(auto_row.right() - 34.0, auto_row.center().y - 8.0),
-            vec2(32.0, 16.0),
+            pos2(auto_row.right() - 32.0, auto_row.center().y - 9.0),
+            vec2(32.0, 18.0),
         );
         if ui
             .interact(toggle, Id::unique(0x6002u64), Sense::click())
@@ -2187,19 +2442,23 @@ impl App {
         }
         painter.rect_filled(
             toggle,
-            egui::CornerRadius::same(8),
-            if self.mic_auto { theme::C3 } else { theme::C13 },
+            egui::CornerRadius::same(9),
+            if self.mic_auto {
+                theme::C3
+            } else {
+                theme::MENU_TRACK
+            },
         );
         painter.circle_filled(
             pos2(
                 if self.mic_auto {
-                    toggle.right() - 8.0
+                    toggle.right() - 9.0
                 } else {
-                    toggle.left() + 8.0
+                    toggle.left() + 9.0
                 },
                 toggle.center().y,
             ),
-            6.0,
+            7.0,
             theme::C7,
         );
     }
@@ -2209,6 +2468,7 @@ impl App {
             LocalAction::SpeakerToggle => self.send(Action::Speaker {
                 off: !self.state.audio.speaker_off,
             }),
+            LocalAction::Settings => self.open_settings(),
             LocalAction::ShareMonitor => {
                 let request = self.next_request;
                 self.next_request = self.next_request.wrapping_add(1).max(1);
@@ -2216,6 +2476,10 @@ impl App {
                 self.send(Action::ScreenStartMonitor { request });
             }
             LocalAction::ShareList => self.send(Action::ListScreenSources),
+            LocalAction::ShareWindow { source, request } => {
+                self.screen_request = Some(request);
+                self.send_raw(session::screen_window_action(&source, request));
+            }
         }
     }
 
@@ -2246,18 +2510,6 @@ impl App {
         self.plan = None;
     }
 
-    fn open_share_dialog(&mut self) {
-        self.menu = None;
-        self.dialog = Some(Dialog::Share(ShareDraft {
-            sources: std::mem::take(&mut self.screen_sources),
-            selected: None,
-            audio: false,
-            page: 0,
-            action: None,
-        }));
-        self.plan = None;
-    }
-
     fn draw_dialog(&mut self, ctx: &egui::Context, ui: &egui::Ui, screen_rect: Rect) {
         let Some(dialog) = self.dialog.as_ref() else {
             return;
@@ -2266,7 +2518,6 @@ impl App {
         painter.rect_filled(screen_rect, egui::CornerRadius::ZERO, theme::C2);
         match dialog {
             Dialog::Settings(_) => self.draw_settings(ctx, ui, screen_rect),
-            Dialog::Share(_) => self.draw_share(ctx, ui, screen_rect),
         }
     }
 
@@ -2649,6 +2900,7 @@ impl App {
                 font: theme::t6(),
                 background: theme::C14,
                 text_color: theme::DARK_TEXT,
+                radius: theme::R3,
             },
             true,
             true,
@@ -2668,6 +2920,7 @@ impl App {
                 font: theme::t6(),
                 background: theme::C3,
                 text_color: theme::C7,
+                radius: theme::R3,
             },
             true,
             true,
@@ -2716,304 +2969,93 @@ impl App {
         }
         None
     }
+}
 
-    fn draw_share(&mut self, _ctx: &egui::Context, ui: &egui::Ui, screen: Rect) {
-        let rect = share_dialog_rect(screen);
-        self.draw_share_header(ui, rect);
-        self.draw_share_list(ui, rect);
-        self.draw_share_footer(ui, rect);
+fn menu_width(kind: MenuKind, screen: Rect) -> f32 {
+    match kind {
+        MenuKind::Share => 180.0,
+        MenuKind::ShareWindows => 240.0,
+        MenuKind::Member(_) => 220.0,
+        _ if screen.width() < 322.0 => (screen.width() - 12.0).max(1.0),
+        _ => 310.0,
     }
+}
 
-    fn draw_share_header(&mut self, ui: &egui::Ui, rect: Rect) {
-        let painter = ui.painter();
-        paint::shadow(painter, rect);
-        painter.rect_filled(
-            rect,
-            egui::CornerRadius::same(paint::radius_u8(theme::R1)),
-            theme::C7,
-        );
-        let title = Rect::from_min_size(rect.min, vec2(rect.width(), 56.0));
-        paint::text_center(
-            painter,
-            title,
-            self.i18n.tr("screen"),
-            theme::t2(),
-            theme::DARK_TEXT_2,
-        );
-        painter.line_segment(
-            [
-                pos2(rect.left(), rect.top() + 56.0),
-                pos2(rect.right(), rect.top() + 56.0),
-            ],
-            Stroke::new(1.0, theme::C13),
-        );
-        let close = Rect::from_min_size(
-            pos2(rect.right() - 40.0, rect.top() + 16.0),
-            vec2(24.0, 24.0),
-        );
-        self.icons
-            .paint(painter, Icon::Close, close.shrink(4.0), theme::DARK_TEXT_2);
-        if ui
-            .interact(close, Id::unique(0x7601u64), Sense::click())
-            .clicked()
-        {
-            self.dialog = None;
-            self.plan = None;
+fn menu_rect(
+    kind: MenuKind,
+    anchor: Rect,
+    width: f32,
+    height: f32,
+    screen: Rect,
+    compact: bool,
+) -> Rect {
+    let (x, y) = match kind {
+        MenuKind::Member(_) => (
+            window::clamp(anchor.left(), screen.left() + 8.0, screen.right() - 228.0),
+            window::clamp(anchor.top(), screen.top() + 8.0, screen.bottom() - 140.0),
+        ),
+        MenuKind::Share | MenuKind::ShareWindows => {
+            (screen.left() + 8.0, screen.bottom() - 70.0 - height)
         }
-    }
+        _ if compact => (screen.left() + 6.0, screen.bottom() - 56.0 - height),
+        _ => {
+            let right = window::clamp(
+                anchor.right() + 19.0,
+                screen.left() + 318.0,
+                screen.right() - 8.0,
+            );
+            (right - width, screen.bottom() - 70.0 - height)
+        }
+    };
+    window::rect(pos2(x, y), vec2(width, height))
+}
 
-    fn draw_share_list(&mut self, ui: &egui::Ui, rect: Rect) {
-        let Some(Dialog::Share(draft)) = self.dialog.as_mut() else {
-            return;
-        };
-        if draft.sources.is_empty() {
-            let empty = Rect::from_min_size(
-                pos2(rect.left() + 16.0, rect.top() + 72.0),
-                vec2(438.0, 360.0),
-            );
-            paint::text_center(
-                ui.painter(),
-                empty,
-                self.i18n.tr("noWindows"),
-                theme::t3(),
-                theme::C8,
-            );
-        }
-        let page_start = draft.page * 6;
-        for index in 0..draft.sources.len().saturating_sub(page_start).min(6) {
-            let source_index = page_start + index;
-            let item = Rect::from_min_size(
-                pos2(
-                    rect.left() + 16.0 + theme::f32_of(index % 2) * 220.0,
-                    rect.top() + 72.0 + theme::f32_of(index / 2) * 130.0,
-                ),
-                vec2(210.0, 124.0),
-            );
-            let selected = draft.selected == Some(source_index);
-            ui.painter().rect_filled(
-                item,
-                egui::CornerRadius::same(paint::radius_u8(theme::R1)),
-                theme::C7,
-            );
-            ui.painter().rect_stroke(
-                item,
-                egui::CornerRadius::same(paint::radius_u8(theme::R1)),
-                Stroke::new(
-                    if selected { 2.0 } else { 1.0 },
-                    if selected { theme::C5 } else { theme::C13 },
-                ),
-                StrokeKind::Inside,
-            );
-            let preview = Rect::from_min_size(
-                pos2(item.left() + 10.0, item.top() + 10.0),
-                vec2(190.0, 90.0),
-            );
-            ui.painter().rect_filled(
-                preview,
-                egui::CornerRadius::same(paint::radius_u8(theme::R0)),
-                theme::C2,
-            );
-            self.icons
-                .paint(ui.painter(), Icon::Window, preview.shrink(28.0), theme::C8);
-            let label = Rect::from_min_size(
-                pos2(item.left() + 10.0, item.top() + 100.0),
-                vec2(190.0, 20.0),
-            );
-            paint::text_left(
-                &ui.painter().with_clip_rect(label),
-                label,
-                &draft.sources[source_index].label,
-                theme::t4(),
-                theme::DARK_TEXT,
-            );
-            if ui
-                .interact(item, Id::unique(0x7700u64 + index as u64), Sense::click())
-                .clicked()
-            {
-                draft.selected = Some(source_index);
-                let request = self.next_request;
-                self.next_request = self.next_request.wrapping_add(1).max(1);
-                draft.action = Some(session::screen_window_action(
-                    &draft.sources[source_index].id,
-                    request,
-                ));
-            }
-        }
-        self.draw_share_pager(ui, rect);
+fn draw_menu_scrollbar(
+    ui: &egui::Ui,
+    rect: Rect,
+    scroll: f32,
+    scroll_max: f32,
+    height: f32,
+    content_height: f32,
+) {
+    if scroll_max <= 0.0 {
+        return;
     }
-
-    fn draw_share_pager(&mut self, ui: &egui::Ui, rect: Rect) {
-        let Some(Dialog::Share(draft)) = self.dialog.as_mut() else {
-            return;
-        };
-        let prev = Rect::from_min_size(
-            pos2(rect.left() + theme::G4, rect.top() + 440.0),
-            vec2(32.0, 32.0),
-        );
-        let next = Rect::from_min_size(
-            pos2(rect.left() + theme::G4 + 40.0, rect.top() + 440.0),
-            vec2(32.0, 32.0),
-        );
-        ui.painter()
-            .rect_filled(prev, egui::CornerRadius::same(16), theme::C14);
-        ui.painter()
-            .rect_filled(next, egui::CornerRadius::same(16), theme::C14);
-        self.icons
-            .paint(ui.painter(), Icon::Caret, prev.shrink(10.0), theme::C8);
-        self.icons
-            .paint(ui.painter(), Icon::Caret, next.shrink(10.0), theme::C8);
-        if ui
-            .interact(prev, Id::unique(0x7801u64), Sense::click())
-            .clicked()
-            && draft.page > 0
-        {
-            draft.page -= 1;
-        }
-        if ui
-            .interact(next, Id::unique(0x7802u64), Sense::click())
-            .clicked()
-            && (draft.page + 1) * 6 < draft.sources.len()
-        {
-            draft.page += 1;
-        }
-    }
-
-    fn draw_share_footer(&mut self, ui: &egui::Ui, rect: Rect) {
-        let Some(Dialog::Share(draft)) = self.dialog.as_mut() else {
-            return;
-        };
-        let check = Rect::from_min_size(
-            pos2(rect.left() + 16.0, rect.top() + 492.0),
-            vec2(16.0, 16.0),
-        );
-        ui.painter().rect_stroke(
-            check,
-            egui::CornerRadius::same(paint::radius_u8(theme::R0)),
-            Stroke::new(1.0, theme::C5),
-            StrokeKind::Inside,
-        );
-        if draft.audio {
-            ui.painter()
-                .rect_filled(check.shrink(3.0), egui::CornerRadius::same(2), theme::C3);
-        }
-        if ui
-            .interact(check.expand(6.0), Id::unique(0x7803u64), Sense::click())
-            .clicked()
-        {
-            draft.audio = !draft.audio;
-        }
-        let cancel = Rect::from_min_size(
-            pos2(rect.left() + 226.0, rect.top() + 500.0),
-            vec2(96.0, 36.0),
-        );
-        let share = Rect::from_min_size(
-            pos2(rect.left() + 334.0, rect.top() + 500.0),
-            vec2(120.0, 36.0),
-        );
-        if paint::text_button(
-            ui,
-            cancel,
-            0x7804,
-            self.i18n.tr("close"),
-            paint::TextButtonStyle {
-                font: theme::t6(),
-                background: theme::C14,
-                text_color: theme::DARK_TEXT,
-            },
-            true,
-            true,
-        )
-        .clicked()
-        {
-            self.dialog = None;
-            self.plan = None;
-            return;
-        }
-        if paint::text_button(
-            ui,
-            share,
-            0x7805,
-            self.i18n.tr("screen"),
-            paint::TextButtonStyle {
-                font: theme::t6(),
-                background: theme::C3,
-                text_color: theme::C7,
-            },
-            draft.action.is_some(),
-            true,
-        )
-        .clicked()
-        {
-            let action = draft.action.take();
-            self.dialog = None;
-            self.plan = None;
-            if let Some(action) = action {
-                self.send_raw(action);
-            }
-        }
-    }
-
-    fn draw_toasts(&self, ui: &egui::Ui, screen: Rect) {
-        let mut y = screen.bottom() - 96.0;
-        if !self.screen_notice.text.is_empty() {
-            let width = 360.0_f32.min(screen.width() - 32.0);
-            let rect = window::rect(pos2(screen.center().x - width / 2.0, y), vec2(width, 44.0));
-            ui.painter().rect_filled(
-                rect,
-                egui::CornerRadius::same(paint::radius_u8(theme::R0)),
-                theme::C16,
-            );
-            paint::text_center(
-                ui.painter(),
-                rect,
-                &self.screen_notice.text,
-                theme::t3(),
-                theme::C7,
-            );
-            y -= 52.0;
-        }
-        if !self.toast.text.is_empty() {
-            let width = 360.0_f32.min(screen.width() - 32.0);
-            let rect = window::rect(pos2(screen.center().x - width / 2.0, y), vec2(width, 44.0));
-            ui.painter().rect_filled(
-                rect,
-                egui::CornerRadius::same(paint::radius_u8(theme::R0)),
-                theme::C16,
-            );
-            paint::text_center(ui.painter(), rect, &self.toast.text, theme::t3(), theme::C7);
-        }
-        if !self.texts.network.is_empty() {
-            let width = 280.0_f32.min(screen.width() - 32.0);
-            let rect = window::rect(
-                pos2(screen.center().x - width / 2.0, screen.top() + 8.0),
-                vec2(width, 32.0),
-            );
-            ui.painter().rect_filled(
-                rect,
-                egui::CornerRadius::same(paint::radius_u8(theme::R0)),
-                theme::C21,
-            );
-            paint::text_center(
-                ui.painter(),
-                rect,
-                &self.texts.network,
-                theme::t4(),
-                theme::C9,
-            );
-        }
-    }
+    let track = Rect::from_min_size(
+        pos2(rect.right() - 7.0, rect.top() + 4.0),
+        vec2(4.0, rect.height() - 8.0),
+    );
+    ui.painter()
+        .rect_filled(track, egui::CornerRadius::same(2), theme::MENU_LINE);
+    let thumb_h = (track.height() * height / content_height).max(20.0);
+    let thumb_y = track.top() + (track.height() - thumb_h) * (scroll / scroll_max);
+    ui.painter().rect_filled(
+        Rect::from_min_size(pos2(track.left(), thumb_y), vec2(4.0, thumb_h)),
+        egui::CornerRadius::same(2),
+        theme::C8,
+    );
 }
 
 fn menu_height(menu: &Menu) -> f32 {
-    12.0 + menu.items.iter().map(menu_item_height).sum::<f32>()
-        + if menu.mic_row { 92.0 } else { 0.0 }
+    let padding = if menu.row_h < 30.0 { 12.0 } else { 20.0 };
+    padding
+        + menu
+            .items
+            .iter()
+            .map(|item| menu_item_height(item, menu.row_h))
+            .sum::<f32>()
+        + if menu.mic_row_at.is_some() {
+            MENU_MIC_ROW_H
+        } else {
+            0.0
+        }
 }
 
-fn menu_item_height(item: &MenuItem) -> f32 {
+fn menu_item_height(item: &MenuItem, row_h: f32) -> f32 {
     if item.separator {
         9.0
     } else {
-        30.0
+        row_h
     }
 }
 
@@ -3060,11 +3102,28 @@ fn push_devices(
     preferred: &str,
     default_id: &str,
     default_label: &str,
+    no_devices: &str,
 ) {
     if devices.is_empty() {
-        items.push(header_item("\u{2014}"));
+        items.push(header_item(no_devices));
+        if kind != "camera" {
+            items.push(MenuItem {
+                label: default_label.to_owned(),
+                selected: true,
+                header: false,
+                separator: false,
+                icon: None,
+                action: Some(session::device_action(kind, "", default_label)),
+                local: None,
+            });
+        }
         return;
     }
+    let current = if devices.iter().any(|device| device.id == preferred) {
+        preferred
+    } else {
+        ""
+    };
     for device in devices {
         items.push(MenuItem {
             label: if device.label.is_empty() {
@@ -3072,7 +3131,7 @@ fn push_devices(
             } else {
                 device.label.clone()
             },
-            selected: !preferred.is_empty() && preferred == device.id,
+            selected: current == device.id,
             header: false,
             separator: false,
             icon: None,
@@ -3083,7 +3142,7 @@ fn push_devices(
     if kind != "camera" {
         items.push(MenuItem {
             label: default_label.to_owned(),
-            selected: preferred.is_empty() || preferred == default_id && default_id.is_empty(),
+            selected: current.is_empty() && (default_id.is_empty() || preferred.is_empty()),
             header: false,
             separator: false,
             icon: None,
@@ -3163,21 +3222,6 @@ fn fetch_avatar(url: &str) -> Option<egui::ColorImage> {
         [rgba.width() as usize, rgba.height() as usize],
         rgba.as_raw(),
     ))
-}
-
-fn note_pill_width(text: &str) -> f32 {
-    20.0 + theme::f32_of(text.chars().count()) * 7.2
-}
-
-fn share_dialog_rect(screen: Rect) -> Rect {
-    let size = vec2(470.0, 560.0);
-    window::rect(
-        pos2(
-            screen.left() + (screen.width() - size.x) / 2.0,
-            screen.top() + (screen.height() - size.y) / 2.0,
-        ),
-        size,
-    )
 }
 
 fn fit_rect(outer: Rect, source_w: f32, source_h: f32, cover: bool) -> Rect {

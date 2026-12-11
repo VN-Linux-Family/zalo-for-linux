@@ -1,8 +1,13 @@
-//! Incoming-call notice window.
+//! Incoming-call notice window, following the legacy JavaScript plugin.
+//!
+//! The notice is a 344 px wide blue card at the top-right of the work area. A
+//! 60 px avatar sits under the close button, the caller's name and the call
+//! description are centred below it, the decline/answer pair starts at y=162
+//! and a full-width "answer without camera" button closes the layout.
 
 use super::{
-    paint, pos2, theme, vec2, Action, App, ButtonStyle, Color32, Control, Icon, Id, Instant,
-    MenuKind, Rect, Sense, Stroke, StrokeKind,
+    paint, pos2, theme, vec2, Action, App, ButtonStyle, Color32, Control, Icon, Instant, Rect,
+    Sense, Stroke,
 };
 
 impl App {
@@ -18,7 +23,7 @@ impl App {
         let no_answer = self.state.status_code == "incomingGroupUnsupported";
         let video = self.state.flags.video && !no_answer;
         self.draw_incoming_header(ui, rect, video);
-        self.draw_incoming_chrome(ui, rect, input);
+        self.draw_incoming_close(ui, rect, input);
         self.draw_incoming_buttons(ui, rect, video, no_answer, input);
         if video {
             self.draw_incoming_camera_bar(ui, rect, input);
@@ -28,18 +33,18 @@ impl App {
     fn draw_incoming_header(&self, ui: &egui::Ui, rect: Rect, video: bool) {
         let painter = ui.painter();
         let avatar_rect =
-            Rect::from_center_size(pos2(rect.center().x, rect.top() + 54.0), vec2(60.0, 60.0));
+            Rect::from_center_size(pos2(rect.center().x, rect.top() + 53.0), vec2(60.0, 60.0));
         self.draw_avatar(
             ui,
             avatar_rect,
             &self.state.avatar,
             &self.texts.peer_initial,
-            Color32::from_rgba_premultiplied(255, 255, 255, 64),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 64),
         );
         painter.circle_stroke(avatar_rect.center(), 30.0, Stroke::new(1.0, theme::C18));
         let name_rect = Rect::from_min_size(
-            pos2(rect.left() + 22.0, rect.top() + 96.0),
-            vec2(rect.width() - 44.0, 28.0),
+            pos2(rect.left() + 16.0, rect.top() + 87.0),
+            vec2((rect.width() - 32.0).max(1.0), 24.0),
         );
         let clipped = painter.with_clip_rect(name_rect);
         paint::text_center(
@@ -59,42 +64,24 @@ impl App {
             &self.texts.status
         };
         let sub_rect = Rect::from_min_size(
-            pos2(rect.left() + 22.0, rect.top() + 124.0),
-            vec2(rect.width() - 44.0, 20.0),
+            pos2(rect.left() + 12.0, rect.top() + 112.0),
+            vec2((rect.width() - 24.0).max(1.0), 21.0),
         );
         let clipped = painter.with_clip_rect(sub_rect);
-        paint::text_center(&clipped, sub_rect, status, theme::t3(), theme::C7);
+        paint::text_center(
+            &clipped,
+            sub_rect,
+            status,
+            theme::font_regular(16.0),
+            theme::C7,
+        );
     }
 
-    fn draw_incoming_chrome(&mut self, ui: &egui::Ui, rect: Rect, input: bool) {
-        let settings = Rect::from_min_size(
-            pos2(rect.right() - 32.0, rect.top() + 12.0),
-            vec2(22.0, 22.0),
+    fn draw_incoming_close(&mut self, ui: &egui::Ui, rect: Rect, input: bool) {
+        let close = Rect::from_min_size(
+            pos2(rect.right() - 5.0 - 24.0, rect.top() + 5.0),
+            vec2(24.0, 24.0),
         );
-        if self
-            .control(
-                ui,
-                Control {
-                    rect: settings,
-                    id: 0x1001,
-                    icon: Icon::Settings,
-                    enabled: true,
-                    active: false,
-                    style: ButtonStyle::bordered(
-                        theme::C15,
-                        theme::R3,
-                        theme::C7,
-                        Color32::TRANSPARENT,
-                    ),
-                },
-                input,
-            )
-            .clicked()
-        {
-            self.open_device_menu(MenuKind::All, settings);
-        }
-        let close =
-            Rect::from_min_size(pos2(rect.left() + 5.0, rect.top() + 5.0), vec2(24.0, 24.0));
         if self
             .control(
                 ui,
@@ -123,17 +110,11 @@ impl App {
         no_answer: bool,
         input: bool,
     ) {
-        let row_y = rect.top() + rect.height() - 115.0;
-        let answer_rect = if video {
-            Rect::from_min_size(pos2(rect.center().x - 24.0, row_y), vec2(48.0, 48.0))
-        } else {
-            Rect::from_min_size(pos2(rect.center().x + 4.0, row_y), vec2(48.0, 48.0))
-        };
-        let reject_rect = if video {
-            Rect::from_min_size(pos2(rect.center().x - 72.0, row_y), vec2(48.0, 48.0))
-        } else {
-            Rect::from_min_size(pos2(rect.center().x - 52.0, row_y), vec2(48.0, 48.0))
-        };
+        let row_y = rect.top() + 162.0;
+        let reject_rect = Rect::from_min_size(
+            pos2(rect.left() + (rect.width() - 126.0) / 2.0, row_y),
+            vec2(42.0, 42.0),
+        );
         if self
             .control(
                 ui,
@@ -143,7 +124,7 @@ impl App {
                     icon: Icon::End,
                     enabled: !self.input_flags.end.closing,
                     active: false,
-                    style: ButtonStyle::filled(theme::C9, theme::R4, theme::C7),
+                    style: ButtonStyle::transparent(theme::R3),
                 },
                 input,
             )
@@ -157,19 +138,20 @@ impl App {
         if no_answer {
             return;
         }
-        let mut answer = answer_rect;
+        let mut accept_rect =
+            Rect::from_min_size(pos2(reject_rect.left() + 84.0, row_y), vec2(42.0, 42.0));
         if self
             .shake_until
             .is_some_and(|deadline| Instant::now() < deadline)
         {
             let elapsed = self.started_at.elapsed().as_secs_f32();
-            answer = answer.translate(vec2((elapsed / 0.04).sin() * 3.0, 0.0));
+            accept_rect = accept_rect.translate(vec2((elapsed / 0.04).sin() * 3.0, 0.0));
         }
         if self
             .control(
                 ui,
                 Control {
-                    rect: answer,
+                    rect: accept_rect,
                     id: 0x1004,
                     icon: if video {
                         Icon::AcceptVideo
@@ -178,76 +160,48 @@ impl App {
                     },
                     enabled: !self.input_flags.end.closing,
                     active: false,
-                    style: ButtonStyle::filled(theme::C11, theme::R4, theme::C7),
+                    style: ButtonStyle::transparent(theme::R3),
                 },
                 input,
             )
             .clicked()
         {
-            self.send(Action::Accept {
-                cam_off: self.state.session.cam_start_off,
-            });
-        }
-        if video {
-            let video_rect =
-                Rect::from_min_size(pos2(rect.center().x + 24.0, row_y), vec2(48.0, 48.0));
-            if self
-                .control(
-                    ui,
-                    Control {
-                        rect: video_rect,
-                        id: 0x1005,
-                        icon: Icon::AcceptVideo,
-                        enabled: !self.input_flags.end.closing,
-                        active: false,
-                        style: ButtonStyle::filled(theme::C11, theme::R4, theme::C7),
-                    },
-                    input,
-                )
-                .clicked()
-            {
-                self.send(Action::Accept { cam_off: false });
-            }
+            self.send(Action::Accept { cam_off: false });
         }
     }
 
     fn draw_incoming_camera_bar(&mut self, ui: &egui::Ui, rect: Rect, input: bool) {
-        let painter = ui.painter();
         let bar = Rect::from_min_size(
-            pos2(rect.left() + 22.0, rect.bottom() - 59.0),
-            vec2(300.0, 48.0),
+            pos2(rect.left() + 22.0, rect.bottom() - 60.0),
+            vec2(300.0, 40.0),
         );
-        let bg = if self.state.session.cam_start_off {
-            theme::C3
+        let response = ui.interact(bar, egui::Id::unique(0x1006u64), Sense::click());
+        let bg = if response.hovered() {
+            Color32::from_rgb(0x27, 0x74, 0xD8)
         } else {
-            theme::C17
+            Color32::from_rgb(0x2C, 0x7F, 0xE9)
         };
-        painter.rect_filled(bar, egui::CornerRadius::same(8), bg);
-        painter.rect_stroke(
-            bar,
-            egui::CornerRadius::same(8),
-            Stroke::new(0.5, theme::C18),
-            StrokeKind::Inside,
-        );
+        ui.painter()
+            .rect_filled(bar, egui::CornerRadius::same(4), bg);
         self.icons.paint(
-            painter,
+            ui.painter(),
             Icon::CameraOff,
-            Rect::from_center_size(pos2(bar.left() + 26.0, bar.center().y), vec2(22.0, 22.0)),
+            Rect::from_center_size(pos2(bar.left() + 22.0, bar.center().y), vec2(32.0, 32.0)),
             theme::C7,
         );
-        let label = self.i18n.tr("answerNoCamera");
         let label_rect = Rect::from_min_max(
-            pos2(bar.left() + 42.0, bar.top()),
+            pos2(bar.left() + 40.0, bar.top()),
             pos2(bar.right() - 8.0, bar.bottom()),
         );
-        let clipped = painter.with_clip_rect(label_rect);
-        paint::text_left(&clipped, label_rect, label, theme::t3(), theme::C7);
-        if ui
-            .interact(bar, Id::unique(0x1006u64), Sense::click())
-            .clicked()
-            && input
-        {
-            self.state.session.cam_start_off = !self.state.session.cam_start_off;
+        paint::text_left(
+            &ui.painter().with_clip_rect(label_rect),
+            label_rect,
+            self.i18n.tr("answerNoCamera"),
+            theme::font_regular(17.0),
+            theme::C7,
+        );
+        if response.clicked() && input {
+            self.send(Action::Accept { cam_off: true });
         }
     }
 }

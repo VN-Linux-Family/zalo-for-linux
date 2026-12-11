@@ -10,7 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 bytemuck = "1.25.2"
-bytecount = "0.6"
 signal-hook = "0.3.18"
 rusty-opus = "1.2.1"
 sonora = "0.3.0"
@@ -40,6 +39,9 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-pro
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 
 x11rb = { version = "0.13", default-features = false, features = ["composite", "shm", "xfixes"] }
+
+[dev-dependencies]
+bytecount = "0.6"
 
 [lints]
 workspace = true

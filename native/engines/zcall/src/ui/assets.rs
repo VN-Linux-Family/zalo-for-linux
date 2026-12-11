@@ -379,6 +379,21 @@ fn render_svg(bytes: &[u8]) -> Result<egui::ColorImage, String> {
         resvg::tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
+    // tiny-skia keeps straight colour in fully transparent pixels. epaint
+    // blends premultiplied alpha, so zero those RGB values (and clamp the
+    // anti-aliased edges) or transparent shapes paint as opaque white.
+    for pixel in pixmap.data_mut().as_chunks_mut::<4>().0 {
+        let alpha = pixel[3];
+        if alpha == 0 {
+            pixel[0] = 0;
+            pixel[1] = 0;
+            pixel[2] = 0;
+        } else {
+            pixel[0] = pixel[0].min(alpha);
+            pixel[1] = pixel[1].min(alpha);
+            pixel[2] = pixel[2].min(alpha);
+        }
+    }
     Ok(egui::ColorImage::from_rgba_premultiplied(
         [pixel_width as usize, pixel_height as usize],
         pixmap.data(),

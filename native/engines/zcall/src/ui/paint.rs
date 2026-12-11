@@ -57,6 +57,7 @@ pub struct TextButtonStyle {
     pub font: FontId,
     pub background: Color32,
     pub text_color: Color32,
+    pub radius: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -182,6 +183,13 @@ pub fn icon_button(
         theme::disabled(style.icon)
     };
     icons.paint(ui.painter(), icon, visual, color);
+    if hovered && !down && style.background.is_some() {
+        ui.painter().rect_filled(
+            visual,
+            CornerRadius::same(radius_u8(style.radius)),
+            Color32::from_white_alpha(24),
+        );
+    }
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -212,7 +220,8 @@ pub fn text_button(
     } else {
         style.background
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(radius_u8(style.radius)), bg);
     text_center(ui.painter(), rect, label, style.font, style.text_color);
     if enabled && response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

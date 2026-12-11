@@ -17,27 +17,30 @@ pub const C8: Color32 = Color32::from_rgb(0xAB, 0xB4, 0xBC);
 pub const C9: Color32 = Color32::from_rgb(0xDB, 0x34, 0x2E);
 pub const C10: Color32 = Color32::from_rgb(0xE2, 0x61, 0x5D);
 pub const C11: Color32 = Color32::from_rgb(0x15, 0xA8, 0x5F);
-pub const C12: Color32 = Color32::from_rgb(0xF5, 0xA6, 0x23);
 pub const C13: Color32 = Color32::from_rgb(0xE1, 0xE4, 0xEA);
 pub const C14: Color32 = Color32::from_rgb(0xF4, 0xF5, 0xF7);
-pub const C15: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
-pub const C16: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 230);
-pub const C17: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 40);
-pub const C18: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 128);
-pub const C19: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 31);
-pub const C20: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 64);
-pub const C21: Color32 = Color32::from_rgb(0xFC, 0xEE, 0xEC);
+pub const C15: Color32 = Color32::from_rgba_unmultiplied_const(0, 0, 0, 128);
+pub const C16: Color32 = Color32::from_rgba_unmultiplied_const(0, 0, 0, 230);
+pub const C18: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 128);
+pub const C19: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 31);
+pub const C20: Color32 = Color32::from_rgba_unmultiplied_const(0, 0, 0, 64);
 pub const C22: Color32 = Color32::from_rgb(0xEB, 0xFB, 0xF2);
 
 pub const DARK_TEXT: Color32 = Color32::from_rgb(0x05, 0x0A, 0x19);
 pub const DARK_TEXT_2: Color32 = Color32::from_rgb(0x00, 0x1A, 0x33);
 
+// Legacy JavaScript menu palette (`zcall-js-plugin-ui-spec.md` §5.1).
+pub const MENU_TEXT: Color32 = Color32::from_rgb(0x08, 0x1C, 0x36);
+pub const MENU_MUTED: Color32 = Color32::from_rgb(0x72, 0x80, 0x8E);
+pub const MENU_HOVER: Color32 = Color32::from_rgb(0xF1, 0xF3, 0xF5);
+pub const MENU_LINE: Color32 = Color32::from_rgb(0xE4, 0xE4, 0xE4);
+pub const MENU_TRACK: Color32 = Color32::from_rgb(0xC7, 0xCC, 0xD4);
+pub const MENU_AUTO_BG: Color32 = Color32::from_rgba_unmultiplied_const(43, 182, 115, 36);
+pub const MENU_AUTO_TEXT: Color32 = Color32::from_rgb(0x1B, 0x8A, 0x53);
+
 // Spacing (G0..G5) and corner radii (R0..R4).
 pub const G0: f32 = 4.0;
 pub const G1: f32 = 8.0;
-pub const G2: f32 = 10.0;
-pub const G3: f32 = 12.0;
-pub const G4: f32 = 16.0;
 pub const G5: f32 = 24.0;
 pub const R0: f32 = 4.0;
 pub const R1: f32 = 8.0;
@@ -74,12 +77,6 @@ pub fn t0() -> FontId {
     font_semibold(19.0)
 }
 
-/// T1: 18/24, 600.
-#[must_use]
-pub fn t1() -> FontId {
-    font_semibold(18.0)
-}
-
 /// T2: 16/22, 600.
 #[must_use]
 pub fn t2() -> FontId {
@@ -90,18 +87,6 @@ pub fn t2() -> FontId {
 #[must_use]
 pub fn t3() -> FontId {
     font_regular(14.0)
-}
-
-/// T4: 13/18, 400.
-#[must_use]
-pub fn t4() -> FontId {
-    font_regular(13.0)
-}
-
-/// T5: 12/16, 600.
-#[must_use]
-pub fn t5() -> FontId {
-    font_semibold(12.0)
 }
 
 /// T6: 14/20, 600.
@@ -150,6 +135,7 @@ pub fn format_elapsed(elapsed_ms: u64, out: &mut [u8; 16]) -> usize {
 }
 
 /// Formats a network rate in kbit/s into a fixed stack buffer (`12.3 Mbps`).
+#[cfg(test)]
 pub fn format_kbps(kbps: u32, out: &mut [u8; 16]) -> usize {
     if kbps >= 1000 {
         let whole = kbps / 1000;
