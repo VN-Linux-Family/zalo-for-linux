@@ -65,6 +65,9 @@ jobs:
 
       - name: Check formatting
         run: npm run format:check
+        
+      - name: Check dependency licenses
+        uses: EmbarkStudios/cargo-deny-action@v1
 
       - name: Run Clippy lints
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings

@@ -27,7 +27,7 @@ codegen-units = 1
 strip = true
 
 [workspace.lints.rust]
-unsafe_code = "warn"
+unsafe_code = "deny"
 unused_must_use = "deny"
 
 [workspace.lints.clippy]

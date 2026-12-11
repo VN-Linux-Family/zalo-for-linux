@@ -3,6 +3,7 @@ name = "zwalker"
 version = "1.0.0"
 edition = "2021"
 publish = false
+license = "MIT OR BSD-3-Clause"
 
 # Linux port of Zalo's macOS `zwalker` NAPI-RS addon (storage garbage collector).
 # Dep versions are pinned to the exact set leaked by the mac binary's panic strings

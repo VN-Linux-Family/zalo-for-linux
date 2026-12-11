@@ -3,6 +3,7 @@ name = "zfile-native"
 version = "1.0.0"
 edition = "2021"
 publish = false
+license = "MIT OR BSD-3-Clause"
 description = "Linux reimplementation of Zalo zfile native addon"
 
 [lib]
