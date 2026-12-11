@@ -5,6 +5,7 @@ use super::{
     GroupLayout, Icon, Id, MenuKind, Pos2, Rect, Sense, Stroke, StrokeKind, ViewLayout,
 };
 use crate::ui::window;
+use serde_json::json;
 
 impl App {
     pub(super) fn draw_compact(&mut self, ctx: &egui::Context, ui: &egui::Ui, rect: Rect) {
@@ -61,14 +62,15 @@ impl App {
     }
 
     fn draw_compact_bar(&mut self, ui: &egui::Ui, rect: Rect) {
-        const BAR: Color32 = Color32::from_rgb(0x0C, 0x0C, 0x0C);
-        const PILL: Color32 = Color32::from_rgb(0x1D, 0x1D, 0x1D);
-        const PILL_BORDER: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3A);
+        let bar_color = theme::C1;
+        let pill = theme::C0;
+        let pill_border = theme::C18;
         let bar = Rect::from_min_size(
             pos2(rect.left(), rect.top() + (rect.height() - 50.0).max(0.0)),
             vec2(rect.width(), 50.0),
         );
-        ui.painter().rect_filled(bar, egui::CornerRadius::ZERO, BAR);
+        ui.painter()
+            .rect_filled(bar, egui::CornerRadius::ZERO, bar_color);
         let input = self.input_enabled();
         let connected = self.state.is_connected();
         let group = self.state.flags.group;
@@ -86,10 +88,10 @@ impl App {
             132.0
         };
         let mut x = rect.left() + (rect.width() - width) / 2.0;
-        let y = rect.top() + rect.height() - 45.0;
+        let y = rect.top() + rect.height() - 50.0;
         if show_share {
             self.compact_share_button(ui, Rect::from_min_size(pos2(x, y), vec2(40.0, 40.0)), input);
-            x += 52.0;
+            x += 40.0 + theme::G3;
         }
         if show_camera {
             self.compact_camera_button(
@@ -97,14 +99,14 @@ impl App {
                 Rect::from_min_size(pos2(x, y), vec2(40.0, 40.0)),
                 input,
                 connected,
-                PILL,
-                PILL_BORDER,
+                pill,
+                pill_border,
             );
-            x += 52.0;
+            x += 40.0 + theme::G3;
         }
         self.compact_end_button(ui, Rect::from_min_size(pos2(x, y), vec2(40.0, 40.0)), input);
-        x += 52.0;
-        self.compact_mic_pill(ui, pos2(x, y), input, connected, PILL, PILL_BORDER);
+        x += 40.0 + theme::G3;
+        self.compact_mic_pill(ui, pos2(x, y), input, connected, pill, pill_border);
     }
 
     fn compact_share_button(&mut self, ui: &egui::Ui, rect: Rect, input: bool) {
@@ -274,7 +276,7 @@ impl App {
     pub(super) fn draw_video(&mut self, ctx: &egui::Context, ui: &egui::Ui, rect: Rect) {
         let stage = Rect::from_min_size(rect.min, vec2(rect.width(), rect.height() - 50.0));
         ui.painter()
-            .rect_filled(stage, egui::CornerRadius::ZERO, theme::C2);
+            .rect_filled(stage, egui::CornerRadius::ZERO, theme::C0);
         let connected = self.state.is_connected();
         let peer_video = self.texture(false, 0).is_some() && !self.state.peer.cam_off;
         let self_video = self.texture(true, 0).is_some();
@@ -296,6 +298,15 @@ impl App {
             },
         );
         self.draw_video_timer(ui.painter(), stage);
+        let surface = ui.interact(stage, Id::unique(0x1200u64), Sense::click());
+        if surface.double_clicked()
+            && !self.flags.compact
+            && !self.state.is_ended()
+            && self.menu.is_none()
+            && self.dialog.is_none()
+        {
+            self.toggle_fullscreen(ctx);
+        }
         if connected {
             self.draw_self_pip(ctx, ui, rect, split);
         }
@@ -363,11 +374,7 @@ impl App {
             pos2(area.left(), area.bottom() - 34.0),
             vec2(area.width(), 34.0),
         );
-        painter.rect_filled(
-            label,
-            egui::CornerRadius::ZERO,
-            Color32::from_rgba_premultiplied(0, 0, 0, 191),
-        );
+        painter.rect_filled(label, egui::CornerRadius::ZERO, theme::C15);
         paint::text_left(
             &painter.with_clip_rect(label),
             label.shrink2(vec2(9.0, 0.0)),
@@ -507,7 +514,10 @@ impl App {
         } else {
             let width = (rect.width() / 6.0).max(170.0);
             let size = window::snap_size(vec2(width, width * 9.0 / 16.0));
-            window::rect(pos2(rect.right() - size.x - 16.0, rect.top() + 16.0), size)
+            window::rect(
+                pos2(rect.right() - size.x - theme::G4, rect.top() + theme::G4),
+                size,
+            )
         };
         if self.input_flags.local_hidden {
             let show = Rect::from_min_size(
@@ -682,6 +692,9 @@ impl App {
             member.is_some_and(|m| m.media.cam_off)
         };
         let speaking = !is_self && src != 0 && self.talking == Some(src);
+        let key = if is_self { self.state.self_uid } else { src };
+        let selected = (is_self || src != 0) && self.selected_tile == Some(key);
+        let pinned = (is_self || src != 0) && self.pinned == Some(key);
         let painter = ui.painter();
         let name = if is_self {
             self.i18n.tr("self")
@@ -696,7 +709,7 @@ impl App {
         } else {
             self.texture(false, src)
         };
-        painter.rect_filled(rect, egui::CornerRadius::same(8), theme::C2);
+        painter.rect_filled(rect, egui::CornerRadius::same(8), theme::C1);
         let no_video = texture.is_none() || cam_off;
         if no_video {
             let avatar_url = if is_self {
@@ -725,26 +738,34 @@ impl App {
             self.paint_tile_status(painter, rect, index, is_self);
         }
         self.paint_tile_label(painter, rect, name, muted);
-        if speaking {
+        if selected {
             painter.rect_stroke(
                 rect,
                 egui::CornerRadius::same(8),
-                Stroke::new(1.5, theme::C3),
+                Stroke::new(2.0, theme::C5),
+                StrokeKind::Inside,
+            );
+        } else if speaking {
+            painter.rect_stroke(
+                rect,
+                egui::CornerRadius::same(8),
+                Stroke::new(1.5, theme::C5),
                 StrokeKind::Inside,
             );
         }
-        if self
-            .pinned
-            .is_some_and(|pinned| (is_self && pinned == self.state.self_uid) || pinned == src)
-            && (is_self || src != 0)
-        {
-            let pin = Rect::from_min_size(
-                pos2(rect.right() - 28.0, rect.top() + 6.0),
-                vec2(22.0, 22.0),
+        if is_self || src != 0 {
+            let pin = tile_pin_rect(rect);
+            painter.circle_filled(
+                pin.center(),
+                12.0,
+                if pinned { theme::C3 } else { theme::C15 },
             );
-            painter.circle_filled(pin.center(), 11.0, theme::C15);
-            self.icons
-                .paint(painter, Icon::Unpin, pin.shrink(3.0), theme::C7);
+            self.icons.paint(
+                painter,
+                if pinned { Icon::Unpin } else { Icon::Pin },
+                pin.shrink(3.0),
+                theme::C7,
+            );
         }
     }
 
@@ -771,13 +792,7 @@ impl App {
             member.map_or("", |member| member.avatar.as_str())
         };
         let avatar_rect = Rect::from_center_size(rect.center(), vec2(avatar_size, avatar_size));
-        self.draw_avatar(
-            ui,
-            avatar_rect,
-            avatar_url,
-            initial,
-            Color32::from_rgb(0x55, 0x55, 0x55),
-        );
+        self.draw_avatar(ui, avatar_rect, avatar_url, initial, theme::C0);
         ui.painter().circle_stroke(
             avatar_rect.center(),
             avatar_size / 2.0,
@@ -810,7 +825,7 @@ impl App {
             status,
             &text.status,
             theme::font_regular(font_size),
-            Color32::from_rgb(0xCF, 0xD3, 0xD8),
+            theme::C8,
         );
     }
 
@@ -819,11 +834,7 @@ impl App {
             pos2(rect.left(), rect.bottom() - 21.0),
             vec2(rect.width(), 21.0),
         );
-        painter.rect_filled(
-            label,
-            egui::CornerRadius::ZERO,
-            Color32::from_rgba_premultiplied(0, 0, 0, 128),
-        );
+        painter.rect_filled(label, egui::CornerRadius::ZERO, theme::C15);
         let text_area = Rect::from_min_max(
             pos2(label.left() + 5.0, label.top()),
             pos2(
@@ -835,14 +846,12 @@ impl App {
             &painter.with_clip_rect(text_area),
             text_area,
             name,
-            theme::font_regular(13.5),
+            theme::t3(),
             theme::C7,
         );
         if muted {
-            let width = theme::f32_of(name.chars().count()) * 7.0;
-            let icon_left = (label.left() + 5.0 + width + 4.0).min(label.right() - 19.0);
-            let icon =
-                Rect::from_min_size(pos2(icon_left, label.center().y - 7.0), vec2(14.0, 14.0));
+            let hit = tile_mute_rect(rect, name);
+            let icon = Rect::from_center_size(hit.center(), vec2(14.0, 14.0));
             self.icons.paint(painter, Icon::MicMuted, icon, theme::C7);
         }
     }
@@ -856,23 +865,69 @@ impl App {
         src: u32,
     ) {
         let response = ui.interact(rect, Id::unique(0x2000 + index as u64), Sense::click());
+        let key = if is_self { self.state.self_uid } else { src };
+        let name = if is_self {
+            self.i18n.tr("self")
+        } else {
+            self.texts
+                .members
+                .get(index.saturating_sub(1))
+                .map_or(self.i18n.tr("member"), |text| text.name.as_str())
+        };
+        let is_muted = if is_self {
+            self.state.audio.muted
+        } else {
+            self.state
+                .members
+                .get(index.saturating_sub(1))
+                .is_some_and(|member| member.media.muted)
+        };
         if response.secondary_clicked() && !is_self && self.state.flags.host && src != 0 {
             self.open_member_menu(
                 src,
                 response.interact_pointer_pos().unwrap_or(rect.center()),
             );
-        } else if response.double_clicked() {
-            self.pinned = Some(if is_self { self.state.self_uid } else { src });
-            self.group_layout = GroupLayout::Conference;
-        } else if response.clicked() {
-            let key = if is_self { self.state.self_uid } else { src };
+            return;
+        }
+        if !response.clicked() && !response.double_clicked() {
+            return;
+        }
+        let pointer = response.interact_pointer_pos().unwrap_or(rect.center());
+        if tile_pin_rect(rect).contains(pointer) {
             if self.pinned == Some(key) {
                 self.pinned = None;
             } else {
                 self.pinned = Some(key);
                 self.group_layout = GroupLayout::Conference;
             }
-            self.send(Action::Log("group layout conference"));
+            self.send(Action::Log("group tile pin"));
+            return;
+        }
+        if is_muted
+            && !is_self
+            && self.state.flags.host
+            && src != 0
+            && tile_mute_rect(rect, name).contains(pointer)
+        {
+            let on = !self
+                .state
+                .members
+                .get(index.saturating_sub(1))
+                .is_some_and(|member| member.media.muted);
+            let action = json!({"action":"muteMember","userId":src.to_string(),"on":on})
+                .to_string()
+                .into_bytes();
+            self.send_raw(action);
+            return;
+        }
+        if response.double_clicked() {
+            self.pinned = Some(key);
+            self.group_layout = GroupLayout::Conference;
+            self.selected_tile = Some(key);
+            self.send(Action::Log("group tile pin"));
+        } else {
+            self.selected_tile = Some(key);
+            self.send(Action::Log("group tile selected"));
         }
     }
 
@@ -894,4 +949,21 @@ impl App {
             }
         }
     }
+}
+
+fn tile_pin_rect(tile: Rect) -> Rect {
+    Rect::from_min_size(
+        pos2(tile.right() - 32.0, tile.top() + 8.0),
+        vec2(24.0, 24.0),
+    )
+}
+
+fn tile_mute_rect(tile: Rect, name: &str) -> Rect {
+    let label = Rect::from_min_size(
+        pos2(tile.left(), tile.bottom() - 21.0),
+        vec2(tile.width(), 21.0),
+    );
+    let width = theme::f32_of(name.chars().count()) * 7.0;
+    let icon_left = (label.left() + 5.0 + width + 4.0).min(label.right() - 19.0);
+    Rect::from_center_size(pos2(icon_left + 7.0, label.center().y), vec2(24.0, 24.0))
 }

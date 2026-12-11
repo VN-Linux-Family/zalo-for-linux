@@ -162,6 +162,14 @@ pub fn icon_button(
             background,
         );
     }
+    if active || down {
+        ui.painter().rect_stroke(
+            visual,
+            CornerRadius::same(radius_u8(style.radius)),
+            Stroke::new(2.0, theme::C5),
+            StrokeKind::Inside,
+        );
+    }
     if let Some(border) = style.border {
         ui.painter().rect_stroke(
             visual,
@@ -222,7 +230,17 @@ pub fn text_button(
     };
     ui.painter()
         .rect_filled(rect, CornerRadius::same(radius_u8(style.radius)), bg);
-    text_center(ui.painter(), rect, label, style.font, style.text_color);
+    text_center(
+        ui.painter(),
+        rect,
+        label,
+        style.font,
+        if enabled {
+            style.text_color
+        } else {
+            theme::disabled(style.text_color)
+        },
+    );
     if enabled && response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -302,6 +320,23 @@ pub fn avatar(painter: &Painter, rect: Rect, initial: &str, background: Color32)
             theme::C7,
         );
     }
+}
+
+pub fn state_dot(painter: &Painter, rect: Rect, color: Color32) {
+    painter.circle_filled(pos2(rect.right() - 4.0, rect.top() + 4.0), 3.0, color);
+}
+
+pub fn warning_badge(painter: &Painter, rect: Rect) {
+    let badge =
+        Rect::from_center_size(pos2(rect.right() - 2.0, rect.top() + 2.0), vec2(10.0, 10.0));
+    painter.circle_filled(badge.center(), 5.0, theme::C12);
+    painter.text(
+        badge.center(),
+        Align2::CENTER_CENTER,
+        "!",
+        theme::font_semibold(8.0),
+        theme::C2,
+    );
 }
 
 pub fn shadow(painter: &Painter, rect: Rect) {

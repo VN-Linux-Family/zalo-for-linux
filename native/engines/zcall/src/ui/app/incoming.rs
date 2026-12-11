@@ -7,7 +7,7 @@
 
 use super::{
     paint, pos2, theme, vec2, Action, App, ButtonStyle, Color32, Control, Icon, Instant, Rect,
-    Sense, Stroke,
+    Sense, Stroke, StrokeKind,
 };
 
 impl App {
@@ -51,7 +51,7 @@ impl App {
             &clipped,
             name_rect,
             &self.texts.peer_name,
-            theme::t0(),
+            theme::t1(),
             theme::C7,
         );
         let status = if self.texts.status.is_empty() {
@@ -68,13 +68,7 @@ impl App {
             vec2((rect.width() - 24.0).max(1.0), 21.0),
         );
         let clipped = painter.with_clip_rect(sub_rect);
-        paint::text_center(
-            &clipped,
-            sub_rect,
-            status,
-            theme::font_regular(16.0),
-            theme::C7,
-        );
+        paint::text_center(&clipped, sub_rect, status, theme::t3(), theme::C7);
     }
 
     fn draw_incoming_close(&mut self, ui: &egui::Ui, rect: Rect, input: bool) {
@@ -110,11 +104,13 @@ impl App {
         no_answer: bool,
         input: bool,
     ) {
-        let row_y = rect.top() + 162.0;
-        let reject_rect = Rect::from_min_size(
-            pos2(rect.left() + (rect.width() - 126.0) / 2.0, row_y),
-            vec2(42.0, 42.0),
-        );
+        let row_y = rect.top() + (rect.height() - 115.0).max(162.0);
+        let reject_left = if no_answer {
+            rect.left() + rect.width() / 2.0 - 24.0
+        } else {
+            rect.left() + rect.width() / 2.0 - 52.0
+        };
+        let reject_rect = Rect::from_min_size(pos2(reject_left, row_y), vec2(48.0, 48.0));
         if self
             .control(
                 ui,
@@ -124,7 +120,7 @@ impl App {
                     icon: Icon::End,
                     enabled: !self.input_flags.end.closing,
                     active: false,
-                    style: ButtonStyle::transparent(theme::R3),
+                    style: ButtonStyle::transparent(theme::R4),
                 },
                 input,
             )
@@ -139,7 +135,7 @@ impl App {
             return;
         }
         let mut accept_rect =
-            Rect::from_min_size(pos2(reject_rect.left() + 84.0, row_y), vec2(42.0, 42.0));
+            Rect::from_min_size(pos2(reject_rect.left() + 56.0, row_y), vec2(48.0, 48.0));
         if self
             .shake_until
             .is_some_and(|deadline| Instant::now() < deadline)
@@ -160,7 +156,7 @@ impl App {
                     },
                     enabled: !self.input_flags.end.closing,
                     active: false,
-                    style: ButtonStyle::transparent(theme::R3),
+                    style: ButtonStyle::transparent(theme::R4),
                 },
                 input,
             )
@@ -172,17 +168,23 @@ impl App {
 
     fn draw_incoming_camera_bar(&mut self, ui: &egui::Ui, rect: Rect, input: bool) {
         let bar = Rect::from_min_size(
-            pos2(rect.left() + 22.0, rect.bottom() - 60.0),
-            vec2(300.0, 40.0),
+            pos2(rect.left() + 22.0, rect.bottom() - 59.0),
+            vec2(300.0, 48.0),
         );
         let response = ui.interact(bar, egui::Id::unique(0x1006u64), Sense::click());
         let bg = if response.hovered() {
-            Color32::from_rgb(0x27, 0x74, 0xD8)
+            theme::C19
         } else {
-            Color32::from_rgb(0x2C, 0x7F, 0xE9)
+            theme::C17
         };
         ui.painter()
             .rect_filled(bar, egui::CornerRadius::same(4), bg);
+        ui.painter().rect_stroke(
+            bar,
+            egui::CornerRadius::same(4),
+            Stroke::new(0.5, theme::C18),
+            StrokeKind::Inside,
+        );
         self.icons.paint(
             ui.painter(),
             Icon::CameraOff,

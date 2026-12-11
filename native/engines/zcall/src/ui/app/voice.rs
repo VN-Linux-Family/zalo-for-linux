@@ -90,7 +90,7 @@ impl App {
             &ui.painter().with_clip_rect(status),
             status,
             &self.texts.status,
-            theme::font_regular(16.0),
+            theme::t3(),
             theme::C7,
         );
     }

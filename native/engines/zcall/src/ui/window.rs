@@ -26,7 +26,7 @@ pub fn native_options(kind: WindowKind, title: &str) -> eframe::NativeOptions {
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size(kind.size())
         .with_decorations(SERVER_SIDE_DECORATIONS)
-        // Only the 1:1/group video surface is resizable (JS spec §4.1); the
+        // Only the 1:1/group video surface is resizable (Darwin spec §3.2); the
         // notice, voice, compact and dialog surfaces keep their specified size.
         .with_resizable(video)
         .with_always_on_top()
@@ -104,7 +104,7 @@ mod tests {
     }
 
     #[test]
-    fn initial_sizes_come_from_the_js_spec() {
+    fn initial_sizes_come_from_the_darwin_spec() {
         let video = native_options(WindowKind::Video, "Zalo Call - Zalo");
         assert_eq!(video.viewport.inner_size, Some(size::video()));
         assert_eq!(video.viewport.min_inner_size, Some(size::video_minimum()));

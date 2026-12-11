@@ -181,6 +181,7 @@ fn call_message(key: &str) -> Option<(&'static str, &'static str)> {
         "answerNoCamera" => ("Answer with camera off", "Trả lời không mở camera"),
         "groupInvite" => (" invited you to a group call", " mời bạn vào cuộc gọi nhóm"),
         "ended" => ("Call ended", "Đã kết thúc"),
+        "ending" => ("Ending…", "Đang kết thúc…"),
         "chooseDevices" => ("Choose microphone and speaker", "Chọn micro và loa"),
         "missingPackages" => ("Calling requires additional system packages. Install with:", "Gọi điện cần thêm gói hệ thống. Cài bằng:"),
         "incomingVoice" => ("Incoming voice call", "Cuộc gọi thoại đến"),

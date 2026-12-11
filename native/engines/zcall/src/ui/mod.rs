@@ -19,7 +19,7 @@ mod paint;
 mod session;
 mod size;
 mod state;
-mod theme;
+pub mod theme;
 mod window;
 
 use serde::Deserialize;

@@ -43,30 +43,38 @@ pub fn button_row_y(size: Vec2) -> f32 {
     (size.y - 45.0).round()
 }
 
+/// Drop-down buttons sit one pixel lower than the main row (`ydrop`).
+#[must_use]
+pub fn button_drop_y(size: Vec2) -> f32 {
+    (size.y - 44.0).round()
+}
+
 /// `xc` is clamped to keep the central cluster away from the edge clusters.
 #[must_use]
 pub fn center_x(width: f32) -> f32 {
     window::clamp(width / 2.0, 208.0, (width - 208.0).max(208.0)).round()
 }
 
-/// Positions from Zalo's call bar: a camera pill, the end button and a
-/// microphone pill in the centre; share/invite on the left; full screen,
-/// layout and settings on the right.
+/// Positions from the Darwin specification, re-anchored to the JavaScript
+/// window frame: speaker/camera and microphone pills in the centre, the end
+/// button between them, share and invite on the left and layout/full-screen/
+/// settings on the right.
 #[must_use]
 pub fn bar_button_pos(width: f32, height: f32) -> BarPositions {
     let xc = center_x(width);
     let ybtn = button_row_y(vec2(width, height));
+    let ydrop = button_drop_y(vec2(width, height));
     BarPositions {
         share: window::snap_pos(pos2(5.0, ybtn)),
-        invite: window::snap_pos(pos2(width - 180.0, ybtn)),
-        camera: window::snap_pos(pos2(xc - 120.0, ybtn)),
-        camera_drop: window::snap_pos(pos2(xc - 80.0, ybtn)),
+        invite: window::snap_pos(pos2(49.0, ybtn)),
+        camera: window::snap_pos(pos2(xc - 124.0, ybtn)),
+        camera_drop: window::snap_pos(pos2(xc - 84.0, ydrop)),
         end: window::snap_pos(pos2(xc - 20.0, ybtn)),
-        mic: window::snap_pos(pos2(xc + 40.0, ybtn)),
-        mic_drop: window::snap_pos(pos2(xc + 80.0, ybtn)),
-        fullscreen: window::snap_pos(pos2(width - 135.0, ybtn)),
-        fullscreen_alone: window::snap_pos(pos2(width - 90.0, ybtn)),
-        layout: window::snap_pos(pos2(width - 90.0, ybtn)),
+        mic: window::snap_pos(pos2(xc + 44.0, ybtn)),
+        mic_drop: window::snap_pos(pos2(xc + 84.0, ydrop)),
+        fullscreen: window::snap_pos(pos2(width - 141.0, ybtn)),
+        fullscreen_alone: window::snap_pos(pos2(width - 93.0, ybtn)),
+        layout: window::snap_pos(pos2(width - 93.0, ybtn)),
         settings: window::snap_pos(pos2(width - 45.0, ybtn)),
     }
 }
@@ -244,15 +252,15 @@ mod alignment_tests {
     fn bar_positions_match_the_reference_window() {
         let positions = bar_button_pos(640.0, 400.0);
         assert_eq!(positions.share, pos2(5.0, 355.0));
-        assert_eq!(positions.invite, pos2(460.0, 355.0));
-        assert_eq!(positions.camera, pos2(200.0, 355.0));
-        assert_eq!(positions.camera_drop, pos2(240.0, 355.0));
+        assert_eq!(positions.invite, pos2(49.0, 355.0));
+        assert_eq!(positions.camera, pos2(196.0, 355.0));
+        assert_eq!(positions.camera_drop, pos2(236.0, 356.0));
         assert_eq!(positions.end, pos2(300.0, 355.0));
-        assert_eq!(positions.mic, pos2(360.0, 355.0));
-        assert_eq!(positions.mic_drop, pos2(400.0, 355.0));
-        assert_eq!(positions.fullscreen, pos2(505.0, 355.0));
-        assert_eq!(positions.fullscreen_alone, pos2(550.0, 355.0));
-        assert_eq!(positions.layout, pos2(550.0, 355.0));
+        assert_eq!(positions.mic, pos2(364.0, 355.0));
+        assert_eq!(positions.mic_drop, pos2(404.0, 356.0));
+        assert_eq!(positions.fullscreen, pos2(499.0, 355.0));
+        assert_eq!(positions.fullscreen_alone, pos2(547.0, 355.0));
+        assert_eq!(positions.layout, pos2(547.0, 355.0));
         assert_eq!(positions.settings, pos2(595.0, 355.0));
     }
 }

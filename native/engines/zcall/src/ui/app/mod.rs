@@ -30,7 +30,7 @@ mod voice;
 
 const TOAST_TIME: Duration = Duration::from_millis(6000);
 const MENU_MIC_ROW_H: f32 = 108.0;
-const INCOMING_SHAKE: Duration = Duration::from_millis(6000);
+const INCOMING_SHAKE: Duration = Duration::from_hours(24);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum WindowPlan {
@@ -123,6 +123,13 @@ enum ViewLayout {
     #[default]
     Merged,
     Split,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum DeviceKnowledge {
+    #[default]
+    Unknown,
+    Known,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -262,6 +269,7 @@ pub struct App {
     state: CallState,
     texts: Texts,
     devices: Devices,
+    devices_known: DeviceKnowledge,
     network: NetworkState,
     network_until: Option<Instant>,
     avatar_tx: Sender<AvatarMessage>,
@@ -281,6 +289,7 @@ pub struct App {
     connection: ConnectionFlags,
     group_layout: GroupLayout,
     pinned: Option<u32>,
+    selected_tile: Option<u32>,
     talking: Option<u32>,
     plan: Option<WindowPlan>,
     state_seen: bool,
@@ -327,6 +336,7 @@ impl App {
             state: CallState::default(),
             texts: Texts::default(),
             devices: Devices::default(),
+            devices_known: DeviceKnowledge::Unknown,
             network: NetworkState::Stable,
             network_until: None,
             avatar_tx,
@@ -356,6 +366,7 @@ impl App {
             },
             group_layout: GroupLayout::Grid,
             pinned: None,
+            selected_tile: None,
             talking: None,
             plan: None,
             state_seen: false,
@@ -373,6 +384,7 @@ impl App {
         };
         app.rebuild_texts();
         app.texts.title = initial_title;
+        app.send(Action::ListDevices);
         Ok(app)
     }
 
@@ -439,6 +451,15 @@ impl App {
         {
             self.toast.clear();
         }
+        if self.state.local.sharing
+            && !self.flags.compact
+            && !ctx.input(|input| input.viewport().focused.unwrap_or(true))
+        {
+            self.flags.auto_compact = true;
+            self.flags.compact = true;
+            self.plan = None;
+            ctx.request_repaint();
+        }
     }
 
     fn apply_plan(&mut self, ctx: &egui::Context) {
@@ -465,11 +486,11 @@ impl App {
                 layout::incoming_pos(screen),
             ),
             WindowPlan::Voice => {
-                let size = size::voice();
+                let size = size::voice_for_screen(screen);
                 (size, layout::centered(size, screen))
             }
             WindowPlan::Video => {
-                let size = size::video();
+                let size = size::video_for_screen(screen);
                 (size, layout::centered(size, screen))
             }
             WindowPlan::Compact => (size::compact(), layout::compact_pos(screen)),
@@ -483,7 +504,7 @@ impl App {
             self.flags.fullscreen = false;
         }
         // Only the video/group surface is resizable; its minimum comes from
-        // the JS spec. Every other surface is fixed to its specified size.
+        // the Darwin spec. Every other surface is fixed to its specified size.
         let resizable = matches!(desired, WindowPlan::Video);
         // Wayland rejects a minimum equal to the clamped maximum on fixed
         // surfaces, so only the resizable video window carries a minimum.
@@ -558,6 +579,16 @@ impl App {
         }
     }
 
+    fn reset_incoming_ui(&mut self) {
+        self.connection.notice_mode = true;
+        self.flags.compact = false;
+        self.flags.fullscreen = false;
+        self.view_layout = ViewLayout::Merged;
+        self.selected_tile = None;
+        self.pinned = None;
+        self.input_flags.local_hidden = false;
+    }
+
     fn apply_state(&mut self, ctx: &egui::Context, state: CallState) {
         let previous = self.state.phase;
         let was_sharing = self.state.local.sharing;
@@ -593,21 +624,19 @@ impl App {
             }
         }
         if self.state.phase == Phase::Incoming {
-            self.connection.notice_mode = true;
-            self.flags.compact = false;
-            self.flags.fullscreen = false;
-            self.view_layout = ViewLayout::Merged;
+            self.reset_incoming_ui();
             self.shake_until = if self.state.status_code == "incomingGroupUnsupported" {
                 None
             } else {
                 Some(Instant::now() + INCOMING_SHAKE)
             };
-            self.input_flags.local_hidden = false;
             self.textures.clear();
             self.sound.play(Sound::Ringtone, true);
         } else if self.state.is_ended() {
             self.textures.clear();
             self.input_flags.local_hidden = false;
+            self.selected_tile = None;
+            self.pinned = None;
             self.mark_ending(ctx);
             self.shake_until = None;
             self.sound.play(Sound::End, false);
@@ -693,6 +722,7 @@ impl App {
             }
             Message::Devices(devices) => {
                 self.devices = devices;
+                self.devices_known = DeviceKnowledge::Known;
                 if self.menu.is_some() {
                     self.rebuild_menu();
                 }
@@ -877,7 +907,7 @@ impl App {
         self.input_flags.end.closing = true;
         if !self.state.is_ended() {
             self.state.phase = Phase::Ended;
-            self.state.status_code = "ended".into();
+            self.state.status_code = "ending".into();
             self.state.status_params = StateParams::default();
             self.state.since_ms = None;
             self.flags.compact = false;
@@ -1307,6 +1337,9 @@ impl App {
 
     fn draw_peer_notes(&self, painter: &egui::Painter, stage: Rect) {
         let mut chips: Vec<(&str, bool)> = Vec::with_capacity(8);
+        if self.state.local.sharing {
+            chips.push((self.i18n.tr("sharing"), false));
+        }
         if self.state.flags.video && self.state.peer.cam_off && self.state.is_connected() {
             chips.push((self.i18n.tr("peerCamOff"), false));
         }
@@ -1370,18 +1403,21 @@ impl App {
                 painter.rect_filled(
                     rect,
                     egui::CornerRadius::same(13),
-                    if warning {
-                        Color32::from_rgba_premultiplied(176, 32, 32, 217)
-                    } else {
-                        Color32::from_rgba_premultiplied(0, 0, 0, 178)
-                    },
+                    if warning { theme::C21 } else { theme::C16 },
                 );
+                if warning {
+                    painter.rect_filled(
+                        Rect::from_min_size(rect.min, vec2(4.0, rect.height())),
+                        egui::CornerRadius::same(2),
+                        theme::C12,
+                    );
+                }
                 paint::text_center(
                     &painter.with_clip_rect(rect.shrink2(vec2(10.0, 0.0))),
                     rect,
                     chips[index].0,
-                    theme::font_regular(13.0),
-                    theme::C7,
+                    theme::t4(),
+                    if warning { theme::C9 } else { theme::C7 },
                 );
                 x += width + gap;
             }
@@ -1410,7 +1446,7 @@ impl App {
             0x3002,
             label,
             paint::TextButtonStyle {
-                font: theme::font_regular(13.0),
+                font: theme::t5(),
                 background: Color32::from_rgba_premultiplied(0, 0, 0, 178),
                 text_color: theme::C7,
                 radius: 13.0,
@@ -1463,7 +1499,7 @@ impl App {
                         },
                         enabled: connected,
                         active: self.state.local.sharing,
-                        style: ButtonStyle::transparent(theme::R3),
+                        style: ButtonStyle::transparent(theme::R1),
                     },
                     input,
                 )
@@ -1541,7 +1577,7 @@ impl App {
                     icon: Icon::End,
                     enabled: !self.state.is_ended(),
                     active: false,
-                    style: ButtonStyle::filled(theme::C9, theme::R4, theme::C7),
+                    style: ButtonStyle::filled(theme::C9, theme::R3, theme::C7),
                 },
                 input,
             )
@@ -1558,7 +1594,11 @@ impl App {
         let input = self.input_enabled();
         let sharing = self.state.local.sharing && !self.state.flags.group;
         let usable = self.state.has_video() && !self.state.is_ended() && !sharing;
-        let (camera_icon, camera_color) = if !usable {
+        let missing =
+            self.devices_known == DeviceKnowledge::Known && self.devices.cameras.is_empty();
+        let (camera_icon, camera_color) = if missing {
+            (Icon::CameraDisabled, theme::C8)
+        } else if !usable {
             (Icon::CameraDisabled, theme::C7)
         } else if self.state.local.camera_on {
             (Icon::Camera, theme::C7)
@@ -1576,11 +1616,11 @@ impl App {
                     rect: camera_rect,
                     id: 0x4004,
                     icon: camera_icon,
-                    enabled: usable,
+                    enabled: usable || missing,
                     active: false,
                     style: ButtonStyle {
                         background: None,
-                        radius: theme::R4,
+                        radius: theme::R3,
                         icon: camera_color,
                         border: None,
                     },
@@ -1589,9 +1629,18 @@ impl App {
             )
             .clicked()
         {
-            self.send(Action::Camera {
-                on: !self.state.local.camera_on,
-            });
+            if missing {
+                self.open_device_menu(MenuKind::Camera, camera_rect);
+            } else {
+                self.send(Action::Camera {
+                    on: !self.state.local.camera_on,
+                });
+            }
+        }
+        if missing {
+            paint::warning_badge(ui.painter(), camera_rect);
+        } else if usable && !self.state.local.camera_on {
+            paint::state_dot(ui.painter(), camera_rect, theme::C9);
         }
         let camera_drop = Rect::from_min_size(
             pos2(
@@ -1613,7 +1662,7 @@ impl App {
                     },
                     enabled: usable,
                     active: false,
-                    style: ButtonStyle::transparent(theme::R4),
+                    style: ButtonStyle::bordered(theme::C17, theme::R4, theme::C7, theme::C18),
                 },
                 input,
             )
@@ -1628,7 +1677,10 @@ impl App {
         let size = layout::tool_size(rect.width());
         let input = self.input_enabled();
         let connected = self.state.is_connected();
-        let (mic_icon, mic_color) = if !connected {
+        let missing = self.devices_known == DeviceKnowledge::Known && self.devices.mics.is_empty();
+        let (mic_icon, mic_color) = if missing {
+            (Icon::MicDisabled, theme::C8)
+        } else if !connected {
             (Icon::MicDisabled, theme::C7)
         } else if self.state.audio.muted {
             (Icon::MicOff, theme::C9)
@@ -1646,11 +1698,11 @@ impl App {
                     rect: mic_rect,
                     id: 0x4007,
                     icon: mic_icon,
-                    enabled: connected,
+                    enabled: connected || missing,
                     active: false,
                     style: ButtonStyle {
                         background: None,
-                        radius: theme::R4,
+                        radius: theme::R3,
                         icon: mic_color,
                         border: None,
                     },
@@ -1659,9 +1711,26 @@ impl App {
             )
             .clicked()
         {
-            self.send(Action::Mute {
-                on: !self.state.audio.muted,
-            });
+            if missing {
+                self.open_device_menu(MenuKind::Mic, mic_rect);
+            } else {
+                self.send(Action::Mute {
+                    on: !self.state.audio.muted,
+                });
+            }
+        }
+        if missing {
+            paint::warning_badge(ui.painter(), mic_rect);
+        } else if connected && self.state.audio.muted {
+            paint::state_dot(ui.painter(), mic_rect, theme::C9);
+        }
+        if self.input_flags.push_to_talk {
+            ui.painter().rect_stroke(
+                mic_rect,
+                egui::CornerRadius::same(paint::radius_u8(theme::R3)),
+                Stroke::new(2.0, theme::C5),
+                StrokeKind::Inside,
+            );
         }
         let mic_drop = Rect::from_min_size(
             pos2(rect.left() + pos.mic_drop.x, rect.top() + pos.mic_drop.y),
@@ -1680,7 +1749,7 @@ impl App {
                     },
                     enabled: connected,
                     active: false,
-                    style: ButtonStyle::transparent(theme::R4),
+                    style: ButtonStyle::bordered(theme::C17, theme::R4, theme::C7, theme::C18),
                 },
                 input,
             )
@@ -1732,7 +1801,7 @@ impl App {
                     icon: Icon::Settings,
                     enabled: !self.state.is_ended(),
                     active: false,
-                    style: ButtonStyle::transparent(theme::R3),
+                    style: ButtonStyle::transparent(theme::R1),
                 },
                 input,
             )
@@ -1756,15 +1825,19 @@ impl App {
                     },
                     enabled: !self.state.is_ended(),
                     active: false,
-                    style: ButtonStyle::transparent(theme::R3),
+                    style: ButtonStyle::transparent(theme::R1),
                 },
                 input,
             )
             .clicked()
         {
-            self.flags.fullscreen = !self.flags.fullscreen;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.flags.fullscreen));
+            self.toggle_fullscreen(ctx);
         }
+    }
+
+    fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        self.flags.fullscreen = !self.flags.fullscreen;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.flags.fullscreen));
     }
 
     fn draw_bar_layout_toggle(&mut self, ui: &egui::Ui, rect: Rect, input: bool, connected: bool) {
@@ -1787,7 +1860,7 @@ impl App {
                     icon,
                     enabled: connected,
                     active,
-                    style: ButtonStyle::transparent(theme::R3),
+                    style: ButtonStyle::transparent(theme::R1),
                 },
                 input,
             )
@@ -1829,7 +1902,7 @@ impl App {
             rect: Rect::NOTHING,
             items: Vec::new(),
             mic_row_at: None,
-            row_h: if self.flags.compact { 26.0 } else { 30.0 },
+            row_h: if self.flags.compact { 26.0 } else { 35.0 },
             scroll: 0.0,
         });
         self.rebuild_menu();
@@ -2082,7 +2155,7 @@ impl App {
         };
         let kind = menu.kind;
         let compact = self.flags.compact;
-        let width = menu_width(kind, screen_rect);
+        let width = menu_width(kind, screen_rect, compact);
         let content_height = menu_height(menu);
         let cap = if compact {
             screen_rect.height() - 62.0
@@ -2142,9 +2215,9 @@ impl App {
             return (None, rect.top(), None);
         };
         let compact = menu.row_h < 30.0;
-        let padding = if compact { 6.0 } else { 10.0 };
+        let padding = if compact { 6.0 } else { theme::G2 };
         let text = MenuText {
-            size: if compact { 13.0 } else { 15.0 },
+            size: if compact { 13.0 } else { 14.0 },
             left: if compact {
                 36.0
             } else if matches!(
@@ -2235,8 +2308,17 @@ impl App {
         text: MenuText,
     ) -> bool {
         let response = ui.interact(row, Id::unique(0x5000 + index as u64), Sense::click());
-        if response.hovered() {
+        if item.selected {
+            painter.rect_filled(row, egui::CornerRadius::ZERO, theme::C6);
+            painter.rect_filled(
+                Rect::from_min_size(row.min, vec2(3.0, row.height())),
+                egui::CornerRadius::ZERO,
+                theme::C3,
+            );
+        } else if response.hovered() {
             painter.rect_filled(row, egui::CornerRadius::ZERO, theme::MENU_HOVER);
+        }
+        if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if item.selected {
@@ -2299,39 +2381,39 @@ impl App {
                 MENU_MIC_ROW_H,
             ),
         );
-        self.draw_mic_title(ui, row);
-        self.draw_mic_slider(ui, row);
-        self.draw_mic_auto_toggle(ui, row);
+        self.draw_mic_title(ui, row, menu);
+        self.draw_mic_slider(ui, row, menu);
+        self.draw_mic_auto_toggle(ui, row, menu);
         if !compact {
             let hint =
                 Rect::from_min_size(pos2(row.left(), row.top() + 86.0), vec2(row.width(), 16.0));
             paint::text_left(
-                &ui.painter().with_clip_rect(hint),
+                &ui.painter().with_clip_rect(menu),
                 hint,
                 self.i18n.tr("micHint"),
-                theme::font_regular(12.0),
+                theme::t4(),
                 theme::MENU_MUTED,
             );
         }
     }
 
-    fn draw_mic_title(&self, ui: &egui::Ui, row: Rect) {
-        let painter = ui.painter();
+    fn draw_mic_title(&self, ui: &egui::Ui, row: Rect, clip: Rect) {
+        let painter = ui.painter().with_clip_rect(clip);
         let title = Rect::from_min_size(pos2(row.left(), row.top() + 6.0), vec2(row.width(), 20.0));
         paint::text_left(
-            painter,
+            &painter,
             title,
             self.i18n.tr("micVolume"),
-            theme::font_regular(13.0),
+            theme::t4(),
             theme::MENU_MUTED,
         );
         let percent =
             Rect::from_min_size(pos2(row.right() - 38.0, row.top() + 6.0), vec2(38.0, 20.0));
         paint::text_right(
-            painter,
+            &painter,
             percent,
             self.texts.mic_percent(),
-            theme::font_regular(13.0),
+            theme::t4(),
             theme::MENU_TEXT,
         );
         let label = if self.mic_auto {
@@ -2350,11 +2432,11 @@ impl App {
             if self.mic_auto {
                 theme::MENU_AUTO_BG
             } else {
-                Color32::from_rgba_premultiplied(0, 0, 0, 18)
+                theme::C17
             },
         );
         paint::text_center(
-            painter,
+            &painter,
             badge,
             label,
             theme::font_regular(11.0),
@@ -2366,8 +2448,8 @@ impl App {
         );
     }
 
-    fn draw_mic_slider(&mut self, ui: &egui::Ui, row: Rect) {
-        let painter = ui.painter();
+    fn draw_mic_slider(&mut self, ui: &egui::Ui, row: Rect, clip: Rect) {
+        let painter = ui.painter().with_clip_rect(clip);
         let slider =
             Rect::from_min_size(pos2(row.left(), row.top() + 30.0), vec2(row.width(), 16.0));
         let response = ui.interact(slider, Id::unique(0x6001u64), Sense::click_and_drag());
@@ -2418,15 +2500,15 @@ impl App {
         );
     }
 
-    fn draw_mic_auto_toggle(&mut self, ui: &egui::Ui, row: Rect) {
-        let painter = ui.painter();
+    fn draw_mic_auto_toggle(&mut self, ui: &egui::Ui, row: Rect, clip: Rect) {
+        let painter = ui.painter().with_clip_rect(clip);
         let auto_row =
             Rect::from_min_size(pos2(row.left(), row.top() + 64.0), vec2(row.width(), 18.0));
         paint::text_left(
-            painter,
+            &painter,
             auto_row,
             self.i18n.tr("micAutoGain"),
-            theme::font_regular(13.0),
+            theme::t4(),
             theme::MENU_TEXT,
         );
         let toggle = Rect::from_min_size(
@@ -2971,13 +3053,13 @@ impl App {
     }
 }
 
-fn menu_width(kind: MenuKind, screen: Rect) -> f32 {
+fn menu_width(kind: MenuKind, screen: Rect, compact: bool) -> f32 {
     match kind {
         MenuKind::Share => 180.0,
         MenuKind::ShareWindows => 240.0,
         MenuKind::Member(_) => 220.0,
-        _ if screen.width() < 322.0 => (screen.width() - 12.0).max(1.0),
-        _ => 310.0,
+        _ if compact => (screen.width() - 12.0).max(1.0),
+        _ => (screen.width() - 16.0).clamp(1.0, 320.0),
     }
 }
 
@@ -2999,12 +3081,19 @@ fn menu_rect(
         }
         _ if compact => (screen.left() + 6.0, screen.bottom() - 56.0 - height),
         _ => {
-            let right = window::clamp(
-                anchor.right() + 19.0,
-                screen.left() + 318.0,
-                screen.right() - 8.0,
+            let x = window::clamp(
+                anchor.center().x - width / 2.0,
+                screen.left() + 8.0,
+                screen.right() - 8.0 - width,
             );
-            (right - width, screen.bottom() - 70.0 - height)
+            let mut y = anchor.top() - height - 8.0;
+            if y < screen.top() + 8.0 {
+                y = anchor.bottom() + 8.0;
+            }
+            (
+                x,
+                window::clamp(y, screen.top() + 8.0, screen.bottom() - 8.0 - height),
+            )
         }
     };
     window::rect(pos2(x, y), vec2(width, height))
@@ -3037,7 +3126,11 @@ fn draw_menu_scrollbar(
 }
 
 fn menu_height(menu: &Menu) -> f32 {
-    let padding = if menu.row_h < 30.0 { 12.0 } else { 20.0 };
+    let padding = if menu.row_h < 30.0 {
+        12.0
+    } else {
+        theme::G2 * 2.0
+    };
     padding
         + menu
             .items
