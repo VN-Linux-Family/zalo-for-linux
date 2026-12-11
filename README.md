@@ -5,16 +5,47 @@
     <img src="assets/icon.svg" alt="Logo" width="80" height="80">
   </a>
 
-<h2 align="center">Zalo for Linux 🐧</h2>
+<h2 align="center">Zalo for Linux</h2>
+
+<p align="center">
+    <b>An unofficial, community-driven port of the Zalo desktop application for Linux only, created by repackaging the official macOS client into a standard AppImage with integrated ZaDark.</b>
+    <br>
+    <br>
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/releases">
+      <img src="https://img.shields.io/github/v/release/VN-Linux-Family/zalo-for-linux?style=flat&color=success" alt="Release">
+    </a>
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/blob/main/LICENSE">
+      <img src="https://img.shields.io/github/license/VN-Linux-Family/zalo-for-linux?style=flat&color=blue" alt="License">
+    </a>
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/actions/workflows/build.yml">
+      <img src="https://github.com/VN-Linux-Family/zalo-for-linux/actions/workflows/build.yml/badge.svg" alt="Build Status">
+    </a>
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/stargazers">
+      <img src="https://img.shields.io/github/stars/VN-Linux-Family/zalo-for-linux?style=flat&color=yellow" alt="Stars">
+    </a>
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/network/members">
+      <img src="https://img.shields.io/github/forks/VN-Linux-Family/zalo-for-linux?style=flat&color=orange" alt="Forks">
+    </a>
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/issues">
+      <img src="https://img.shields.io/github/issues/VN-Linux-Family/zalo-for-linux?style=flat&color=red" alt="Issues">
+    </a>
+    <a href="#contributors-">
+      <img src="https://img.shields.io/github/all-contributors/VN-Linux-Family/zalo-for-linux?color=ee8449&style=flat-square" alt="All Contributors">
+    </a>
+  </p>
+
+<p align="center">
+    <a href="#-quick-start"><strong>Quick start »</strong></a>
+    <br />
+    <br />
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/issues/new?template=bug_report.yml">Report bugs</a>
+    ·
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/issues/new?template=feature_request.yml">Feature request</a>
+  </p>
 </div>
+<br>
 
-[![Build Status](https://github.com/VN-Linux-Family/zalo-for-linux/actions/workflows/build.yml/badge.svg)](https://github.com/VN-Linux-Family/zalo-for-linux/actions/workflows/build.yml)
-
-[![All Contributors](https://img.shields.io/github/all-contributors/VN-Linux-Family/zalo-for-linux?color=ee8449&style=flat-square)](#contributors)
-
-An unofficial, community-driven port of the Zalo desktop application for **Linux only**, created by repackaging the official macOS client into a standard AppImage with integrated ZaDark.
-
-Thanks **realdtn2** for the solution: [realdtn2/zalo-linux-2026](https://github.com/DMKha241/zalo-linux-2026) (original repo is deleted/hidden, we are using a backup repo from [DMKha241](https://github.com/DMKha241)).
+This project is a spinoff of [realdtn2/zalo-linux-2026](https://github.com/DMKha241/zalo-linux-2026). Thanks to the original author **realdtn2** for providing the initial solution. (*We are using a backup repository from [DMKha241](https://github.com/DMKha241) because the original repository has been deleted*)
 
 ## ⚡ Quick Start
 
