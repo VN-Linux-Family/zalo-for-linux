@@ -12,9 +12,11 @@ mod assets;
 mod audio;
 mod channel;
 mod command;
+mod decoder;
 mod events;
 mod i18n;
 mod layout;
+mod logging;
 mod paint;
 mod session;
 mod size;
@@ -141,30 +143,84 @@ fn initial_title(backlog: &[Outbound]) -> String {
     format!("Zalo Call - {}", peer.as_deref().unwrap_or("Zalo"))
 }
 
+struct RunInput {
+    assets: assets::Assets,
+    inbox: UiInbox,
+    backlog: Vec<Outbound>,
+    locale: Locale,
+}
+
+fn ui_error(message: &str) -> Box<dyn std::error::Error + Send + Sync> {
+    Box::new(std::io::Error::other(message.to_owned()))
+}
+
 /// Run the one window the first call state asked for.
+///
+/// A physical GPU must provide the glow context. Only when that attempt fails
+/// (or when the machine has no DRM render node at all) does eframe retry with
+/// its software-capable policy.
 pub fn run(
     inbox: UiInbox,
     backlog: Vec<Outbound>,
     kind: WindowKind,
     locale: Locale,
 ) -> Result<(), String> {
+    logging::install();
     let assets = assets::Assets::locate(None)
         .ok_or_else(|| "call UI assets were not found next to the executable".to_string())?;
     let title = initial_title(&backlog);
-    let options = window::native_options(kind, &title);
-    eframe::run_native(
-        "Zalo Call",
-        options,
-        Box::new(move |cc| {
-            app::App::new(cc, assets, inbox, backlog, locale, title)
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(Some(RunInput {
+        assets,
+        inbox,
+        backlog,
+        locale,
+    })));
+    let mut last_error = String::new();
+    for acceleration in window::acceleration_attempts() {
+        let options = window::native_options_with_acceleration(kind, &title, acceleration);
+        let creator_state = std::sync::Arc::clone(&shared);
+        let creator_title = title.clone();
+        let result = eframe::run_native(
+            "Zalo Call",
+            options,
+            Box::new(move |cc| {
+                let mut slot = creator_state
+                    .lock()
+                    .map_err(|_| ui_error("call UI state lock poisoned"))?;
+                let input = slot
+                    .take()
+                    .ok_or_else(|| ui_error("call UI state already consumed"))?;
+                drop(slot);
+                app::App::new(
+                    cc,
+                    input.assets,
+                    input.inbox,
+                    input.backlog,
+                    input.locale,
+                    creator_title,
+                )
                 .map(|app| Box::new(app) as Box<dyn eframe::App>)
                 .map_err(|error| {
                     Box::new(std::io::Error::other(error))
                         as Box<dyn std::error::Error + Send + Sync>
                 })
-        }),
-    )
-    .map_err(|error| error.to_string())
+            }),
+        );
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                last_error = error.to_string();
+                let consumed = shared.lock().map_or(true, |slot| slot.is_none());
+                crate::logging::log(format_args!(
+                    "[zcall-ui] eframe glow attempt {acceleration:?} failed: {last_error}"
+                ));
+                if consumed {
+                    break;
+                }
+            }
+        }
+    }
+    Err(last_error)
 }
 
 #[cfg(test)]

@@ -316,6 +316,9 @@ impl App {
         initial_title: String,
     ) -> Result<Self, String> {
         assets.install_fonts(&cc.egui_ctx)?;
+        if let Some(renderer) = super::logging::renderer() {
+            crate::zcall_log!("[zcall-ui] glow context ready: {renderer}");
+        }
         cc.egui_ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = vec2(0.0, 0.0);
             style.spacing.window_margin = egui::Margin::ZERO;
@@ -1119,6 +1122,9 @@ impl App {
     }
 
     fn apply_frame(&mut self, ctx: &egui::Context, frame: &FrameData) {
+        if self.state.is_ended() || self.input_flags.end.closing {
+            return;
+        }
         let size = [frame.width, frame.height];
         let image = egui::ColorImage::from_rgba_unmultiplied(size, &frame.pixels);
         if let Some(existing) = self
@@ -1134,8 +1140,24 @@ impl App {
                 existing
                     .texture
                     .set_partial([0, 0], image, egui::TextureOptions::LINEAR);
+                if frame.sequence.is_multiple_of(60) {
+                    crate::zcall_debug!(
+                        "[zcall-ui] frame local={} src={} seq={} ui latency {:?}",
+                        frame.local,
+                        frame.src,
+                        frame.sequence,
+                        frame.captured_at.elapsed()
+                    );
+                }
                 return;
             }
+            crate::zcall_log!(
+                "[zcall-ui] video texture resize local={} src={} {}x{}",
+                frame.local,
+                frame.src,
+                frame.width,
+                frame.height
+            );
             let name = if frame.local {
                 "zcall-self"
             } else {
@@ -1152,6 +1174,13 @@ impl App {
             };
             return;
         }
+        crate::zcall_log!(
+            "[zcall-ui] video texture ready local={} src={} {}x{}",
+            frame.local,
+            frame.src,
+            frame.width,
+            frame.height
+        );
         let name = if frame.local {
             "zcall-self"
         } else {

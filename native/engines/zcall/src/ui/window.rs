@@ -20,8 +20,25 @@ pub const SERVER_SIDE_DECORATIONS: bool = true;
 ///
 /// Decorations, their buttons, borders and title text are left to the window
 /// manager. The UI only supplies the client-area size and position.
+#[cfg(test)]
 #[must_use]
 pub fn native_options(kind: WindowKind, title: &str) -> eframe::NativeOptions {
+    native_options_with_acceleration(
+        kind,
+        title,
+        eframe::egui_glow::HardwareAcceleration::Required,
+    )
+}
+
+/// Builds the window with an explicit OpenGL acceleration policy.
+///
+/// The renderer is always `Glow`; there is no wgpu/Vulkan path for egui.
+#[must_use]
+pub fn native_options_with_acceleration(
+    kind: WindowKind,
+    title: &str,
+    hardware_acceleration: eframe::egui_glow::HardwareAcceleration,
+) -> eframe::NativeOptions {
     let video = matches!(kind, WindowKind::Video);
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size(kind.size())
@@ -48,11 +65,40 @@ pub fn native_options(kind: WindowKind, title: &str) -> eframe::NativeOptions {
         dithering: false,
         glow_options: eframe::egui_glow::GlowConfiguration {
             vsync: true,
-            hardware_acceleration: eframe::egui_glow::HardwareAcceleration::Required,
+            hardware_acceleration,
             ..Default::default()
         },
         ..Default::default()
     }
+}
+
+/// OpenGL policies to try, in order.
+///
+/// A machine with a DRM render node must create a hardware context first. Only
+/// when that fails (or when there is no physical GPU at all) may eframe select
+/// a software rasterizer such as llvmpipe.
+#[must_use]
+pub fn acceleration_attempts() -> Vec<eframe::egui_glow::HardwareAcceleration> {
+    use eframe::egui_glow::HardwareAcceleration;
+    if has_render_node() {
+        vec![
+            HardwareAcceleration::Required,
+            HardwareAcceleration::Preferred,
+        ]
+    } else {
+        vec![HardwareAcceleration::Preferred]
+    }
+}
+
+fn has_render_node() -> bool {
+    std::fs::read_dir("/dev/dri").is_ok_and(|entries| {
+        entries.filter_map(Result::ok).any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("renderD"))
+        })
+    })
 }
 
 /// `G(v, a, b) = min(max(v, a), b)` from the specification.

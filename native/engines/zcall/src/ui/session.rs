@@ -2,15 +2,13 @@
 //! in-process engine channels. Control messages arrive as JSON values; H.264
 //! frames are decoded here and handed to egui as raw RGBA bytes.
 
-use std::collections::BTreeMap;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
 
-use openh264::decoder::Decoder;
-use openh264::formats::YUVSource;
 use serde_json::{json, Value};
 
 use crate::ui::command::{Action, UiCommand};
+use crate::ui::decoder::DecoderHub;
 use crate::ui::events::{Devices, Event, FrameData, Message, NetworkState, ScreenSource};
 use crate::ui::state::CallState;
 use crate::ui::{Outbound, UiAction, UiInbox};
@@ -72,7 +70,7 @@ async fn session_loop(
     ctx: egui::Context,
 ) {
     emit(&events, &ctx, Event::Connected);
-    let mut streams: BTreeMap<(bool, u32), VideoStream> = BTreeMap::new();
+    let mut decoders = DecoderHub::new(events.clone(), ctx.clone());
     for message in backlog {
         if let Outbound::Json(value) = message {
             dispatch(&value, &events, &ctx);
@@ -89,85 +87,27 @@ async fn session_loop(
             }
         }
         match tokio::time::timeout(std::time::Duration::from_millis(20), inbox.recv()).await {
-            Ok(Some(Outbound::Json(value))) => dispatch(&value, &events, &ctx),
-            Ok(Some(Outbound::Video { local, data, src })) => {
-                if let Some(frame) = decode_frame(&mut streams, local, &data, src) {
-                    emit(&events, &ctx, Event::Frame(frame));
+            Ok(Some(Outbound::Json(value))) => {
+                if value.get("type").and_then(Value::as_str) == Some("close") {
+                    decoders.clear();
                 }
+                dispatch(&value, &events, &ctx);
+            }
+            Ok(Some(Outbound::Video {
+                local,
+                key,
+                codec,
+                data,
+                src,
+            })) => {
+                decoders.push(local, src.unwrap_or(0), key, &codec, &data);
             }
             Ok(None) => break,
             Err(_) => {}
         }
     }
+    decoders.clear();
     emit(&events, &ctx, Event::Disconnected);
-}
-
-struct VideoStream {
-    decoder: Decoder,
-    width: usize,
-    height: usize,
-    pixels: Vec<u8>,
-    sequence: u64,
-}
-
-fn decode_frame(
-    streams: &mut BTreeMap<(bool, u32), VideoStream>,
-    local: bool,
-    data: &[u8],
-    src: Option<u32>,
-) -> Option<FrameData> {
-    let key = (local, src.unwrap_or(0));
-    let stream = match streams.entry(key) {
-        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-        std::collections::btree_map::Entry::Vacant(entry) => match Decoder::new() {
-            Ok(decoder) => entry.insert(VideoStream {
-                decoder,
-                width: 0,
-                height: 0,
-                pixels: Vec::new(),
-                sequence: 0,
-            }),
-            Err(error) => {
-                crate::zcall_log!("[zcall-ui] cannot create H.264 decoder: {error}");
-                return None;
-            }
-        },
-    };
-    let mut produced = false;
-    for unit in openh264::nal_units(data) {
-        match stream.decoder.decode(unit) {
-            Ok(Some(yuv)) => {
-                let (width, height) = yuv.dimensions();
-                let needed = yuv.rgba8_len();
-                if width == 0 || height == 0 || needed > 3840 * 2160 * 4 {
-                    continue;
-                }
-                if stream.pixels.len() != needed {
-                    stream.pixels.resize(needed, 0);
-                }
-                yuv.write_rgba8(&mut stream.pixels);
-                stream.width = width;
-                stream.height = height;
-                produced = true;
-            }
-            Ok(None) => {}
-            Err(error) => {
-                crate::zcall_debug!("[zcall-ui] H.264 decode skipped a corrupt unit: {error}");
-            }
-        }
-    }
-    if !produced {
-        return None;
-    }
-    stream.sequence = stream.sequence.wrapping_add(1);
-    Some(FrameData {
-        local,
-        src: key.1,
-        width: stream.width,
-        height: stream.height,
-        sequence: stream.sequence,
-        pixels: std::mem::take(&mut stream.pixels),
-    })
 }
 
 fn command_json(command: UiCommand) -> Option<Value> {
@@ -273,6 +213,7 @@ fn dispatch_frame(value: &Value, events: &SyncSender<Event>, ctx: &egui::Context
             width,
             height,
             sequence: value.get("seq").and_then(Value::as_u64).unwrap_or(0),
+            captured_at: std::time::Instant::now(),
             pixels,
         }),
     );

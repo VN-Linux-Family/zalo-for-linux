@@ -22,6 +22,8 @@ pub enum Outbound {
     Json(Value),
     Video {
         local: bool,
+        key: bool,
+        codec: String,
         data: Vec<u8>,
         src: Option<u32>,
     },
@@ -42,17 +44,17 @@ impl UiTransport for InProcessUiTransport {
         let _ = self.outbound.send(Outbound::Json(message.clone()));
     }
 
-    fn send_video_frame(&self, _key: bool, _codec: &str, data: &[u8], src: Option<u32>) {
-        self.queue_video(false, data, src);
+    fn send_video_frame(&self, key: bool, codec: &str, data: &[u8], src: Option<u32>) {
+        self.queue_video(false, key, codec, data, src);
     }
 
-    fn send_local_video_frame(&self, _key: bool, _codec: &str, data: &[u8], src: Option<u32>) {
-        self.queue_video(true, data, src);
+    fn send_local_video_frame(&self, key: bool, codec: &str, data: &[u8], src: Option<u32>) {
+        self.queue_video(true, key, codec, data, src);
     }
 }
 
 impl InProcessUiTransport {
-    fn queue_video(&self, local: bool, data: &[u8], src: Option<u32>) {
+    fn queue_video(&self, local: bool, key: bool, codec: &str, data: &[u8], src: Option<u32>) {
         if data.is_empty()
             || data.len() > MAX_VIDEO_FRAME
             || self.queued_video.load(Ordering::Relaxed) > MAX_QUEUED_VIDEO
@@ -64,6 +66,8 @@ impl InProcessUiTransport {
             .outbound
             .send(Outbound::Video {
                 local,
+                key,
+                codec: codec.to_owned(),
                 data: data.to_vec(),
                 src,
             })

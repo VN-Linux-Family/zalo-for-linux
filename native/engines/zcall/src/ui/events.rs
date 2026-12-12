@@ -1,5 +1,7 @@
 //! Events and decoded device inventories handed from the UI session thread to egui.
 
+use std::time::Instant;
+
 use serde_json::Value;
 
 use crate::ui::state::CallState;
@@ -164,6 +166,7 @@ pub struct FrameData {
     pub width: usize,
     pub height: usize,
     pub sequence: u64,
+    pub captured_at: Instant,
     pub pixels: Vec<u8>,
 }
 
