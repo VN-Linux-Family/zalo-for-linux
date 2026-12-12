@@ -27,6 +27,7 @@ const patchScreenshotModeMenu = require('../patches/patch-screenshot-mode-menu')
 const patchNotificationBadge = require('../patches/patch-notification-badge');
 const patchNetworkAndSync = require('../patches/patch-network-and-sync-fix');
 const patchDevtools = require('../patches/patch-devtools');
+const patchDownloadIdleTimeout = require('../patches/patch-download-idle-timeout');
 const { patchXdgUserDirs } = require('../patches/patch-xdg-user-dirs');
 
 function devtoolsStep() {
@@ -80,6 +81,12 @@ function createMainJsTailContentSteps() {
                 patchNetworkAndSync.verifyMainContent(result.content);
                 return { content: result.content };
             },
+        },
+        {
+            name: 'patch-download-idle-timeout-main',
+            transform: ({ content }) => ({
+                content: patchDownloadIdleTimeout.transformContent(content, 'main.js'),
+            }),
         },
     ];
 }
@@ -417,6 +424,12 @@ async function runMainDistGroup() {
                         return { content: patchZcapLinux.patchContent(content).content };
                     },
                 },
+                {
+                    name: 'patch-zocr-main-flag',
+                    transform: ({ content }) => ({
+                        content: patchZocrPcDist.patchMainContent(content).content,
+                    }),
+                },
                 devtoolsStep(),
                 ...createMainJsFinalContentSteps(),
                 ...createMainJsTailContentSteps(),
@@ -506,7 +519,19 @@ function runCompactAppGroup() {
                 },
             },
             createXdgContentStep(),
+            {
+                name: 'patch-zocr-main-flag',
+                transform: ({ content }) => ({
+                    content: patchZocrPcDist.patchMainContent(content).content,
+                }),
+            },
             devtoolsStep(),
+            {
+                name: 'patch-download-idle-timeout',
+                transform: ({ content }) => ({
+                    content: patchDownloadIdleTimeout.transformContent(content, 'compact-app.js'),
+                }),
+            },
         ],
     });
 }

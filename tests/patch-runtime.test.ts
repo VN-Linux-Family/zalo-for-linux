@@ -1,7 +1,8 @@
 'use strict';
 
-// Patches whose anchors broke silently with Zalo 26.11.20 (renamed minified
-// locals, a new DevTools gate). Fixtures are copied from the real bundles.
+// Runtime patch anchors that broke across Zalo releases (renamed minified
+// locals, moved DevTools/call/devtools gates). Fixtures follow the shipped
+// bundle shapes, not one Zalo version.
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
@@ -16,15 +17,16 @@ const devtools = require('../scripts/patches/patch-devtools');
 const callSignal = require('../scripts/patches/patch-call-signal-fix');
 const callgate = require('../scripts/patches/patch-zcall-callgate');
 const networkSync = require('../scripts/patches/patch-network-and-sync-fix');
+const ocr = require('../scripts/patches/patch-zocr-pc-dist');
 
-const GATE_26_11_20 =
+const GATE =
     '"Qd+r":function(e,t,n){"use strict";function r(){return!1}n.r(t),n.d(t,"canOpenDevTools",function(){return r})},';
 // webpack output before 26.11.20 wrapped the getter in parentheses.
 const GATE_PARENS =
     '"Qd+r":function(e,t,n){"use strict";function r(){return!1}n.r(t),n.d(t,"canOpenDevTools",(function(){return r}))},';
 
-// Queue + controller from compact-app-pc (idle constant `w`) and from the
-// login worker (idle constant `D`), as shipped in 26.11.20.
+// Queue + controller shapes from compact-app-pc (idle constant `w`) and the
+// login worker (idle constant `D`).
 const queue = (idle, running, pause, timeout, fn, state, setter) =>
     `const ${idle}="idle",${running}="running",${pause}="pause",${timeout}=3e4;function ${fn}(e={}){const{limit:t=1/0,maxTimeout:n=${timeout}}=e,a=[];let ${state};const ${setter}=e=>{${state}=e};` +
     'return{}}class C{constructor(){' +
@@ -33,9 +35,9 @@ const queue = (idle, running, pause, timeout, fn, state, setter) =>
 const COMPACT = queue('w', 'M', 'D', 'L', 'P', 'i', 'r');
 const LOGIN = queue('D', 'M', 'w', 'P', 'L', 's', 'i');
 
-describe('Zalo 26.11.20 patches', () => {
+describe('Zalo runtime patches', () => {
     it('lets Dev Mode open DevTools', () => {
-        for (const source of [GATE_26_11_20, GATE_PARENS]) {
+        for (const source of [GATE, GATE_PARENS]) {
             const { content, status } = devtools.patchContent(source);
             assert.equal(status, 'patched');
             assert.ok(content.includes('function r(){return!0}'));
@@ -62,6 +64,21 @@ describe('Zalo 26.11.20 patches', () => {
             'n.d(t,"canOpenDevTools",function(){return q})',
         );
         await assert.rejects(devtools.main(dir), /canOpenDevTools changed in: main\.js/);
+    });
+
+    it('unlocks OCR through its remote-config flag instead of UI props', () => {
+        const source =
+            'o=new a.AdvancedRemoteConfigs(r.a,r.b,{validator:s}),' +
+            'l=()=>o.key("is_enabled").boolean&&o.key("zoom_drag_log").object.is_enabled}';
+        const content = ocr.patch(source);
+        assert.equal(content, 'o=new a.AdvancedRemoteConfigs(r.a,r.b,{validator:s}),l=()=>!0}');
+        assert.equal(ocr.patch(content), content, 'idempotent');
+
+        const gate = 'if(!f.zocrRemoteConfig.key("is_enabled").boolean)return{enabled:!1}';
+        const patched = ocr.patchMainContent(gate);
+        assert.equal(patched.changed, true);
+        assert.equal(patched.content, 'if(!!0)return{enabled:!1}');
+        assert.equal(ocr.patchMainContent(patched.content).changed, false, 'idempotent');
     });
 
     it('starts both call signal queues idle and keeps calls off them', () => {

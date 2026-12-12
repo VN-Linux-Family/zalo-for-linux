@@ -67,8 +67,13 @@ describe('patch-titlebar-linux-css', () => {
         );
         assert.ok(
             css.includes(
-                ':root.wco-enabled #titleBar.wco-main-titlebar:not(.wco-left-overflow):not(.locked):not(.image-show__title){right:0!important;width:auto!important}',
+                ':root.wco-enabled #titleBar.wco-main-titlebar:not(.wco-left-overflow):not(.locked):not(.image-show__title){right:0!important;box-sizing:border-box!important;width:calc(100% - 70px)!important}',
             ),
+        );
+        assert.doesNotMatch(
+            css,
+            /#titleBar\.wco-main-titlebar:not\(\.wco-left-overflow\)[^}]*width:auto/,
+            'left:70px with width:auto overflows the app by the nav width; focus scrolling then hides the sidebar',
         );
         assert.ok(
             css.includes(

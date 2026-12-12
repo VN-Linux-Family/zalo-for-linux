@@ -1,5 +1,29 @@
-// @ts-nocheck
 'use strict';
+
+type SgNode = import('@ast-grep/napi').SgNode;
+type SgEdit = import('@ast-grep/napi').Edit;
+
+interface BlockRange {
+    start: number;
+    end: number;
+    snippet: string;
+}
+
+interface ScanOptions {
+    initialCanRegex?: boolean;
+    onStep?: (index: number) => boolean | void;
+    onBraceOpen?: (index: number) => boolean | void;
+    onBraceClose?: (index: number) => boolean | void;
+}
+
+interface EnclosingBlockOptions {
+    levels?: number;
+    includePrefixRe?: RegExp | null;
+}
+
+interface BlockFromOptions {
+    includePrefixRe?: RegExp | null;
+}
 
 const { parse, Lang } = require('@ast-grep/napi');
 
@@ -21,28 +45,23 @@ const REGEX_PREFIX_KEYWORDS = new Set([
 
 /**
  * Parses JavaScript source into an ast-grep root node.
- * @param {string} source - JavaScript source text.
- * @returns {import('@ast-grep/napi').SgNode}
  */
-function parseAst(source) {
+function parseAst(source: string): SgNode {
     const sg = parse(Lang.JavaScript, source);
     return sg.root();
 }
 
 /**
  * Safely applies an array of ast-grep edits to the root.
- * @param {import('@ast-grep/napi').SgNode} root
- * @param {Array<import('@ast-grep/napi').Edit>} edits
- * @returns {string} Transformed source text.
  */
-function applyEdits(root, edits) {
+function applyEdits(root: SgNode, edits: SgEdit[]): string {
     if (!edits || edits.length === 0) {
         return root.text();
     }
     return root.commitEdits(edits);
 }
 
-function isIdentChar(ch) {
+function isIdentChar(ch: number): boolean {
     return (
         (ch >= 65 && ch <= 90) ||
         (ch >= 97 && ch <= 122) ||
@@ -52,7 +71,7 @@ function isIdentChar(ch) {
     );
 }
 
-function skipQuoted(source, start, quote) {
+function skipQuoted(source: string, start: number, quote: number): number {
     const len = source.length;
     let i = start + 1;
     while (i < len) {
@@ -67,7 +86,7 @@ function skipQuoted(source, start, quote) {
     return len;
 }
 
-function skipRegex(source, start) {
+function skipRegex(source: string, start: number): number {
     const len = source.length;
     let i = start + 1;
     let inClass = false;
@@ -86,7 +105,7 @@ function skipRegex(source, start) {
     return len;
 }
 
-function skipTemplate(source, start) {
+function skipTemplate(source: string, start: number): number {
     const len = source.length;
     let i = start + 1;
     while (i < len) {
@@ -174,10 +193,10 @@ function skipTemplate(source, start) {
  * for real code braces only, skipping strings, templates, comments, and regex literals.
  */
 function scanJsBraces(
-    source,
-    startIndex,
-    { initialCanRegex = true, onStep, onBraceOpen, onBraceClose },
-) {
+    source: string,
+    startIndex: number,
+    { initialCanRegex = true, onStep, onBraceOpen, onBraceClose }: ScanOptions,
+): void {
     const len = source.length;
     let i = startIndex;
     let canRegex = initialCanRegex;
@@ -260,7 +279,12 @@ function scanJsBraces(
     }
 }
 
-function finalizeBlock(source, startBrace, endBracePlusOne, includePrefixRe) {
+function finalizeBlock(
+    source: string,
+    startBrace: number,
+    endBracePlusOne: number,
+    includePrefixRe: RegExp | null | undefined,
+): BlockRange {
     let start = startBrace;
     if (includePrefixRe) {
         const lookback = source.slice(Math.max(0, start - 160), start);
@@ -273,13 +297,17 @@ function finalizeBlock(source, startBrace, endBracePlusOne, includePrefixRe) {
 /**
  * Extracts the balanced `{ ... }` block enclosing `anchorIndex`.
  */
-function extractEnclosingBlock(source, anchorIndex, { levels = 1, includePrefixRe = null } = {}) {
+function extractEnclosingBlock(
+    source: string,
+    anchorIndex: number,
+    { levels = 1, includePrefixRe = null }: EnclosingBlockOptions = {},
+): BlockRange | null {
     if (anchorIndex < 0 || anchorIndex >= source.length) return null;
 
-    const braceStack = [];
+    const braceStack: number[] = [];
     let targetStart = -1;
     let targetDepth = -1;
-    let result = null;
+    let result: BlockRange | null = null;
 
     scanJsBraces(source, 0, {
         initialCanRegex: true,
@@ -311,7 +339,11 @@ function extractEnclosingBlock(source, anchorIndex, { levels = 1, includePrefixR
 /**
  * Extracts a balanced `{ ... }` block starting at a known opening `{` index.
  */
-function extractBlockFrom(source, openBraceIndex, { includePrefixRe = null } = {}) {
+function extractBlockFrom(
+    source: string,
+    openBraceIndex: number,
+    { includePrefixRe = null }: BlockFromOptions = {},
+): BlockRange | null {
     if (
         openBraceIndex < 0 ||
         openBraceIndex >= source.length ||
@@ -321,7 +353,7 @@ function extractBlockFrom(source, openBraceIndex, { includePrefixRe = null } = {
     }
 
     let depth = 0;
-    let result = null;
+    let result: BlockRange | null = null;
 
     scanJsBraces(source, openBraceIndex, {
         initialCanRegex: false,

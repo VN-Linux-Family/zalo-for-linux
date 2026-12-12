@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * patch-zcall-native.js
  *
@@ -36,24 +35,24 @@ const MAIN_JS = path.join(APP_MAIN_DIST, 'main.js');
 // Minifier variable names (win32 flag, ports, servers, child process)
 // vary across Zalo releases. Patterns use dynamic identifier matching ([$\w]+)
 // anchored to unchanging string literals/telemetry tags to remain resilient.
-function getSteps() {
+type Step = [string, string | RegExp, string];
+
+function getSteps(): Step[] {
     return [
         [
             'unix socket paths with TMPDIR support',
-            /([$\w]+)="win32"===n\("([^"]+)"\)\.platform\(\),([$\w]+)=\1\?"\\\\\\\\.\\\\pipe\\\\PipeZCallSend":"\/tmp\/socketzalosend2021",([$\w]+)=\1\?"\\\\\\\\.\\\\pipe\\\\PipeZCallRecv":"\/tmp\/socketzalorecv2021"/,
-            '$1="win32"===n("$2").platform(),' +
-                '$3=$1?"\\\\\\\\.\\\\pipe\\\\PipeZCallSend":(process.env.TMPDIR&&(()=>{try{a.mkdirSync(process.env.TMPDIR,{recursive:!0})}catch(_){}})(),(process.env.TMPDIR||"/tmp").replace(/\\/+$/,"")+"/socketzalosend2021"),' +
-                '$4=$1?"\\\\\\\\.\\\\pipe\\\\PipeZCallRecv":(process.env.TMPDIR||"/tmp").replace(/\\/+$/,"")+"/socketzalorecv2021"',
+            /`\/tmp\/socketzalosend-\$\{([$\w]+)\}`/,
+            '(process.env.TMPDIR||"/tmp").replace(/\\/+$/,"")+"/socketzalosend-"+$1',
+        ],
+        [
+            'unix socket paths with TMPDIR support',
+            /`\/tmp\/socketzalorecv-\$\{([$\w]+)\}`/,
+            '(process.env.TMPDIR||"/tmp").replace(/\\/+$/,"")+"/socketzalorecv-"+$1',
         ],
         [
             'engine path on Linux',
-            /:\(([$\w]+)=[$\w]+\(\)\?[$\w]+\.join\(__dirname,"..","native","qt-call-cap-mac","ZaloHelper\.app"\)/,
-            ':("linux"===process.platform?$1=o.join(__dirname,"..","native","zcall","zcall"):($1=u()?o.join(__dirname,"..","native","qt-call-cap-mac","ZaloHelper.app")',
-        ],
-        [
-            'engine path on Linux (close)',
-            /([$\w]+=[$\w]+\.join\([$\w]+,"Contents","MacOS","ZaloCall"\)\)),([$\w]+)\}\(\);/,
-            '$1),$2}();',
+            /return\s*"win32"===process\.platform\?([$\w]+)=([$\w]+)\(\)\?([$\w]+)\.join\(__dirname,"\.\.","native","qt-call-and-cap","ZaloCall\.exe"\)/,
+            'return"linux"===process.platform?$1=$3.join(__dirname,"..","native","zcall","zcall"):"win32"===process.platform?$1=$2()?$3.join(__dirname,"..","native","qt-call-and-cap","ZaloCall.exe")',
         ],
         // Off Windows the "sending" flag is only cleared when the helper writes on
         // the send channel, which it hardly ever does: every message after the
@@ -66,7 +65,7 @@ function getSteps() {
     ];
 }
 
-function foundIn(content, from) {
+function foundIn(content: string, from: string | RegExp): boolean {
     if (typeof from === 'string') return content.includes(from);
     from.lastIndex = 0;
     const ok = from.test(content);
@@ -74,7 +73,7 @@ function foundIn(content, from) {
     return ok;
 }
 
-function deployZcallBinary() {
+function deployZcallBinary(): string {
     const rootBinary = path.join(ROOT, 'target', 'release', 'zcall');
     const localBinary = path.join(ZCALL_DIR, 'target', 'release', 'zcall');
     const fallbackBinary = fs.existsSync(rootBinary) ? rootBinary : localBinary;
@@ -103,8 +102,13 @@ function deployZcallBinary() {
     return targetBin;
 }
 
-function patchMainContent(content, mainJs = MAIN_JS) {
-    if (content.includes('process.env.TMPDIR')) return { content, status: 'already' };
+function patchMainContent(
+    content: string,
+    mainJs: string = MAIN_JS,
+): { content: string; status: 'already' | 'patched' } {
+    if (content.includes('process.env.TMPDIR') && content.includes('"native","zcall","zcall"')) {
+        return { content, status: 'already' };
+    }
     const steps = getSteps();
     const missing = [];
     for (const [what, from, to] of steps) {
@@ -122,7 +126,10 @@ function patchMainContent(content, mainJs = MAIN_JS) {
     return { content, status: 'patched' };
 }
 
-async function main(mainJs = MAIN_JS, { skipGroupedMainJs = false } = {}) {
+async function main(
+    mainJs: string = MAIN_JS,
+    { skipGroupedMainJs = false }: { skipGroupedMainJs?: boolean } = {},
+): Promise<boolean> {
     deployZcallBinary();
     if (skipGroupedMainJs) return true;
     if (!fs.existsSync(mainJs)) throw new Error('native call patch: main.js not found');

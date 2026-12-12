@@ -50,6 +50,7 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
             'patch-shell-open-linux',
             'patch-xdg-user-dirs',
             'patch-devtools',
+            'patch-download-idle-timeout',
         ]);
         for (const name of [
             'patch-wco-react',
@@ -57,6 +58,7 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
             'patch-xdg-user-dirs',
             'patch-network-and-sync-fix',
             'patch-devtools',
+            'patch-download-idle-timeout',
         ]) {
             assert.ok(
                 group('group-main-dist').includes(name),
