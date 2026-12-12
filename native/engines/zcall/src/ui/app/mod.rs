@@ -304,6 +304,9 @@ pub struct App {
     last_mic_sent: Instant,
     reported_widths: Vec<(u32, u32)>,
     screen_sources: Vec<ScreenSource>,
+    frame_latency_sum_ms: f64,
+    frame_latency_max_ms: f64,
+    frame_latency_count: u32,
 }
 
 impl App {
@@ -384,6 +387,9 @@ impl App {
             last_mic_sent: Instant::now(),
             reported_widths: Vec::new(),
             screen_sources: Vec::new(),
+            frame_latency_sum_ms: 0.0,
+            frame_latency_max_ms: 0.0,
+            frame_latency_count: 0,
         };
         app.rebuild_texts();
         app.texts.title = initial_title;
@@ -419,8 +425,29 @@ impl App {
                 self.failed_avatars.insert(message.url);
             }
         }
+        // A burst of decoded frames must not queue behind older pictures:
+        // apply only the newest frame for each stream in this repaint.
+        let mut latest_frames: BTreeMap<(bool, u32), FrameData> = BTreeMap::new();
         while let Some(event) = self.session.try_recv() {
-            self.handle_event(ctx, event);
+            match event {
+                Event::Frame(frame) => {
+                    latest_frames.insert((frame.local, frame.src), frame);
+                }
+                other => self.handle_event(ctx, other),
+            }
+        }
+        for frame in latest_frames.into_values() {
+            self.apply_frame(ctx, &frame);
+        }
+        if self.state.local.camera_on
+            || self.state.local.sharing
+            || self.state.peer.sharing
+            || self.texture(false, 0).is_some()
+        {
+            // Keep the compositor committing while video is live so decoded
+            // pictures are presented on the next refresh instead of waiting
+            // for an unrelated input event.
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         self.update_timer();
         self.update_toasts();
@@ -1121,6 +1148,28 @@ impl App {
         });
     }
 
+    fn record_frame_latency(&mut self, ctx: &egui::Context, frame: &FrameData) {
+        let latency_ms = frame.captured_at.elapsed().as_secs_f64() * 1000.0;
+        self.frame_latency_sum_ms += latency_ms;
+        self.frame_latency_max_ms = self.frame_latency_max_ms.max(latency_ms);
+        self.frame_latency_count = self.frame_latency_count.saturating_add(1);
+        if frame.sequence.is_multiple_of(60) && self.frame_latency_count > 0 {
+            let average = self.frame_latency_sum_ms / f64::from(self.frame_latency_count);
+            let focused = ctx.input(|input| input.focused);
+            crate::zcall_debug!(
+                "[zcall-ui] frame local={} src={} seq={} latency avg={average:.1}ms max={:.1}ms samples={} focused={focused}",
+                frame.local,
+                frame.src,
+                frame.sequence,
+                self.frame_latency_max_ms,
+                self.frame_latency_count
+            );
+            self.frame_latency_sum_ms = 0.0;
+            self.frame_latency_max_ms = 0.0;
+            self.frame_latency_count = 0;
+        }
+    }
+
     fn apply_frame(&mut self, ctx: &egui::Context, frame: &FrameData) {
         if self.state.is_ended() || self.input_flags.end.closing {
             return;
@@ -1140,15 +1189,7 @@ impl App {
                 existing
                     .texture
                     .set_partial([0, 0], image, egui::TextureOptions::LINEAR);
-                if frame.sequence.is_multiple_of(60) {
-                    crate::zcall_debug!(
-                        "[zcall-ui] frame local={} src={} seq={} ui latency {:?}",
-                        frame.local,
-                        frame.src,
-                        frame.sequence,
-                        frame.captured_at.elapsed()
-                    );
-                }
+                self.record_frame_latency(ctx, frame);
                 return;
             }
             crate::zcall_log!(

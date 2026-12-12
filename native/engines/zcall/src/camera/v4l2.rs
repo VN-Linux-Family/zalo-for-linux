@@ -1,9 +1,7 @@
 //! V4L2 device probing and capture-format negotiation.
 
 use super::{encode_camera_frame, CameraCapture, CameraFrameContext};
-use openh264::encoder::{
-    BitRate, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile, UsageType,
-};
+use crate::ui::encoder::{EncoderConfig, PixelFormat, VideoEncoder};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -110,6 +108,25 @@ fn try_open_camera_device(
     Ok((device, actual_width, actual_height, format.stride as usize))
 }
 
+#[cfg(target_os = "linux")]
+fn apply_capture_fps(device: &Device, fps: u32) -> u32 {
+    match device.set_params(&v4l::video::capture::Parameters::with_fps(fps)) {
+        Ok(actual) => {
+            let numerator = actual.interval.numerator.max(1);
+            let actual_fps = (actual.interval.denominator / numerator).max(1);
+            crate::zcall_debug!(
+                "[zcall-camera] V4L2 frame interval applied: requested={fps}fps, actual={actual_fps}fps ({})",
+                actual.interval
+            );
+            actual_fps
+        }
+        Err(error) => {
+            crate::zcall_debug!("[zcall-camera] V4L2 frame interval {fps}fps not applied: {error}");
+            fps
+        }
+    }
+}
+
 pub(super) fn start_v4l2(
     device_path: Option<&str>,
     width: u32,
@@ -127,32 +144,35 @@ pub(super) fn start_v4l2(
     {
         let (device, path, actual_width, actual_height, stride) =
             open_camera_device(device_path, width, height)?;
+        let requested_fps = fps.clamp(5, 30);
+        let capture_fps = apply_capture_fps(&device, requested_fps);
         crate::zcall_log!(
-            "[zcall-camera] V4L2 stream opening: path={path}, {}x{}, stride={stride}, requested_fps={fps}, bitrate={bitrate}bps",
+            "[zcall-camera] V4L2 stream opening: path={path}, {}x{}, stride={stride}, requested_fps={requested_fps}, capture_fps={capture_fps}, bitrate={bitrate}bps",
             actual_width,
             actual_height
         );
 
         let frame_context = CameraFrameContext {
-            config: EncoderConfig::new()
-                .bitrate(BitRate::from_bps(bitrate.clamp(80_000, 2_000_000)))
-                .max_frame_rate(FrameRate::from_hz(f32::from(
-                    u8::try_from(fps.clamp(5, 30)).unwrap_or(30),
-                )))
-                .usage_type(UsageType::CameraVideoRealTime)
-                .profile(Profile::Baseline)
-                .intra_frame_period(IntraFramePeriod::from_num_frames(fps.clamp(5, 30) * 2)),
+            config: EncoderConfig {
+                width: actual_width,
+                height: actual_height,
+                fps: capture_fps,
+                bitrate: bitrate.clamp(80_000, 2_000_000),
+                high_quality: false,
+                screen: false,
+                format: PixelFormat::I420,
+            },
             actual_width,
             actual_height,
             stride,
-            frame_width: actual_width as u32,
-            frame_height: actual_height as u32,
+            frame_width: u32::try_from(actual_width).unwrap_or(width),
+            frame_height: u32::try_from(actual_height).unwrap_or(height),
         };
         let mut stream = MmapStream::with_buffers(&device, Type::VideoCapture, 4)
             .map_err(|error| format!("Create V4L2 stream {path}: {error}"))?;
         crate::zcall_log!(
-            "[zcall-camera] V4L2 mmap stream ready: path={path}, buffers=4, encoder=OpenH264 baseline, intra_period={} frames",
-            fps.clamp(5, 30) * 2
+            "[zcall-camera] V4L2 mmap stream ready: path={path}, buffers=4, encoder=GStreamer hardware with OpenH264 fallback, intra_period={} frames",
+            capture_fps * 2
         );
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
@@ -160,11 +180,11 @@ pub(super) fn start_v4l2(
         let worker_force_keyframe = force_keyframe.clone();
         let finished = Arc::new(AtomicBool::new(false));
         let worker_finished = finished.clone();
-        let (tx, frames) = sync_channel(2);
+        let (tx, frames) = sync_channel(1);
         let worker = thread::Builder::new()
             .name("zcall-camera".into())
             .spawn(move || {
-                let mut encoder: Option<Encoder> = None;
+                let mut encoder: Option<VideoEncoder> = None;
                 let mut frame_count = 0u64;
                 crate::zcall_log!("[zcall-camera] V4L2 capture worker started");
 

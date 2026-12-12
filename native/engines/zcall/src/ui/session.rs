@@ -122,6 +122,7 @@ fn emit(events: &SyncSender<Event>, ctx: &egui::Context, event: Event) {
         Ok(()) => ctx.request_repaint(),
         Err(TrySendError::Full(event)) => {
             if matches!(event, Event::Frame(_)) {
+                ctx.request_repaint();
                 return;
             }
             if events.send(event).is_ok() {

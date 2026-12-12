@@ -45,8 +45,7 @@
 </div>
 <br>
 
-
-Dự án này là một bản fork độc lập từ [realdtn2/zalo-linux-2026](https://github.com/DMKha241/zalo-linux-2026). Cảm ơn tác giả **realdtn2** đã đặt nền móng cho giải pháp này. (*Chúng mình đang dẫn link tới một repo dự phòng từ [DMKha241](https://github.com/DMKha241) vì repo gốc đã bị xoá*)
+Dự án này là một bản fork độc lập từ [realdtn2/zalo-linux-2026](https://github.com/DMKha241/zalo-linux-2026). Cảm ơn tác giả **realdtn2** đã đặt nền móng cho giải pháp này. (_Chúng mình đang dẫn link tới một repo dự phòng từ [DMKha241](https://github.com/DMKha241) vì repo gốc đã bị xoá_)
 
 ## ⚡ Bắt đầu nhanh
 

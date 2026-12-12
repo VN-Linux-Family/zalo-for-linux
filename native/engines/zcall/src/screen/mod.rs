@@ -3,9 +3,7 @@
 //! The portal presents the system-owned monitor/window chooser. Captured frames
 //! are encoded in the Rust process and are never exposed as a JavaScript
 //! `MediaStream` or raw desktop-capture source.
-use openh264::encoder::{
-    BitRate, Encoder, EncoderConfig, FrameRate, FrameType, IntraFramePeriod, Profile, UsageType,
-};
+use crate::ui::encoder::{EncoderConfig, PixelFormat, VideoEncoder};
 use openh264::formats::{BgraSliceU8, YUVBuffer};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -340,17 +338,21 @@ const fn fps_tier(fps: u32) -> u32 {
     }
 }
 
-fn encoder_config(settings: &ScreenEncodeConfig, fps: u32) -> EncoderConfig {
-    EncoderConfig::new()
-        .bitrate(BitRate::from_bps(settings.bitrate))
-        .max_frame_rate(FrameRate::from_hz(f32::from(
-            u8::try_from(fps).unwrap_or(30),
-        )))
-        .usage_type(UsageType::ScreenContentRealTime)
-        .adaptive_quantization(false)
-        .background_detection(false)
-        .profile(Profile::Baseline)
-        .intra_frame_period(IntraFramePeriod::from_num_frames(fps * 2))
+fn encoder_config(
+    settings: &ScreenEncodeConfig,
+    fps: u32,
+    width: u32,
+    height: u32,
+) -> EncoderConfig {
+    EncoderConfig {
+        width: usize::try_from(width).unwrap_or(0),
+        height: usize::try_from(height).unwrap_or(0),
+        fps,
+        bitrate: settings.bitrate,
+        high_quality: false,
+        screen: true,
+        format: PixelFormat::I420,
+    }
 }
 
 fn update_ema(previous: f64, sample: f64) -> f64 {
@@ -391,7 +393,7 @@ fn update_cpu_fps(
 }
 
 fn encode_screen_frame(
-    encoder: &mut Encoder,
+    encoder: &mut VideoEncoder,
     yuv: &mut YUVBuffer,
     pixels: &[u8],
     width: u32,
@@ -403,23 +405,20 @@ fn encode_screen_frame(
     let convert_ms = started.elapsed().as_secs_f64() * 1000.0;
     let h264_started = std::time::Instant::now();
     let bitstream = encoder
-        .encode(yuv)
-        .map_err(|error| format!("Encode screen frame with OpenH264: {error}"))?;
+        .encode_i420(yuv)
+        .map_err(|error| format!("Encode screen frame: {error}"))?;
     let h264_ms = h264_started.elapsed().as_secs_f64() * 1000.0;
     let encode_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let key = matches!(
-        bitstream.frame_type(),
-        FrameType::IDR | FrameType::I | FrameType::IPMixed
-    );
-    let mut data = Vec::new();
-    bitstream.write_vec(&mut data);
-    if data.is_empty() {
+    let Some(frame) = bitstream else {
+        return Ok(None);
+    };
+    if frame.data.is_empty() {
         return Ok(None);
     }
     Ok(Some((
         EncodedScreenFrame {
-            data,
-            key,
+            data: frame.data,
+            key: frame.key,
             width,
             height,
         },
@@ -430,7 +429,7 @@ fn encode_screen_frame(
 }
 
 struct ScreenEncoderState {
-    encoder: Option<Encoder>,
+    encoder: Option<VideoEncoder>,
     yuv_buffer: Option<YUVBuffer>,
     dimensions: (u32, u32),
     encoder_fps: u32,
@@ -470,11 +469,8 @@ impl ScreenEncoderState {
         }
         if self.dimensions != (width, height) || self.encoder_fps != active_fps {
             self.encoder = Some(
-                Encoder::with_api_config(
-                    openh264::OpenH264API::from_source(),
-                    encoder_config(settings, active_fps),
-                )
-                .map_err(|error| format!("Create OpenH264 screen encoder: {error}"))?,
+                VideoEncoder::new(encoder_config(settings, active_fps, width, height))
+                    .map_err(|error| format!("Create screen video encoder: {error}"))?,
             );
             self.dimensions = (width, height);
             self.encoder_fps = active_fps;

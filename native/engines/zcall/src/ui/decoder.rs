@@ -1,83 +1,139 @@
-//! Hardware-first video decoding for the call UI.
+//! Runtime-discovered `GStreamer` video decoding with an `OpenH264` fallback.
 //!
 //! Compressed access units arrive from the engine on the UI session thread.
-//! Each stream gets a worker that tries `Vulkan Video` first, retries with
-//! `VA-API` when the Vulkan device lacks the codec extension (or rejects the
-//! first frame), and only falls back to `FFmpeg`'s CPU decoder when neither
-//! device can decode the stream.
+//! Each stream gets a worker that walks the hardware decoder order at runtime:
+//! Vulkan Video, NVIDIA NVDEC, VA-API, and finally the BSD-licensed
+//! `OpenH264` crate when the machine has no usable hardware decoder
+//! (`gst-plugins-base` + `gst-plugins-good` only).
 //!
-//! The hardware paths use the safe `ez-ffmpeg` wrapper around `FFmpeg`'s C
-//! libraries (the same `ffmpeg-next`/`ffmpeg-sys-next` stack). The CPU path
-//! uses `ffmpeg-next` directly. No subprocess is involved and both crates link
-//! the system libavcodec through `pkg-config`.
+//! Elements are never created up front. Every candidate is looked up with
+//! `ElementFactory::find` when a stream starts, and the first decoded picture
+//! is the commit point. A pipeline that cannot produce that picture is torn
+//! down without disturbing the replay buffer, so the next candidate (or the
+//! CPU fallback) starts at the same access unit.
+//!
+//! H.265 is hardware-only. Its candidate list never contains a CPU element:
+//! when no clean hardware decoder exists, the stream stays on H.264 and the
+//! signaling layer keeps H.265 disabled.
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use ffmpeg_next as ffmpeg;
+use gst::prelude::*;
+use gst_app::{AppSink, AppSrc};
+use gst_video::prelude::*;
+use gstreamer as gst;
+use gstreamer_app as gst_app;
+use gstreamer_video as gst_video;
+use openh264::formats::YUVSource;
 
 use crate::ui::events::{Event, FrameData};
-use crate::ui::logging::{self, ProbeBackend};
 
-const REPLAY_LIMIT: usize = 16 * 1024 * 1024;
-const MAX_SOFTWARE_PACKETS: usize = 256;
+const REPLAY_LIMIT: usize = 4 * 1024 * 1024;
+const MAX_QUEUED_PACKETS: usize = 16;
 const MAX_FRAME_PIXELS: usize = 3840 * 2160;
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_millis(2500);
+const SAMPLE_WAIT: Duration = Duration::from_millis(5);
+const MAX_LATENCY_SAMPLES: usize = 512;
+const CODECS: usize = 2;
+const MAX_DECODERS: usize = 4;
+
+static GST: OnceLock<Result<(), String>> = OnceLock::new();
 static HARDWARE_START: Mutex<()> = Mutex::new(());
 static HW_STATE: Mutex<HwState> = Mutex::new(HwState::new());
 
-static FFMPEG: OnceLock<Result<(), String>> = OnceLock::new();
+const VULKAN_BRIDGES: &[&[&str]] = &[&["vulkandownload"], &[]];
+const NVIDIA_BRIDGES: &[&[&str]] = &[
+    &["cudadownload"],
+    &["gldownload"],
+    &["glupload", "gldownload"],
+    &[],
+];
+const VA_BRIDGES: &[&[&str]] = &[&["vapostproc"], &["glupload", "gldownload"], &[]];
+const VA_LEGACY_BRIDGES: &[&[&str]] = &[&["vaapipostproc"], &["glupload", "gldownload"], &[]];
 
-const CODEC_KEYS: [&str; 4] = ["h264", "vp8", "vp9", "av1"];
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DecoderKind {
+    Vulkan,
+    Nvidia,
+    Vaapi,
+}
+
+impl DecoderKind {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Vulkan => "Vulkan Video",
+            Self::Nvidia => "NVIDIA NVDEC",
+            Self::Vaapi => "VA-API",
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
+struct DecoderCandidate {
+    kind: DecoderKind,
+    element: &'static str,
+    bridges: &'static [&'static [&'static str]],
+}
+
+const H264_DECODERS: [DecoderCandidate; 4] = [
+    DecoderCandidate {
+        kind: DecoderKind::Vulkan,
+        element: "vulkanh264dec",
+        bridges: VULKAN_BRIDGES,
+    },
+    DecoderCandidate {
+        kind: DecoderKind::Nvidia,
+        element: "nvh264dec",
+        bridges: NVIDIA_BRIDGES,
+    },
+    DecoderCandidate {
+        kind: DecoderKind::Vaapi,
+        element: "vah264dec",
+        bridges: VA_BRIDGES,
+    },
+    DecoderCandidate {
+        kind: DecoderKind::Vaapi,
+        element: "vaapih264dec",
+        bridges: VA_LEGACY_BRIDGES,
+    },
+];
+
+const H265_DECODERS: [DecoderCandidate; 4] = [
+    DecoderCandidate {
+        kind: DecoderKind::Vulkan,
+        element: "vulkanh265dec",
+        bridges: VULKAN_BRIDGES,
+    },
+    DecoderCandidate {
+        kind: DecoderKind::Nvidia,
+        element: "nvh265dec",
+        bridges: NVIDIA_BRIDGES,
+    },
+    DecoderCandidate {
+        kind: DecoderKind::Vaapi,
+        element: "vah265dec",
+        bridges: VA_BRIDGES,
+    },
+    DecoderCandidate {
+        kind: DecoderKind::Vaapi,
+        element: "vaapih265dec",
+        bridges: VA_LEGACY_BRIDGES,
+    },
+];
+
 struct HwState {
-    failed: [u8; 4],
-    chosen: [Option<Backend>; 4],
+    failed: [[bool; MAX_DECODERS]; CODECS],
+    chosen: [Option<usize>; CODECS],
 }
 
 impl HwState {
     const fn new() -> Self {
         Self {
-            failed: [0; 4],
-            chosen: [None; 4],
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Backend {
-    Vulkan,
-    Vaapi,
-    Software,
-}
-
-impl Backend {
-    const ORDER: [Self; 3] = [Self::Vulkan, Self::Vaapi, Self::Software];
-
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Vulkan => "Vulkan Video",
-            Self::Vaapi => "VA-API",
-            Self::Software => "software H.264",
-        }
-    }
-
-    const fn hwaccel(self) -> Option<&'static str> {
-        match self {
-            Self::Vulkan => Some("vulkan"),
-            Self::Vaapi => Some("vaapi"),
-            Self::Software => None,
-        }
-    }
-
-    const fn probe(self) -> Option<ProbeBackend> {
-        match self {
-            Self::Vulkan => Some(ProbeBackend::Vulkan),
-            Self::Vaapi => Some(ProbeBackend::Vaapi),
-            Self::Software => None,
+            failed: [[false; MAX_DECODERS]; CODECS],
+            chosen: [None; CODECS],
         }
     }
 }
@@ -89,40 +145,42 @@ struct EncodedPacket {
     data: Vec<u8>,
 }
 
+enum NextPacket {
+    Packet(EncodedPacket),
+    Timeout,
+    Closed,
+}
+
 struct SourceState {
-    replay: Vec<EncodedPacket>,
+    replay: VecDeque<EncodedPacket>,
     replay_bytes: usize,
-    hw_bytes: Vec<u8>,
-    hw_pos: usize,
-    software: VecDeque<EncodedPacket>,
+    queue: VecDeque<EncodedPacket>,
+    latencies: VecDeque<Instant>,
     received: u64,
-    hw_times: VecDeque<Instant>,
     closed: bool,
     committed: bool,
-    deadline: Option<Instant>,
 }
 
 struct StreamSource {
     state: Mutex<SourceState>,
     cond: Condvar,
+    epoch: Instant,
 }
 
 impl StreamSource {
     fn new() -> Self {
         Self {
             state: Mutex::new(SourceState {
-                replay: Vec::new(),
+                replay: VecDeque::new(),
                 replay_bytes: 0,
-                hw_bytes: Vec::new(),
-                hw_pos: 0,
-                software: VecDeque::new(),
+                queue: VecDeque::new(),
+                latencies: VecDeque::new(),
                 received: 0,
-                hw_times: VecDeque::new(),
                 closed: false,
                 committed: false,
-                deadline: None,
             }),
             cond: Condvar::new(),
+            epoch: Instant::now(),
         }
     }
 
@@ -139,17 +197,26 @@ impl StreamSource {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-        state.received += 1;
-        state.hw_times.push_back(captured_at);
-        if !state.committed && state.replay_bytes.saturating_add(packet.data.len()) <= REPLAY_LIMIT
-        {
-            state.replay_bytes += packet.data.len();
-            state.replay.push(packet.clone());
+        state.received = state.received.saturating_add(1);
+        state.latencies.push_back(captured_at);
+        while state.latencies.len() > MAX_LATENCY_SAMPLES {
+            state.latencies.pop_front();
         }
-        state.hw_bytes.extend_from_slice(&packet.data);
-        state.software.push_back(packet);
-        while state.software.len() > MAX_SOFTWARE_PACKETS {
-            state.software.pop_front();
+        if !state.committed {
+            if key {
+                // Fallback must start at the newest decodable GOP instead of
+                // replaying the whole call history.
+                state.replay.clear();
+                state.replay_bytes = 0;
+            }
+            if state.replay_bytes.saturating_add(packet.data.len()) <= REPLAY_LIMIT {
+                state.replay_bytes = state.replay_bytes.saturating_add(packet.data.len());
+                state.replay.push_back(packet.clone());
+            }
+        }
+        state.queue.push_back(packet);
+        while state.queue.len() > MAX_QUEUED_PACKETS {
+            state.queue.pop_front();
         }
         self.cond.notify_all();
     }
@@ -158,19 +225,10 @@ impl StreamSource {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-        if state.committed {
-            let consumed = state.hw_pos.min(state.hw_bytes.len());
-            state.hw_bytes.drain(..consumed);
-        } else {
-            let replay = std::mem::take(&mut state.replay);
-            state.hw_bytes.clear();
-            for packet in &replay {
-                state.hw_bytes.extend_from_slice(&packet.data);
-            }
-            state.replay = replay;
+        if !state.committed {
+            let SourceState { queue, replay, .. } = &mut *state;
+            queue.clone_from(replay);
         }
-        state.hw_pos = 0;
-        state.deadline = Some(Instant::now() + FIRST_FRAME_TIMEOUT);
         self.cond.notify_all();
     }
 
@@ -182,10 +240,6 @@ impl StreamSource {
         state.replay.clear();
         state.replay.shrink_to_fit();
         state.replay_bytes = 0;
-        let consumed = state.hw_pos.min(state.hw_bytes.len());
-        state.hw_bytes.drain(..consumed);
-        state.hw_pos = 0;
-        state.deadline = None;
         self.cond.notify_all();
     }
 
@@ -208,87 +262,35 @@ impl StreamSource {
         self.state
             .lock()
             .ok()?
-            .hw_times
+            .latencies
             .pop_front()
             .map(|captured_at| (captured_at, captured_at.elapsed()))
     }
 
-    fn next_software(&self) -> Option<EncodedPacket> {
-        let mut state = self.state.lock().ok()?;
-        loop {
-            if let Some(packet) = state.software.pop_front() {
-                return Some(packet);
-            }
-            if state.closed {
-                return None;
-            }
-            state = self.cond.wait(state).ok()?;
-        }
+    fn pts(&self, packet: &EncodedPacket) -> gst::ClockTime {
+        let elapsed = packet.captured_at.saturating_duration_since(self.epoch);
+        gst::ClockTime::from_nseconds(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX))
     }
 
-    fn read(&self, buf: &mut [u8]) -> i32 {
+    fn next(&self, wait: Duration) -> NextPacket {
         let Ok(mut state) = self.state.lock() else {
-            return ffmpeg::ffi::AVERROR(ffmpeg::ffi::EIO);
+            return NextPacket::Closed;
         };
         loop {
-            if state.hw_pos < state.hw_bytes.len() {
-                if buf.is_empty() {
-                    return 0;
-                }
-                let count = (state.hw_bytes.len() - state.hw_pos).min(buf.len());
-                buf[..count].copy_from_slice(&state.hw_bytes[state.hw_pos..state.hw_pos + count]);
-                state.hw_pos += count;
-                if state.committed && state.hw_pos > 1_048_576 {
-                    let consumed = state.hw_pos;
-                    state.hw_bytes.drain(..consumed);
-                    state.hw_pos = 0;
-                }
-                return i32::try_from(count).unwrap_or(i32::MAX);
+            if let Some(packet) = state.queue.pop_front() {
+                return NextPacket::Packet(packet);
             }
             if state.closed {
-                return ffmpeg::ffi::AVERROR_EOF;
+                return NextPacket::Closed;
             }
-            if state
-                .deadline
-                .is_some_and(|deadline| Instant::now() >= deadline)
-            {
-                return ffmpeg::ffi::AVERROR(ffmpeg::ffi::ETIMEDOUT);
-            }
-            let wait = state
-                .deadline
-                .map_or(Duration::from_millis(50), |deadline| {
-                    deadline
-                        .saturating_duration_since(Instant::now())
-                        .min(Duration::from_millis(50))
-                });
-            let Ok((guard, _)) = self.cond.wait_timeout(state, wait) else {
-                return ffmpeg::ffi::AVERROR(ffmpeg::ffi::EIO);
+            let Ok((guard, timeout)) = self.cond.wait_timeout(state, wait) else {
+                return NextPacket::Closed;
             };
             state = guard;
+            if timeout.timed_out() && state.queue.is_empty() {
+                return NextPacket::Timeout;
+            }
         }
-    }
-
-    fn seek(&self, offset: i64, whence: i32) -> i64 {
-        let Ok(mut state) = self.state.lock() else {
-            return i64::from(ffmpeg::ffi::AVERROR(ffmpeg::ffi::EIO));
-        };
-        if whence & ffmpeg::ffi::AVSEEK_SIZE != 0 {
-            return i64::try_from(state.hw_bytes.len()).unwrap_or(i64::MAX);
-        }
-        let base = match whence & 0xffff {
-            0 => 0,
-            1 => i64::try_from(state.hw_pos).unwrap_or(i64::MAX),
-            2 => i64::try_from(state.hw_bytes.len()).unwrap_or(i64::MAX),
-            _ => return i64::from(ffmpeg::ffi::AVERROR(ffmpeg::ffi::ENOSYS)),
-        };
-        let target = base.saturating_add(offset);
-        if target < 0
-            || usize::try_from(target).map_or(true, |target| target > state.hw_bytes.len())
-        {
-            return i64::from(ffmpeg::ffi::AVERROR(ffmpeg::ffi::ENOSYS));
-        }
-        state.hw_pos = usize::try_from(target).unwrap_or(0);
-        target
     }
 }
 
@@ -387,39 +389,60 @@ impl Drop for DecoderHub {
 fn decode_stream(source: &Arc<StreamSource>, codec: &'static str, stream: StreamContext<'_>) {
     let local = stream.local;
     let src = stream.src;
-    for backend in Backend::ORDER {
+    if let Err(error) = ensure_gstreamer() {
+        crate::zcall_log!("[zcall-video] stream local={local} src={src}: {error}; using OpenH264");
+        if codec == "h264" {
+            run_software(source, stream);
+        }
+        return;
+    }
+    let Some(codec_index) = codec_index(codec) else {
+        crate::zcall_log!(
+            "[zcall-video] stream local={local} src={src}: unsupported codec {codec}"
+        );
+        return;
+    };
+    for (index, candidate) in decoder_candidates(codec).iter().enumerate() {
         if source.is_closed() {
             return;
         }
-        if !should_try(codec, backend) {
+        if !should_try(codec_index, index) {
             continue;
         }
-        match backend {
-            Backend::Software => {
-                crate::zcall_log!(
-                    "[zcall-video] stream local={local} src={src}: using {codec} software decoder"
-                );
-                mark_chosen(codec, Backend::Software);
-                run_software(source, codec, stream);
+        if gst::ElementFactory::find(candidate.element).is_none() {
+            crate::zcall_debug!(
+                "[zcall-video] stream local={local} src={src}: {} element {} is not installed",
+                candidate.kind.label(),
+                candidate.element
+            );
+            continue;
+        }
+        match run_hardware(*candidate, source, codec, stream) {
+            HardwareOutcome::Decoded => {
+                mark_chosen(codec_index, index);
                 return;
             }
-            Backend::Vulkan | Backend::Vaapi => {
-                match run_hardware(backend, source, codec, stream) {
-                    HardwareOutcome::Decoded => {
-                        mark_chosen(codec, backend);
-                        return;
-                    }
-                    HardwareOutcome::Closed => return,
-                    HardwareOutcome::Failed => {
-                        mark_failed(codec, backend);
-                        crate::zcall_log!(
-                            "[zcall-video] stream local={local} src={src}: {} unavailable, retrying with the next decoder",
-                            backend.name()
-                        );
-                    }
-                }
+            HardwareOutcome::Closed => return,
+            HardwareOutcome::Failed => {
+                mark_failed(codec_index, index);
+                crate::zcall_log!(
+                    "[zcall-video] stream local={local} src={src}: {} ({}) unavailable, retrying with the next decoder",
+                    candidate.kind.label(),
+                    candidate.element
+                );
             }
         }
+    }
+    if codec == "h264" {
+        crate::zcall_log!(
+            "[zcall-video] stream local={local} src={src}: using OpenH264 software decoder"
+        );
+        mark_software_chosen(codec_index);
+        run_software(source, stream);
+    } else {
+        crate::zcall_log!(
+            "[zcall-video] stream local={local} src={src}: no clean H.265 hardware decoder; keeping the stream on the H.264 default"
+        );
     }
 }
 
@@ -430,132 +453,438 @@ enum HardwareOutcome {
 }
 
 fn run_hardware(
-    backend: Backend,
+    candidate: DecoderCandidate,
     source: &Arc<StreamSource>,
     codec: &str,
     stream: StreamContext<'_>,
 ) -> HardwareOutcome {
     let local = stream.local;
     let src = stream.src;
-    let Some(hwaccel) = backend.hwaccel() else {
-        return HardwareOutcome::Failed;
-    };
-    let hardware_start: &'static Mutex<()> = &HARDWARE_START;
-    let start_guard = hardware_start
+    let start_guard = HARDWARE_START
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(probe) = backend.probe() {
-        logging::begin_probe(probe);
-    }
     source.reset_hardware();
-    let read_source = Arc::clone(source);
-    let seek_source = Arc::clone(source);
-    let input = ez_ffmpeg::Input::new_by_read_callback(move |buf| read_source.read(buf))
-        .set_seek_callback(move |offset, whence| seek_source.seek(offset, whence))
-        .set_format(codec)
-        .set_video_codec(codec)
-        .set_find_stream_info(false)
-        .set_io_buffer_size(32 * 1024)
-        // Frame threading delays output by one picture per thread; a live
-        // call preview needs low delay, not maximum throughput.
-        .set_video_codec_opt("threads", "1")
-        .set_video_codec_opt("flags", "low_delay")
-        .set_hwaccel(hwaccel);
-    let frames = ez_ffmpeg::frame_export::FrameExtractor::new(input)
-        .sampling(ez_ffmpeg::frame_export::Sampling::All)
-        .pixel(ez_ffmpeg::frame_export::PixelLayout::Rgba32)
-        .channel_capacity(1)
-        .frames();
-    let mut frames = match frames {
-        Ok(frames) => frames,
-        Err(error) => {
-            logging::end_probe();
+    let Some(pipeline) = open_decoder_pipeline(candidate, codec, local, src) else {
+        return HardwareOutcome::Failed;
+    };
+    let mut target = EmitTarget::new(stream);
+    let mut stats = EmitStats::new();
+    let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
+    let mut first = true;
+    let mut start_guard = Some(start_guard);
+    loop {
+        let report = drain_hardware(
+            &pipeline,
+            source,
+            &mut target,
+            &mut stats,
+            candidate,
+            stream,
+            &mut first,
+        );
+        if let Some(error) = report.error {
             crate::zcall_log!(
-                "[zcall-video] stream local={local} src={src}: {} open failed: {error}",
-                backend.name()
+                "[zcall-video] stream local={local} src={src}: {} produced an unusable sample: {error}",
+                candidate.kind.label()
             );
             return HardwareOutcome::Failed;
         }
-    };
-    let first = frames.next();
-    let failed = logging::probe_failed();
-    logging::end_probe();
-    drop(start_guard);
-    if failed {
-        crate::zcall_log!(
-            "[zcall-video] stream local={local} src={src}: {} rejected by the driver",
-            backend.name()
-        );
-        return HardwareOutcome::Failed;
-    }
-    match first {
-        Some(Ok(frame)) => {
+        if let Some(latency) = report.first_latency {
             source.commit();
+            drop(start_guard.take());
             crate::zcall_log!(
-                "[zcall-video] stream local={local} src={src}: {} decoding {codec}",
-                backend.name()
+                "[zcall-video] stream local={local} src={src}: {} ({}) decoding {codec}, first frame end-to-end {latency:?}",
+                candidate.kind.label(),
+                candidate.element
             );
-            consume_hardware_frames(backend, frames, source, stream, frame)
         }
-        Some(Err(error)) => {
+        if let Some(error) = pipeline.error() {
             crate::zcall_log!(
-                "[zcall-video] stream local={local} src={src}: {} first frame failed: {error}",
-                backend.name()
+                "[zcall-video] stream local={local} src={src}: {} stopped: {error}",
+                candidate.kind.label()
             );
-            HardwareOutcome::Failed
-        }
-        None => {
-            if source.is_closed() {
-                HardwareOutcome::Closed
-            } else {
+            return if first {
                 HardwareOutcome::Failed
+            } else {
+                HardwareOutcome::Decoded
+            };
+        }
+        if source.is_closed() {
+            return HardwareOutcome::Closed;
+        }
+        if first && Instant::now() >= deadline {
+            crate::zcall_log!(
+                "[zcall-video] stream local={local} src={src}: {} produced no frame within {FIRST_FRAME_TIMEOUT:?}",
+                candidate.kind.label()
+            );
+            return HardwareOutcome::Failed;
+        }
+        let wait = if first {
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(SAMPLE_WAIT)
+        } else {
+            SAMPLE_WAIT
+        };
+        match source.next(wait) {
+            NextPacket::Packet(packet) => {
+                let pts = source.pts(&packet);
+                if let Err(error) = pipeline.push(&packet, pts) {
+                    crate::zcall_log!(
+                        "[zcall-video] stream local={local} src={src}: {} rejected input: {error}",
+                        candidate.kind.label()
+                    );
+                    return if first {
+                        HardwareOutcome::Failed
+                    } else {
+                        HardwareOutcome::Decoded
+                    };
+                }
+            }
+            NextPacket::Timeout => {}
+            NextPacket::Closed => {
+                if !first {
+                    let _ = pipeline.eos();
+                }
+                return HardwareOutcome::Closed;
             }
         }
     }
 }
 
-fn consume_hardware_frames(
-    backend: Backend,
-    frames: ez_ffmpeg::frame_export::FrameIter,
-    source: &Arc<StreamSource>,
-    stream: StreamContext<'_>,
-    first: ez_ffmpeg::frame_export::VideoFrame,
-) -> HardwareOutcome {
-    let local = stream.local;
-    let src = stream.src;
-    let mut target = EmitTarget::new(stream);
-    let mut stats = EmitStats::new();
-    let (captured_at, latency) = source
-        .take_latency()
-        .unwrap_or_else(|| (Instant::now(), Duration::ZERO));
-    if target.send(first, captured_at) {
-        stats.record(latency);
-        crate::zcall_log!(
-            "[zcall-video] stream local={local} src={src}: {} first frame end-to-end {latency:?}",
-            backend.name()
-        );
-    }
-    for frame in frames {
-        match frame {
-            Ok(frame) => {
-                let (captured_at, latency) = source
-                    .take_latency()
-                    .unwrap_or_else(|| (Instant::now(), Duration::ZERO));
-                if target.send(frame, captured_at) {
-                    stats.record(latency);
-                    stats.maybe_log(backend, source, stream);
-                }
-            }
-            Err(error) => {
-                crate::zcall_log!(
-                    "[zcall-video] stream local={local} src={src}: {} stopped: {error}",
-                    backend.name()
-                );
-                return HardwareOutcome::Decoded;
-            }
+fn open_decoder_pipeline(
+    candidate: DecoderCandidate,
+    codec: &str,
+    local: bool,
+    src: u32,
+) -> Option<DecoderPipeline> {
+    let bridge = available_bridge(candidate)?;
+    match DecoderPipeline::new(codec, candidate.element, &bridge) {
+        Ok(pipeline) => Some(pipeline),
+        Err(error) => {
+            crate::zcall_log!(
+                "[zcall-video] stream local={local} src={src}: {} pipeline failed: {error}",
+                candidate.kind.label()
+            );
+            None
         }
     }
-    HardwareOutcome::Decoded
+}
+
+struct DrainReport {
+    first_latency: Option<Duration>,
+    error: Option<String>,
+}
+
+fn drain_hardware(
+    pipeline: &DecoderPipeline,
+    source: &StreamSource,
+    target: &mut EmitTarget<'_>,
+    stats: &mut EmitStats,
+    candidate: DecoderCandidate,
+    stream: StreamContext<'_>,
+    first: &mut bool,
+) -> DrainReport {
+    let mut first_latency = None;
+    while let Some(sample) = pipeline.try_pull(Duration::ZERO) {
+        let (width, height, pixels) = match sample_pixels(&sample) {
+            Ok(frame) => frame,
+            Err(error) => {
+                return DrainReport {
+                    first_latency,
+                    error: Some(error),
+                };
+            }
+        };
+        let (captured_at, latency) = source
+            .take_latency()
+            .unwrap_or_else(|| (Instant::now(), Duration::ZERO));
+        if target.send(width, height, pixels, captured_at) {
+            stats.record(latency);
+            stats.maybe_log(candidate, source, stream);
+        }
+        if *first {
+            *first = false;
+            first_latency = Some(latency);
+        }
+    }
+    DrainReport {
+        first_latency,
+        error: None,
+    }
+}
+
+fn available_bridge(candidate: DecoderCandidate) -> Option<Vec<&'static str>> {
+    candidate
+        .bridges
+        .iter()
+        .find(|chain| {
+            chain
+                .iter()
+                .all(|name| gst::ElementFactory::find(name).is_some())
+        })
+        .map(|chain| chain.to_vec())
+}
+
+struct DecoderPipeline {
+    pipeline: gst::Pipeline,
+    src: AppSrc,
+    sink: AppSink,
+    bus: gst::Bus,
+}
+
+impl DecoderPipeline {
+    fn new(codec: &str, decoder: &str, bridge: &[&str]) -> Result<Self, String> {
+        ensure_gstreamer()?;
+        let (parser_name, media_type) = if codec == "h265" {
+            ("h265parse", "video/x-h265")
+        } else {
+            ("h264parse", "video/x-h264")
+        };
+        let pipeline = gst::Pipeline::new();
+        let src = AppSrc::builder()
+            .is_live(true)
+            .format(gst::Format::Time)
+            .stream_type(gst_app::AppStreamType::Stream)
+            .max_bytes(2 * 1024 * 1024)
+            .block(false)
+            .do_timestamp(false)
+            .build();
+        src.set_property("max-buffers", 8u64);
+        let parser = make_element(parser_name)?;
+        let decoder_element = make_element(decoder)?;
+        let convert = make_element("videoconvert")?;
+        let capsfilter = make_element("capsfilter")?;
+        let sink = AppSink::builder()
+            .max_buffers(1)
+            .drop(true)
+            .sync(false)
+            .async_(false)
+            .build();
+        let output_caps = gst::Caps::builder("video/x-raw")
+            .field("format", "RGBA")
+            .build();
+        capsfilter.set_property("caps", &output_caps);
+        let mut elements = Vec::with_capacity(bridge.len() + 6);
+        elements.push(src.clone().upcast::<gst::Element>());
+        elements.push(parser);
+        elements.push(decoder_element);
+        for name in bridge {
+            elements.push(make_element(name)?);
+        }
+        elements.push(convert);
+        elements.push(capsfilter);
+        elements.push(sink.clone().upcast::<gst::Element>());
+        pipeline
+            .add_many(elements.iter())
+            .map_err(|error| format!("cannot assemble decoder pipeline: {error}"))?;
+        gst::Element::link_many(elements.iter())
+            .map_err(|error| format!("cannot link decoder pipeline: {error}"))?;
+        let input_caps = gst::Caps::builder(media_type)
+            .field("stream-format", "byte-stream")
+            .field("alignment", "au")
+            .build();
+        src.set_caps(Some(&input_caps));
+        src.set_format(gst::Format::Time);
+        let bus = pipeline
+            .bus()
+            .ok_or_else(|| "decoder pipeline has no bus".to_string())?;
+        pipeline
+            .set_state(gst::State::Playing)
+            .map_err(|error| format!("cannot start decoder pipeline: {error}"))?;
+        Ok(Self {
+            pipeline,
+            src,
+            sink,
+            bus,
+        })
+    }
+
+    fn push(&self, packet: &EncodedPacket, pts: gst::ClockTime) -> Result<(), String> {
+        let mut buffer = gst::Buffer::with_size(packet.data.len())
+            .map_err(|error| format!("cannot allocate input buffer: {error}"))?;
+        {
+            let Some(buffer) = buffer.get_mut() else {
+                return Err("input buffer is not writable".to_string());
+            };
+            buffer.set_pts(pts);
+            buffer
+                .copy_from_slice(0, &packet.data)
+                .map_err(|unused| format!("cannot fill input buffer ({unused} bytes unused)"))?;
+        }
+        self.src
+            .push_buffer(buffer)
+            .map_err(|error| format!("appsrc rejected the packet: {error}"))?;
+        Ok(())
+    }
+
+    fn try_pull(&self, wait: Duration) -> Option<gst::Sample> {
+        let wait = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        self.sink
+            .try_pull_sample(gst::ClockTime::from_mseconds(wait))
+    }
+
+    fn error(&self) -> Option<String> {
+        while let Some(message) = self
+            .bus
+            .pop_filtered(&[gst::MessageType::Error, gst::MessageType::Eos])
+        {
+            match message.view() {
+                gst::MessageView::Error(error) => {
+                    let debug = error.debug().unwrap_or_default();
+                    return Some(format!("{} ({debug})", error.error()));
+                }
+                gst::MessageView::Eos(_) => return Some("end of stream".to_string()),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn eos(&self) -> Result<(), String> {
+        self.src
+            .end_of_stream()
+            .map(|_| ())
+            .map_err(|error| format!("appsrc rejected EOS: {error}"))
+    }
+}
+
+impl Drop for DecoderPipeline {
+    fn drop(&mut self) {
+        let _ = self.pipeline.set_state(gst::State::Null);
+    }
+}
+
+fn make_element(name: &str) -> Result<gst::Element, String> {
+    let factory = gst::ElementFactory::find(name)
+        .ok_or_else(|| format!("GStreamer element '{name}' is not installed"))?;
+    factory
+        .create()
+        .build()
+        .map_err(|error| format!("cannot create GStreamer element '{name}': {error}"))
+}
+
+fn ensure_gstreamer() -> Result<(), String> {
+    GST.get_or_init(|| gst::init().map_err(|error| format!("cannot initialize GStreamer: {error}")))
+        .clone()
+}
+
+/// Runtime check used by H.265 signaling and the encoder: at least one clean
+/// hardware HEVC decoder must be present. There is no CPU fallback.
+pub(crate) fn hevc_decode_hardware_available() -> bool {
+    ensure_gstreamer().is_ok()
+        && H265_DECODERS
+            .iter()
+            .any(|candidate| gst::ElementFactory::find(candidate.element).is_some())
+}
+
+fn decoder_candidates(codec: &str) -> &'static [DecoderCandidate] {
+    if codec == "h265" {
+        &H265_DECODERS
+    } else {
+        &H264_DECODERS
+    }
+}
+
+fn codec_name(codec: &str) -> &'static str {
+    let codec = codec.trim().to_ascii_lowercase();
+    if codec == "h265" || codec == "hevc" || codec.starts_with("hvc1") || codec.starts_with("hev1")
+    {
+        "h265"
+    } else {
+        "h264"
+    }
+}
+
+fn codec_index(codec: &str) -> Option<usize> {
+    match codec {
+        "h264" => Some(0),
+        "h265" => Some(1),
+        _ => None,
+    }
+}
+
+fn should_try_state(state: &HwState, codec: usize, index: usize) -> bool {
+    if state.failed[codec][index] {
+        return false;
+    }
+    state.chosen[codec].is_none_or(|chosen| index >= chosen)
+}
+
+fn should_try(codec: usize, index: usize) -> bool {
+    HW_STATE
+        .lock()
+        .is_ok_and(|state| should_try_state(&state, codec, index))
+}
+
+fn mark_failed(codec: usize, index: usize) {
+    if let Ok(mut state) = HW_STATE.lock() {
+        state.failed[codec][index] = true;
+    }
+}
+
+fn mark_chosen(codec: usize, index: usize) {
+    if let Ok(mut state) = HW_STATE.lock() {
+        state.chosen[codec] = Some(index);
+    }
+}
+
+fn mark_software_chosen(codec: usize) {
+    if let Ok(mut state) = HW_STATE.lock() {
+        state.chosen[codec] = Some(MAX_DECODERS);
+    }
+}
+
+fn sample_pixels(sample: &gst::Sample) -> Result<(usize, usize, Vec<u8>), String> {
+    let caps = sample
+        .caps()
+        .ok_or_else(|| "decoded sample has no caps".to_string())?;
+    let info = gst_video::VideoInfo::from_caps(caps)
+        .map_err(|error| format!("cannot parse decoded caps: {error}"))?;
+    if info.format() != gst_video::VideoFormat::Rgba {
+        return Err(format!(
+            "decoder produced {:?}, expected RGBA",
+            info.format()
+        ));
+    }
+    let width = usize::try_from(info.width()).unwrap_or(0);
+    let height = usize::try_from(info.height()).unwrap_or(0);
+    if width == 0 || height == 0 || width.saturating_mul(height) > MAX_FRAME_PIXELS {
+        return Err(format!("decoder produced an invalid size {width}x{height}"));
+    }
+    let buffer = sample
+        .buffer_owned()
+        .ok_or_else(|| "decoded sample has no buffer".to_string())?;
+    let frame = gst_video::VideoFrame::from_buffer_readable(buffer, &info)
+        .map_err(|_| "cannot map decoded RGBA frame".to_string())?;
+    let stride = usize::try_from(frame.plane_stride()[0]).unwrap_or(0);
+    let row = width.saturating_mul(4);
+    if stride < row {
+        return Err(format!("decoded stride {stride} is smaller than row {row}"));
+    }
+    let plane = frame
+        .plane_data(0)
+        .map_err(|error| format!("cannot read decoded pixels: {error}"))?;
+    let mut pixels = vec![0u8; row.saturating_mul(height)];
+    for y in 0..height {
+        let source_start = y.saturating_mul(stride);
+        let target_start = y.saturating_mul(row);
+        let Some(source) = plane.get(source_start..source_start.saturating_add(row)) else {
+            return Err("decoded plane ended before the last row".to_string());
+        };
+        let Some(target) = pixels.get_mut(target_start..target_start.saturating_add(row)) else {
+            return Err("decoded target buffer is too small".to_string());
+        };
+        target.copy_from_slice(source);
+    }
+    Ok((width, height, pixels))
+}
+
+fn send_frame(events: &SyncSender<Event>, ctx: &egui::Context, frame: FrameData) {
+    match events.try_send(Event::Frame(frame)) {
+        Ok(()) | Err(TrySendError::Full(_)) => ctx.request_repaint(),
+        Err(TrySendError::Disconnected(_)) => {}
+    }
 }
 
 struct EmitTarget<'a> {
@@ -573,13 +902,10 @@ impl<'a> EmitTarget<'a> {
         }
     }
 
-    fn send(&mut self, frame: ez_ffmpeg::frame_export::VideoFrame, captured_at: Instant) -> bool {
-        let width = frame.width() as usize;
-        let height = frame.height() as usize;
+    fn send(&mut self, width: usize, height: usize, pixels: Vec<u8>, captured_at: Instant) -> bool {
         if width == 0 || height == 0 || width.saturating_mul(height) > MAX_FRAME_PIXELS {
             return false;
         }
-        let pixels = frame.into_vec();
         if pixels.len() != width.saturating_mul(height).saturating_mul(4) {
             return false;
         }
@@ -629,13 +955,18 @@ impl EmitStats {
     }
 
     fn record(&mut self, latency: Duration) {
-        self.emitted += 1;
+        self.emitted = self.emitted.saturating_add(1);
         self.latency_total += latency;
         self.latency_max = self.latency_max.max(latency);
-        self.latency_count += 1;
+        self.latency_count = self.latency_count.saturating_add(1);
     }
 
-    fn maybe_log(&mut self, backend: Backend, source: &StreamSource, stream: StreamContext<'_>) {
+    fn maybe_log(
+        &mut self,
+        candidate: DecoderCandidate,
+        source: &StreamSource,
+        stream: StreamContext<'_>,
+    ) {
         if !self.emitted.is_multiple_of(120) {
             return;
         }
@@ -645,7 +976,7 @@ impl EmitStats {
             "[zcall-video] stream local={} src={}: {} decoded {} frames in {:?} (received {}, latency avg={average:?} max={:?})",
             stream.local,
             stream.src,
-            backend.name(),
+            candidate.kind.label(),
             self.emitted,
             self.progress.elapsed(),
             source.received_count(),
@@ -658,199 +989,18 @@ impl EmitStats {
     }
 }
 
-fn run_software(source: &Arc<StreamSource>, codec: &str, stream: StreamContext<'_>) {
-    let local = stream.local;
-    let src = stream.src;
-    let mut decoder = match SoftwareDecoder::new(codec) {
-        Ok(decoder) => decoder,
-        Err(error) => {
-            crate::zcall_log!(
-                "[zcall-video] stream local={local} src={src}: software {codec} decoder failed: {error}"
-            );
-            return;
-        }
-    };
-    let mut sequence = 0u64;
-    let mut emitted = 0u64;
-    let mut progress = Instant::now();
-    let mut latency_total = Duration::ZERO;
-    let mut latency_max = Duration::ZERO;
-    let mut latency_count = 0u64;
-    while let Some(packet) = source.next_software() {
-        if decoder.needs_keyframe() && !packet.key {
-            continue;
-        }
-        match decoder.decode(&packet.data, packet.key) {
-            Ok(frames) => {
-                for (width, height, pixels) in frames {
-                    sequence = sequence.wrapping_add(1);
-                    let captured_at = packet.captured_at;
-                    let latency = captured_at.elapsed();
-                    send_frame(
-                        stream.events,
-                        stream.ctx,
-                        FrameData {
-                            local,
-                            src,
-                            width,
-                            height,
-                            sequence,
-                            captured_at,
-                            pixels,
-                        },
-                    );
-                    emitted += 1;
-                    latency_total += latency;
-                    latency_max = latency_max.max(latency);
-                    latency_count += 1;
-                    if emitted == 1 {
-                        crate::zcall_log!(
-                            "[zcall-video] stream local={local} src={src}: first software frame {width}x{height} end-to-end {latency:?}"
-                        );
-                    }
-                    if emitted.is_multiple_of(120) {
-                        let average = latency_total
-                            .checked_div(u32::try_from(latency_count.max(1)).unwrap_or(1))
-                            .unwrap_or_default();
-                        crate::zcall_debug!(
-                            "[zcall-video] stream local={local} src={src}: software decoded {emitted} frames in {:?} (received {}, latency avg={average:?} max={latency_max:?})",
-                            progress.elapsed(),
-                            source.received_count()
-                        );
-                        progress = Instant::now();
-                        latency_total = Duration::ZERO;
-                        latency_max = Duration::ZERO;
-                        latency_count = 0;
-                    }
-                }
-            }
-            Err(error) => {
-                crate::zcall_debug!(
-                    "[zcall-video] stream local={local} src={src}: software decode error: {error}"
-                );
-                decoder.mark_needs_keyframe();
-            }
-        }
-    }
-    decoder.flush(stream, &mut sequence);
-}
-
-fn send_frame(events: &SyncSender<Event>, ctx: &egui::Context, frame: FrameData) {
-    match events.try_send(Event::Frame(frame)) {
-        Ok(()) => ctx.request_repaint(),
-        Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {}
-    }
-}
-
-fn codec_name(codec: &str) -> &'static str {
-    let codec = codec.trim().to_ascii_lowercase();
-    if codec == "h264" || codec.starts_with("avc1") || codec.starts_with("avc3") {
-        "h264"
-    } else if codec == "vp8" || codec.starts_with("vp08") {
-        "vp8"
-    } else if codec == "vp9" || codec.starts_with("vp09") {
-        "vp9"
-    } else if codec == "av1" || codec.starts_with("av01") {
-        "av1"
-    } else {
-        "h264"
-    }
-}
-
-fn codec_index(codec: &str) -> Option<usize> {
-    CODEC_KEYS.iter().position(|key| *key == codec)
-}
-
-const fn backend_bit(backend: Backend) -> u8 {
-    match backend {
-        Backend::Vulkan => 1,
-        Backend::Vaapi => 2,
-        Backend::Software => 4,
-    }
-}
-
-const fn backend_rank(backend: Backend) -> u8 {
-    match backend {
-        Backend::Vulkan => 0,
-        Backend::Vaapi => 1,
-        Backend::Software => 2,
-    }
-}
-
-fn should_try_state(state: HwState, index: usize, backend: Backend) -> bool {
-    if state.failed[index] & backend_bit(backend) != 0 {
-        return false;
-    }
-    state.chosen[index].is_none_or(|chosen| backend_rank(backend) >= backend_rank(chosen))
-}
-
-fn should_try(codec: &str, backend: Backend) -> bool {
-    let Some(index) = codec_index(codec) else {
-        return true;
-    };
-    let Ok(state) = HW_STATE.lock() else {
-        return true;
-    };
-    should_try_state(*state, index, backend)
-}
-
-fn mark_failed(codec: &str, backend: Backend) {
-    let Some(index) = codec_index(codec) else {
-        return;
-    };
-    if let Ok(mut state) = HW_STATE.lock() {
-        state.failed[index] |= backend_bit(backend);
-    }
-}
-
-fn mark_chosen(codec: &str, backend: Backend) {
-    let Some(index) = codec_index(codec) else {
-        return;
-    };
-    if let Ok(mut state) = HW_STATE.lock() {
-        state.chosen[index] = Some(backend);
-    }
-}
-
-fn ensure_ffmpeg() -> Result<(), String> {
-    FFMPEG
-        .get_or_init(|| {
-            ffmpeg::init().map_err(|error| format!("cannot initialize FFmpeg: {error}"))
-        })
-        .clone()
-}
-
 struct SoftwareDecoder {
-    decoder: ffmpeg::decoder::Video,
-    scaler: Option<(
-        ffmpeg::format::Pixel,
-        usize,
-        usize,
-        ffmpeg::software::scaling::Context,
-    )>,
-    rgba: ffmpeg::util::frame::Video,
+    decoder: openh264::decoder::Decoder,
     pixels: Vec<u8>,
     needs_keyframe: bool,
 }
 
 impl SoftwareDecoder {
-    fn new(codec: &str) -> Result<Self, String> {
-        ensure_ffmpeg()?;
-        let descriptor = ffmpeg::decoder::find_by_name(codec)
-            .ok_or_else(|| format!("FFmpeg has no {codec} decoder"))?;
-        let mut context = ffmpeg::codec::context::Context::new_with_codec(descriptor);
-        context.set_threading(ffmpeg::codec::threading::Config::count(1));
-        context.set_flags(ffmpeg::codec::Flags::LOW_DELAY);
-        let decoder = context
-            .decoder()
-            .open_as(descriptor)
-            .map_err(|error| format!("cannot open {codec} decoder: {error}"))?
-            .video()
-            .map_err(|error| format!("{codec} is not a video decoder: {error}"))?;
+    fn new() -> Result<Self, String> {
+        let decoder = openh264::decoder::Decoder::new()
+            .map_err(|error| format!("cannot open OpenH264 decoder: {error}"))?;
         Ok(Self {
             decoder,
-            scaler: None,
-            rgba: ffmpeg::util::frame::Video::empty(),
             pixels: Vec::new(),
             needs_keyframe: true,
         })
@@ -864,238 +1014,211 @@ impl SoftwareDecoder {
         self.needs_keyframe = true;
     }
 
-    fn decode(&mut self, data: &[u8], key: bool) -> Result<Vec<(usize, usize, Vec<u8>)>, String> {
-        let packet = ffmpeg::Packet::copy(data);
-        if let Err(error) = self.decoder.send_packet(&packet) {
-            self.needs_keyframe = true;
-            return Err(format!("send packet: {error}"));
-        }
+    fn decode(
+        &mut self,
+        data: &[u8],
+        key: bool,
+    ) -> Result<Option<(usize, usize, Vec<u8>)>, String> {
+        let yuv = self
+            .decoder
+            .decode(data)
+            .map_err(|error| format!("OpenH264 decode failed: {error}"))?;
         if key {
             self.needs_keyframe = false;
         }
-        let mut output = Vec::new();
-        loop {
-            let mut frame = ffmpeg::util::frame::Video::empty();
-            match self.decoder.receive_frame(&mut frame) {
-                Ok(()) => {
-                    if let Some(rgba) = self.convert(&frame)? {
-                        output.push(rgba);
-                    }
-                }
-                Err(ffmpeg::Error::Eof) => break,
-                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => break,
-                Err(error) => return Err(format!("receive frame: {error}")),
-            }
+        let Some(yuv) = yuv else {
+            return Ok(None);
+        };
+        convert_yuv(&yuv, &mut self.pixels).map(Some)
+    }
+
+    fn flush(&mut self) -> Result<Vec<(usize, usize, Vec<u8>)>, String> {
+        let Self {
+            decoder, pixels, ..
+        } = self;
+        let frames = decoder
+            .flush_remaining()
+            .map_err(|error| format!("OpenH264 flush failed: {error}"))?;
+        let mut output = Vec::with_capacity(frames.len());
+        for frame in &frames {
+            output.push(convert_yuv(frame, pixels)?);
         }
         Ok(output)
     }
+}
 
-    fn convert(
-        &mut self,
-        frame: &ffmpeg::util::frame::Video,
-    ) -> Result<Option<(usize, usize, Vec<u8>)>, String> {
-        let width = frame.width() as usize;
-        let height = frame.height() as usize;
-        if width == 0 || height == 0 || width.saturating_mul(height) > MAX_FRAME_PIXELS {
-            return Ok(None);
-        }
-        let format = frame.format();
-        let needs_scaler = self
-            .scaler
-            .as_ref()
-            .is_none_or(|(known, w, h, _)| *known != format || *w != width || *h != height);
-        if needs_scaler {
-            let context = ffmpeg::software::scaling::Context::get(
-                format,
-                width as u32,
-                height as u32,
-                ffmpeg::format::Pixel::RGBA,
-                width as u32,
-                height as u32,
-                ffmpeg::software::scaling::flag::Flags::BILINEAR,
-            )
-            .map_err(|error| format!("cannot create RGBA scaler: {error}"))?;
-            self.scaler = Some((format, width, height, context));
-            self.rgba = ffmpeg::util::frame::Video::empty();
-        }
-        let Some((_, _, _, scaler)) = self.scaler.as_mut() else {
-            return Ok(None);
-        };
-        scaler
-            .run(frame, &mut self.rgba)
-            .map_err(|error| format!("cannot convert frame to RGBA: {error}"))?;
-        let row = width.saturating_mul(4);
-        self.pixels.resize(row.saturating_mul(height), 0);
-        let stride = self.rgba.stride(0);
-        let data = self.rgba.data(0);
-        for y in 0..height {
-            let source_start = y.saturating_mul(stride);
-            let target_start = y.saturating_mul(row);
-            let Some(source) = data.get(source_start..source_start.saturating_add(row)) else {
-                return Ok(None);
-            };
-            let Some(target) = self.pixels.get_mut(target_start..target_start + row) else {
-                return Ok(None);
-            };
-            target.copy_from_slice(source);
-        }
-        Ok(Some((width, height, std::mem::take(&mut self.pixels))))
+fn convert_yuv(
+    yuv: &openh264::decoder::DecodedYUV<'_>,
+    pixels: &mut Vec<u8>,
+) -> Result<(usize, usize, Vec<u8>), String> {
+    let (width, height) = yuv.dimensions();
+    if width == 0 || height == 0 || width.saturating_mul(height) > MAX_FRAME_PIXELS {
+        return Err(format!(
+            "OpenH264 produced an invalid size {width}x{height}"
+        ));
     }
+    pixels.resize(width.saturating_mul(height).saturating_mul(4), 0);
+    yuv.write_rgba8(pixels);
+    Ok((width, height, std::mem::take(pixels)))
+}
 
-    fn flush(&mut self, stream: StreamContext<'_>, sequence: &mut u64) {
-        if self.decoder.send_eof().is_err() {
+fn run_software(source: &Arc<StreamSource>, stream: StreamContext<'_>) {
+    let local = stream.local;
+    let src = stream.src;
+    let mut decoder = match SoftwareDecoder::new() {
+        Ok(decoder) => decoder,
+        Err(error) => {
+            crate::zcall_log!(
+                "[zcall-video] stream local={local} src={src}: software decoder failed: {error}"
+            );
             return;
         }
-        loop {
-            let mut frame = ffmpeg::util::frame::Video::empty();
-            match self.decoder.receive_frame(&mut frame) {
-                Ok(()) => match self.convert(&frame) {
-                    Ok(Some((width, height, pixels))) => {
-                        *sequence = sequence.wrapping_add(1);
-                        send_frame(
-                            stream.events,
-                            stream.ctx,
-                            FrameData {
-                                local: stream.local,
-                                src: stream.src,
-                                width,
-                                height,
-                                sequence: *sequence,
-                                captured_at: Instant::now(),
-                                pixels,
-                            },
+    };
+    let mut target = EmitTarget::new(stream);
+    let mut stats = EmitStats::new();
+    while let NextPacket::Packet(packet) = source.next(SAMPLE_WAIT) {
+        if decoder.needs_keyframe() && !packet.key {
+            continue;
+        }
+        match decoder.decode(&packet.data, packet.key) {
+            Ok(Some((width, height, pixels))) => {
+                let captured_at = packet.captured_at;
+                let latency = captured_at.elapsed();
+                if target.send(width, height, pixels, captured_at) {
+                    stats.record(latency);
+                    if stats.emitted == 1 {
+                        crate::zcall_log!(
+                            "[zcall-video] stream local={local} src={src}: first software frame {width}x{height} end-to-end {latency:?}"
                         );
                     }
-                    Ok(None) => {}
-                    Err(error) => {
-                        crate::zcall_debug!("[zcall-video] flush convert failed: {error}");
+                    if stats.emitted.is_multiple_of(120) {
+                        log_software_stats(&mut stats, source, local, src);
                     }
-                },
-                Err(ffmpeg::Error::Eof) => break,
-                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => break,
-                Err(error) => {
-                    crate::zcall_debug!("[zcall-video] flush receive failed: {error}");
-                    break;
                 }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                crate::zcall_debug!(
+                    "[zcall-video] stream local={local} src={src}: software decode error: {error}"
+                );
+                decoder.mark_needs_keyframe();
             }
         }
     }
+    if let Ok(frames) = decoder.flush() {
+        for (width, height, pixels) in frames {
+            target.send(width, height, pixels, Instant::now());
+        }
+    }
+}
+
+fn log_software_stats(stats: &mut EmitStats, source: &StreamSource, local: bool, src: u32) {
+    let divisor = u32::try_from(stats.latency_count.max(1)).unwrap_or(1);
+    let average = stats.latency_total.checked_div(divisor).unwrap_or_default();
+    crate::zcall_debug!(
+        "[zcall-video] stream local={local} src={src}: software decoded {} frames in {:?} (received {}, latency avg={average:?} max={:?})",
+        stats.emitted,
+        stats.progress.elapsed(),
+        source.received_count(),
+        stats.latency_max
+    );
+    stats.progress = Instant::now();
+    stats.latency_total = Duration::ZERO;
+    stats.latency_max = Duration::ZERO;
+    stats.latency_count = 0;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const H264_SAMPLE: &[u8] = &[
-        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x0a, 0xdd, 0xec, 0x04, 0x40, 0x00, 0x00, 0x03,
-        0x00, 0x40, 0x00, 0x00, 0x0c, 0x83, 0xc4, 0x89, 0xe0, 0x00, 0x00, 0x00, 0x01, 0x68, 0xce,
-        0x0f, 0xc8, 0x00, 0x00, 0x01, 0x06, 0x05, 0xff, 0xff, 0x4d, 0xdc, 0x45, 0xe9, 0xbd, 0xe6,
-        0xd9, 0x48, 0xb7, 0x96, 0x2c, 0xd8, 0x20, 0xd9, 0x23, 0xee, 0xef, 0x78, 0x32, 0x36, 0x34,
-        0x20, 0x2d, 0x20, 0x63, 0x6f, 0x72, 0x65, 0x20, 0x31, 0x36, 0x35, 0x20, 0x72, 0x33, 0x32,
-        0x32, 0x32, 0x20, 0x62, 0x33, 0x35, 0x36, 0x30, 0x35, 0x61, 0x20, 0x2d, 0x20, 0x48, 0x2e,
-        0x32, 0x36, 0x34, 0x2f, 0x4d, 0x50, 0x45, 0x47, 0x2d, 0x34, 0x20, 0x41, 0x56, 0x43, 0x20,
-        0x63, 0x6f, 0x64, 0x65, 0x63, 0x20, 0x2d, 0x20, 0x43, 0x6f, 0x70, 0x79, 0x6c, 0x65, 0x66,
-        0x74, 0x20, 0x32, 0x30, 0x30, 0x33, 0x2d, 0x32, 0x30, 0x32, 0x35, 0x20, 0x2d, 0x20, 0x68,
-        0x74, 0x74, 0x70, 0x3a, 0x2f, 0x2f, 0x77, 0x77, 0x77, 0x2e, 0x76, 0x69, 0x64, 0x65, 0x6f,
-        0x6c, 0x61, 0x6e, 0x2e, 0x6f, 0x72, 0x67, 0x2f, 0x78, 0x32, 0x36, 0x34, 0x2e, 0x68, 0x74,
-        0x6d, 0x6c, 0x20, 0x2d, 0x20, 0x6f, 0x70, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x3a, 0x20, 0x63,
-        0x61, 0x62, 0x61, 0x63, 0x3d, 0x30, 0x20, 0x72, 0x65, 0x66, 0x3d, 0x31, 0x20, 0x64, 0x65,
-        0x62, 0x6c, 0x6f, 0x63, 0x6b, 0x3d, 0x30, 0x3a, 0x30, 0x3a, 0x30, 0x20, 0x61, 0x6e, 0x61,
-        0x6c, 0x79, 0x73, 0x65, 0x3d, 0x30, 0x3a, 0x30, 0x20, 0x6d, 0x65, 0x3d, 0x64, 0x69, 0x61,
-        0x20, 0x73, 0x75, 0x62, 0x6d, 0x65, 0x3d, 0x30, 0x20, 0x70, 0x73, 0x79, 0x3d, 0x31, 0x20,
-        0x70, 0x73, 0x79, 0x5f, 0x72, 0x64, 0x3d, 0x31, 0x2e, 0x30, 0x30, 0x3a, 0x30, 0x2e, 0x30,
-        0x30, 0x20, 0x6d, 0x69, 0x78, 0x65, 0x64, 0x5f, 0x72, 0x65, 0x66, 0x3d, 0x30, 0x20, 0x6d,
-        0x65, 0x5f, 0x72, 0x61, 0x6e, 0x67, 0x65, 0x3d, 0x31, 0x36, 0x20, 0x63, 0x68, 0x72, 0x6f,
-        0x6d, 0x61, 0x5f, 0x6d, 0x65, 0x3d, 0x31, 0x20, 0x74, 0x72, 0x65, 0x6c, 0x6c, 0x69, 0x73,
-        0x3d, 0x30, 0x20, 0x38, 0x78, 0x38, 0x64, 0x63, 0x74, 0x3d, 0x30, 0x20, 0x63, 0x71, 0x6d,
-        0x3d, 0x30, 0x20, 0x64, 0x65, 0x61, 0x64, 0x7a, 0x6f, 0x6e, 0x65, 0x3d, 0x32, 0x31, 0x2c,
-        0x31, 0x31, 0x20, 0x66, 0x61, 0x73, 0x74, 0x5f, 0x70, 0x73, 0x6b, 0x69, 0x70, 0x3d, 0x31,
-        0x20, 0x63, 0x68, 0x72, 0x6f, 0x6d, 0x61, 0x5f, 0x71, 0x70, 0x5f, 0x6f, 0x66, 0x66, 0x73,
-        0x65, 0x74, 0x3d, 0x30, 0x20, 0x74, 0x68, 0x72, 0x65, 0x61, 0x64, 0x73, 0x3d, 0x31, 0x20,
-        0x6c, 0x6f, 0x6f, 0x6b, 0x61, 0x68, 0x65, 0x61, 0x64, 0x5f, 0x74, 0x68, 0x72, 0x65, 0x61,
-        0x64, 0x73, 0x3d, 0x31, 0x20, 0x73, 0x6c, 0x69, 0x63, 0x65, 0x64, 0x5f, 0x74, 0x68, 0x72,
-        0x65, 0x61, 0x64, 0x73, 0x3d, 0x30, 0x20, 0x6e, 0x72, 0x3d, 0x30, 0x20, 0x64, 0x65, 0x63,
-        0x69, 0x6d, 0x61, 0x74, 0x65, 0x3d, 0x31, 0x20, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x6c, 0x61,
-        0x63, 0x65, 0x64, 0x3d, 0x30, 0x20, 0x62, 0x6c, 0x75, 0x72, 0x61, 0x79, 0x5f, 0x63, 0x6f,
-        0x6d, 0x70, 0x61, 0x74, 0x3d, 0x30, 0x20, 0x63, 0x6f, 0x6e, 0x73, 0x74, 0x72, 0x61, 0x69,
-        0x6e, 0x65, 0x64, 0x5f, 0x69, 0x6e, 0x74, 0x72, 0x61, 0x3d, 0x30, 0x20, 0x62, 0x66, 0x72,
-        0x61, 0x6d, 0x65, 0x73, 0x3d, 0x30, 0x20, 0x77, 0x65, 0x69, 0x67, 0x68, 0x74, 0x70, 0x3d,
-        0x30, 0x20, 0x6b, 0x65, 0x79, 0x69, 0x6e, 0x74, 0x3d, 0x31, 0x20, 0x6b, 0x65, 0x79, 0x69,
-        0x6e, 0x74, 0x5f, 0x6d, 0x69, 0x6e, 0x3d, 0x31, 0x20, 0x73, 0x63, 0x65, 0x6e, 0x65, 0x63,
-        0x75, 0x74, 0x3d, 0x30, 0x20, 0x69, 0x6e, 0x74, 0x72, 0x61, 0x5f, 0x72, 0x65, 0x66, 0x72,
-        0x65, 0x73, 0x68, 0x3d, 0x30, 0x20, 0x72, 0x63, 0x3d, 0x63, 0x72, 0x66, 0x20, 0x6d, 0x62,
-        0x74, 0x72, 0x65, 0x65, 0x3d, 0x30, 0x20, 0x63, 0x72, 0x66, 0x3d, 0x32, 0x33, 0x2e, 0x30,
-        0x20, 0x71, 0x63, 0x6f, 0x6d, 0x70, 0x3d, 0x30, 0x2e, 0x36, 0x30, 0x20, 0x71, 0x70, 0x6d,
-        0x69, 0x6e, 0x3d, 0x30, 0x20, 0x71, 0x70, 0x6d, 0x61, 0x78, 0x3d, 0x36, 0x39, 0x20, 0x71,
-        0x70, 0x73, 0x74, 0x65, 0x70, 0x3d, 0x34, 0x20, 0x69, 0x70, 0x5f, 0x72, 0x61, 0x74, 0x69,
-        0x6f, 0x3d, 0x31, 0x2e, 0x34, 0x30, 0x20, 0x61, 0x71, 0x3d, 0x30, 0x00, 0x80, 0x00, 0x00,
-        0x01, 0x65, 0x88, 0x84, 0x3a, 0x11, 0x8a, 0x00, 0x02, 0x31, 0x71, 0xc0, 0x00, 0x43, 0xca,
-        0x38, 0x00, 0x08, 0x05, 0xe0, 0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x0a, 0xdd, 0xec,
-        0x04, 0x40, 0x00, 0x00, 0x03, 0x00, 0x40, 0x00, 0x00, 0x0c, 0x83, 0xc4, 0x89, 0xe0, 0x00,
-        0x00, 0x00, 0x01, 0x68, 0xce, 0x0f, 0xc8, 0x00, 0x00, 0x01, 0x65, 0x88, 0x82, 0x02, 0x28,
-        0x46, 0x28, 0x00, 0x09, 0x7c, 0xc7, 0x00, 0x01, 0x1d, 0xc8, 0xe0, 0x00, 0x20, 0x63, 0x80,
-        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x0a, 0xdd, 0xec, 0x04, 0x40, 0x00, 0x00, 0x03,
-        0x00, 0x40, 0x00, 0x00, 0x0c, 0x83, 0xc4, 0x89, 0xe0, 0x00, 0x00, 0x00, 0x01, 0x68, 0xce,
-        0x0f, 0xc8, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x08, 0xa1, 0x18, 0xa0, 0x00, 0x25, 0xf3,
-        0x1c, 0x00, 0x04, 0x77, 0x23, 0x80, 0x00, 0x81, 0x8e,
-    ];
+    use openh264::encoder::{Encoder, EncoderConfig};
+    use openh264::formats::YUVBuffer;
 
     #[test]
-    fn codec_strings_map_to_ffmpeg_demuxers() {
+    fn codec_strings_map_to_h264_and_h265() {
         assert_eq!(codec_name("avc1.42c01e"), "h264");
         assert_eq!(codec_name("h264"), "h264");
-        assert_eq!(codec_name("vp09.00.10.08"), "vp9");
-        assert_eq!(codec_name("av01.0.04M.08"), "av1");
+        assert_eq!(codec_name("hevc"), "h265");
+        assert_eq!(codec_name("hvc1.1.6.L93.B0"), "h265");
         assert_eq!(codec_name("unknown"), "h264");
     }
 
     #[test]
-    fn fallback_order_is_vulkan_then_vaapi_then_software() {
-        assert_eq!(
-            Backend::ORDER,
-            [Backend::Vulkan, Backend::Vaapi, Backend::Software]
-        );
+    fn decoder_order_is_vulkan_nvidia_vaapi_then_openh264() {
+        assert_eq!(H264_DECODERS[0].element, "vulkanh264dec");
+        assert_eq!(H264_DECODERS[1].element, "nvh264dec");
+        assert_eq!(H264_DECODERS[2].element, "vah264dec");
+        assert_eq!(H264_DECODERS[3].element, "vaapih264dec");
     }
 
     #[test]
-    fn failed_backends_are_skipped_after_the_probe() {
+    fn h265_order_is_hardware_only() {
+        assert_eq!(H265_DECODERS[0].element, "vulkanh265dec");
+        assert_eq!(H265_DECODERS[1].element, "nvh265dec");
+        assert_eq!(H265_DECODERS[2].element, "vah265dec");
+        assert_eq!(H265_DECODERS[3].element, "vaapih265dec");
+    }
+
+    #[test]
+    fn failed_decoders_are_skipped_after_the_probe() {
         let mut state = HwState::new();
-        assert!(should_try_state(state, 0, Backend::Vulkan));
-        state.failed[0] |= backend_bit(Backend::Vulkan);
-        assert!(!should_try_state(state, 0, Backend::Vulkan));
-        assert!(should_try_state(state, 0, Backend::Vaapi));
-        state.chosen[0] = Some(Backend::Vaapi);
-        assert!(!should_try_state(state, 0, Backend::Vulkan));
-        assert!(should_try_state(state, 0, Backend::Vaapi));
-        state.chosen[0] = Some(Backend::Software);
-        assert!(!should_try_state(state, 0, Backend::Vaapi));
-        assert!(should_try_state(state, 0, Backend::Software));
+        assert!(should_try_state(&state, 0, 0));
+        state.failed[0][0] = true;
+        assert!(!should_try_state(&state, 0, 0));
+        assert!(should_try_state(&state, 0, 1));
+        state.chosen[0] = Some(2);
+        assert!(!should_try_state(&state, 0, 0));
+        assert!(!should_try_state(&state, 0, 1));
+        assert!(should_try_state(&state, 0, 2));
+        state.chosen[0] = Some(MAX_DECODERS);
+        assert!(!should_try_state(&state, 0, 3));
     }
 
     #[test]
-    fn source_replays_from_the_first_keyframe_and_seeks() {
+    fn source_replays_from_the_first_access_unit() {
         let source = StreamSource::new();
         source.push(true, &[1, 2, 3]);
         source.push(false, &[4, 5]);
+        let NextPacket::Packet(first) = source.next(Duration::ZERO) else {
+            panic!("first packet must be queued");
+        };
+        assert_eq!(first.data, [1, 2, 3]);
+        let NextPacket::Packet(second) = source.next(Duration::ZERO) else {
+            panic!("second packet must be queued");
+        };
+        assert_eq!(second.data, [4, 5]);
         source.reset_hardware();
-        let mut buf = [0u8; 8];
-        assert_eq!(source.read(&mut buf), 5);
-        assert_eq!(&buf[..5], &[1, 2, 3, 4, 5]);
-        assert_eq!(source.seek(0, 0), 0);
-        assert_eq!(source.read(&mut buf), 5);
+        let NextPacket::Packet(replayed) = source.next(Duration::ZERO) else {
+            panic!("replayed packet must be queued");
+        };
+        assert_eq!(replayed.data, [1, 2, 3]);
         source.commit();
         source.close();
-        assert_eq!(source.read(&mut buf), ffmpeg::ffi::AVERROR_EOF);
+        assert!(matches!(
+            source.next(Duration::ZERO),
+            NextPacket::Packet(_) | NextPacket::Closed
+        ));
     }
 
     #[test]
     fn software_decoder_turns_annex_b_into_rgba() {
-        let mut decoder = SoftwareDecoder::new("h264").expect("open h264 decoder");
-        let frames = decoder.decode(H264_SAMPLE, true).expect("decode sample");
-        assert!(!frames.is_empty(), "the sample must yield a picture");
-        let (width, height, pixels) = &frames[0];
-        assert_eq!((*width, *height), (16, 16));
-        assert_eq!(pixels.len(), 16 * 16 * 4);
+        let mut encoder = Encoder::with_api_config(
+            openh264::OpenH264API::from_source(),
+            EncoderConfig::new().profile(openh264::encoder::Profile::Baseline),
+        )
+        .expect("open OpenH264 encoder");
+        let yuv = YUVBuffer::new(16, 16);
+        let bitstream = encoder.encode(&yuv).expect("encode sample");
+        let mut data = Vec::new();
+        bitstream.write_vec(&mut data);
+        assert!(!data.is_empty(), "the encoder must produce Annex-B data");
+        let mut decoder = SoftwareDecoder::new().expect("open OpenH264 decoder");
+        let frame = decoder
+            .decode(&data, true)
+            .expect("decode sample")
+            .expect("the sample must yield a picture");
+        assert_eq!((frame.0, frame.1), (16, 16));
+        assert_eq!(frame.2.len(), 16 * 16 * 4);
     }
 
     #[test]

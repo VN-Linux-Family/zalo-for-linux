@@ -142,7 +142,7 @@ mod tests {
             let options = native_options(kind, "Zalo Call - Zalo");
             assert_eq!(options.viewport.decorations, Some(true));
             assert_eq!(options.viewport.title.as_deref(), Some("Zalo Call - Zalo"));
-            // The DE decides which buttons to show (GNOME may hide maximize).
+            // The DE decides which buttons to show and may hide maximize.
             assert_eq!(options.viewport.close_button, None);
             assert_eq!(options.viewport.minimize_button, None);
             assert_eq!(options.viewport.maximize_button, None);

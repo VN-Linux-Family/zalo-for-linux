@@ -10,8 +10,9 @@ path = "src/main.rs"
 
 [dependencies]
 bytemuck = "1.25.2"
-ez-ffmpeg = { version = "0.20", default-features = false }
-ffmpeg-next = "9"
+gstreamer = { version = "0.25", default-features = false }
+gstreamer-app = { version = "0.25", default-features = false }
+gstreamer-video = { version = "0.25", default-features = false }
 log = "0.4"
 signal-hook = "0.3.18"
 rusty-opus = "1.2.1"

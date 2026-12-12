@@ -1,20 +1,25 @@
-//! Camera capture backend selection, shared frame conversion, and `OpenH264` encoding.
+//! Camera capture backend selection, shared frame conversion, and video encoding.
 //!
 //! Frames enter as YUYV, are converted to I420 and encoded before crossing the
-//! Rust media/UI boundary. JavaScript receives encoded H.264 only for the
-//! local preview; network transmission stays entirely inside the Rust engine.
+//! Rust media/UI boundary. Encoding prefers clean `GStreamer` hardware elements
+//! and falls back to the BSD `OpenH264` crate. JavaScript receives encoded
+//! H.264 only for the local preview; network transmission stays entirely
+//! inside the Rust engine.
 
 mod pipewire;
 mod portal;
 pub(crate) mod v4l2;
 #[cfg(test)]
-use openh264::encoder::{BitRate, FrameRate, Profile, UsageType};
-use openh264::encoder::{Encoder, EncoderConfig, FrameType};
+use openh264::encoder::{
+    BitRate, Encoder, EncoderConfig, FrameRate, FrameType, Profile, UsageType,
+};
 use openh264::formats::YUVBuffer;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+
+use crate::ui::encoder::{EncoderConfig as VideoEncoderConfig, VideoEncoder};
 
 pub struct EncodedCameraFrame {
     pub data: Vec<u8>,
@@ -35,7 +40,7 @@ pub struct CameraCapture {
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
 pub(super) struct CameraFrameContext {
-    config: EncoderConfig,
+    config: VideoEncoderConfig,
     actual_width: usize,
     actual_height: usize,
     stride: usize,
@@ -46,7 +51,7 @@ pub(super) struct CameraFrameContext {
 #[cfg(target_os = "linux")]
 pub(super) fn encode_camera_frame(
     data: &[u8],
-    encoder: &mut Option<Encoder>,
+    encoder: &mut Option<VideoEncoder>,
     force_keyframe: &AtomicBool,
     context: &CameraFrameContext,
     tx: &std::sync::mpsc::SyncSender<EncodedCameraFrame>,
@@ -55,14 +60,23 @@ pub(super) fn encode_camera_frame(
         *encoder = None;
     }
     if encoder.is_none() {
-        *encoder =
-            match Encoder::with_api_config(openh264::OpenH264API::from_source(), context.config) {
-                Ok(encoder) => Some(encoder),
-                Err(error) => {
-                    crate::zcall_log!("[zcall-camera] OpenH264 reinit: {error}");
-                    return true;
-                }
-            };
+        *encoder = match VideoEncoder::new(context.config) {
+            Ok(encoder) => {
+                crate::zcall_log!(
+                    "[zcall-camera] video encoder ready: {} hardware={}",
+                    match encoder.codec() {
+                        crate::ui::encoder::VideoCodec::H264 => "H.264",
+                        crate::ui::encoder::VideoCodec::H265 => "H.265",
+                    },
+                    encoder.is_hardware()
+                );
+                Some(encoder)
+            }
+            Err(error) => {
+                crate::zcall_log!("[zcall-camera] video encoder init failed: {error}");
+                return true;
+            }
+        };
     }
     let Some(yuv) = yuyv_to_i420(
         data,
@@ -73,30 +87,21 @@ pub(super) fn encode_camera_frame(
         crate::zcall_log!("[zcall-camera] Dropped malformed YUYV frame");
         return true;
     };
-    let Some(encoder) = encoder.as_mut() else {
-        return true;
-    };
-    match encoder.encode(&yuv) {
-        Ok(bitstream) => {
-            let key = matches!(
-                bitstream.frame_type(),
-                FrameType::IDR | FrameType::I | FrameType::IPMixed
-            );
-            let mut encoded_frame_data = Vec::new();
-            bitstream.write_vec(&mut encoded_frame_data);
-            if encoded_frame_data.is_empty() {
-                return true;
-            }
-            let frame = EncodedCameraFrame {
-                data: encoded_frame_data,
-                key,
+    let encoded = encoder.as_mut().map(|encoder| encoder.encode_i420(&yuv));
+    match encoded {
+        Some(Ok(Some(frame))) => {
+            let output = EncodedCameraFrame {
+                data: frame.data,
+                key: frame.key,
                 width: context.frame_width,
                 height: context.frame_height,
             };
-            !matches!(tx.try_send(frame), Err(TrySendError::Disconnected(_)))
+            !matches!(tx.try_send(output), Err(TrySendError::Disconnected(_)))
         }
-        Err(error) => {
-            crate::zcall_log!("[zcall-camera] OpenH264 encode: {error}");
+        Some(Ok(None)) | None => true,
+        Some(Err(error)) => {
+            crate::zcall_log!("[zcall-camera] video encode: {error}");
+            *encoder = None;
             true
         }
     }

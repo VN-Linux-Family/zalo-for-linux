@@ -4,9 +4,7 @@ use super::{
     bgra_to_yuyv, encode_camera_frame, uyvy_to_yuyv, CameraCapture, CameraFrameContext,
     EncodedCameraFrame,
 };
-use openh264::encoder::{
-    BitRate, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile, UsageType,
-};
+use crate::ui::encoder::{EncoderConfig, PixelFormat, VideoEncoder};
 use pipewire_client::{
     client::PipeWireClient,
     format::{VideoFormat, VideoFormatCaps, VideoSizeRange},
@@ -147,14 +145,15 @@ impl CameraCapture {
             fps.clamp(5, 30)
         );
         let context = CameraFrameContext {
-            config: EncoderConfig::new()
-                .bitrate(BitRate::from_bps(bitrate.clamp(80_000, 2_000_000)))
-                .max_frame_rate(FrameRate::from_hz(f32::from(
-                    u8::try_from(fps.clamp(5, 30)).unwrap_or(30),
-                )))
-                .usage_type(UsageType::CameraVideoRealTime)
-                .profile(Profile::Baseline)
-                .intra_frame_period(IntraFramePeriod::from_num_frames(fps.clamp(5, 30) * 2)),
+            config: EncoderConfig {
+                width: usize::try_from(width).unwrap_or(0),
+                height: usize::try_from(height).unwrap_or(0),
+                fps: fps.clamp(5, 30),
+                bitrate: bitrate.clamp(80_000, 2_000_000),
+                high_quality: false,
+                screen: false,
+                format: PixelFormat::I420,
+            },
             actual_width: width as usize,
             actual_height: height as usize,
             stride: width as usize * 2,
@@ -167,7 +166,7 @@ impl CameraCapture {
         let worker_force_keyframe = force_keyframe.clone();
         let finished = Arc::new(AtomicBool::new(false));
         let worker_finished = finished.clone();
-        let (tx, frames) = sync_channel(2);
+        let (tx, frames) = sync_channel(1);
         let worker = spawn_pipewire_camera_worker(PipeWireCameraWorker {
             stream,
             context,
@@ -214,7 +213,7 @@ fn spawn_pipewire_camera_worker(worker: PipeWireCameraWorker) -> Result<JoinHand
     thread::Builder::new()
         .name("zcall-pipewire-camera".into())
         .spawn(move || {
-            let mut encoder: Option<Encoder> = None;
+            let mut encoder: Option<VideoEncoder> = None;
             let mut frame_count = 0u64;
             crate::zcall_log!("[zcall-camera] PipeWire camera worker started");
             while !worker_stop.load(Ordering::Acquire) {

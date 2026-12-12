@@ -23,10 +23,5 @@ libfontconfig1-dev
 libxkbcommon-dev
 libxkbcommon-x11-dev
 libasound2-dev
-libavcodec-dev 
-libavformat-dev 
-libavutil-dev 
-libavfilter-dev
-libavdevice-dev 
-libswscale-dev 
-libswresample-dev
+libgstreamer1.0-dev 
+libgstreamer-plugins-base1.0-dev

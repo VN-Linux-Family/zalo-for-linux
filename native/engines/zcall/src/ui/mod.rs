@@ -13,6 +13,7 @@ mod audio;
 mod channel;
 mod command;
 mod decoder;
+pub mod encoder;
 mod events;
 mod i18n;
 mod layout;

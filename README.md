@@ -45,7 +45,7 @@
 </div>
 <br>
 
-This project is a spinoff of [realdtn2/zalo-linux-2026](https://github.com/DMKha241/zalo-linux-2026). Thanks to the original author **realdtn2** for providing the initial solution. (*We are using a backup repository from [DMKha241](https://github.com/DMKha241) because the original repository has been deleted*)
+This project is a spinoff of [realdtn2/zalo-linux-2026](https://github.com/DMKha241/zalo-linux-2026). Thanks to the original author **realdtn2** for providing the initial solution. (_We are using a backup repository from [DMKha241](https://github.com/DMKha241) because the original repository has been deleted_)
 
 ## ⚡ Quick Start
 
