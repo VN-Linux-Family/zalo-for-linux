@@ -178,6 +178,6 @@ mod tests {
 
     #[test]
     fn rejects_buffers_that_match_neither_rgb_nor_rgba() {
-        assert!(encode_jxl(&[1, 2, 3, 4], 1, 1).is_err());
+        assert!(encode_jxl(&[1, 2], 1, 1).is_err());
     }
 }

@@ -15,6 +15,9 @@ jixel = { version = "0.5.16", default-features = false, features = ["avx", "sse"
 jpeg-encoder = "0.7.1"
 fast_image_resize = "6.2.0"
 
+[dev-dependencies]
+napi = { version = "3", default-features = false, features = ["napi5", "dyn-symbols"] }
+
 [build-dependencies]
 napi-build = "2"
 
