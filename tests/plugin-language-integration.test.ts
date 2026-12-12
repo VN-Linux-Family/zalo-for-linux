@@ -203,65 +203,24 @@
             );
         });
 
-        it('relays locale updates to both ZCall windows without re-rendering the call UI', () => {
+        it('moves the call locale to the native UI without starting a JS call window', () => {
             const main = read('main.ts');
-            const zcall = read('plugins/zcall/index.ts');
-            const window = read('plugins/zcall/window.ts');
-            const incoming = read('plugins/zcall/incoming.ts');
-            const callUi = read('plugins/zcall/ui/call.ts');
-            const incomingUi = read('plugins/zcall/ui/incoming.ts');
-            const callHtml = read('plugins/zcall/ui/call.html');
-            const incomingHtml = read('plugins/zcall/ui/incoming.html');
-            const dictionary = JSON.parse(read('plugins/zcall/ui/locale.json'));
-            assert.equal(dictionary.plugin, 'zcall');
-            assert.ok(dictionary.messages['zcall.mute']);
-            assert.match(main, /zcall\.onLanguageUpdateRequest/);
-            assert.match(zcall, /onLanguageUpdateRequest/);
-            assert.match(window, /zcall-ui-language/);
-            assert.match(incoming, /zcall-ui-language/);
-            assert.match(callUi, /window\.zcallI18n\.apply\(locale\)/);
-            assert.match(callUi, /function render\(\)/);
-            assert.match(
-                callUi,
-                /const tr = \(key, params\) => window\.zcallI18n\.t\(key, params\)/,
-            );
-            assert.doesNotMatch(
-                callUi,
-                /updateLocaleLabels|localizedStatus|localeState|data-locale-key/,
-            );
-            assert.doesNotMatch(callUi, /zcall-ui-language.{0,160}render\(\)/s);
-            assert.match(incomingUi, /window\.zcallI18n\.apply\(locale\)/);
-            assert.match(incomingUi, /function updateIncomingSubtitle\(s\)/);
-            assert.match(incomingUi, /currentIncomingState = s/);
-            assert.doesNotMatch(incomingUi, /updateIncomingLocaleLabels|renderIncoming/);
-            assert.doesNotMatch(incomingUi, /zcall-ui-language.{0,160}renderIncoming\(/s);
-            assert.match(callHtml, /i18n\.js/);
-            assert.match(incomingHtml, /i18n\.js/);
-            for (const source of [callUi, incomingUi]) {
-                for (const match of source.matchAll(/tr\('([^']+)'\)/g)) {
-                    assert.ok(
-                        dictionary.messages['zcall.' + match[1]],
-                        'missing ZCall key: ' + match[1],
-                    );
-                }
-            }
-            for (const html of [callHtml, incomingHtml]) {
-                for (const match of html.matchAll(/data-i18n-key="([^"]+)"/g)) {
-                    assert.ok(
-                        dictionary.messages['zcall.' + match[1]],
-                        'missing ZCall HTML key: ' + match[1],
-                    );
-                }
-            }
+            const nativeI18n = read('native/engines/zcall/src/ui/i18n.rs');
+            const nativeApp = read('native/engines/zcall/src/ui/app/mod.rs');
+            assert.doesNotMatch(main, /require\('\.\/plugins\/zcall'\)/);
+            assert.doesNotMatch(main, /zcall\.(start|stop|onLanguageUpdateRequest)/);
+            assert.doesNotMatch(nativeI18n, /include_str!|serde_json/);
+            assert.match(nativeI18n, /"end" => \("End call", "Kết thúc"\)/);
+            assert.match(nativeI18n, /Locale::En/);
+            assert.match(nativeApp, /Message::Language/);
         });
 
-        it('keeps eight independent, schema-compatible locale JSON dictionaries', () => {
+        it('keeps the feature locale JSON dictionaries schema-compatible', () => {
             for (const [file, plugin] of [
                 ['plugins/tray-menu/locale.json', 'tray-menu'],
                 ['plugins/dev-mode/locale.json', 'dev-mode'],
                 ['plugins/advanced-settings/locale.json', 'advanced-settings'],
                 ['plugins/userscripts/locale.json', 'userscripts'],
-                ['plugins/zcall/ui/locale.json', 'zcall'],
                 ['plugins/recalled-messages/locale.json', 'recalled-messages'],
                 ['plugins/offline/locale.json', 'offline'],
             ]) {
@@ -370,55 +329,6 @@
                 menu.map((item) => item.label),
                 ['Hide Zalo', 'Quit'],
             );
-        });
-    });
-})();
-
-(function testGroup_zcall_ui_i18n_test_js() {
-    const { describe, it } = require('node:test');
-    const assert = require('node:assert/strict');
-    const fs = require('node:fs');
-    const path = require('node:path');
-    const vm = require('node:vm');
-
-    const uiDir = path.join(__dirname, '..', 'plugins', 'zcall', 'ui');
-    const source = fs.readFileSync(path.join(uiDir, 'i18n.js'), 'utf8');
-
-    function loadUiI18n(page) {
-        const html = { lang: '' };
-        const window = { location: { href: new URL(page, 'file://' + uiDir + '/').href } };
-        vm.runInNewContext(source, {
-            window,
-            URL,
-            require,
-            document: { documentElement: html },
-        });
-        return { api: window.zcallI18n, html };
-    }
-
-    describe('ZCall renderer translations', () => {
-        it('loads the plugin dictionary beside the call page, independent of process cwd', () => {
-            const { api, html } = loadUiI18n('call.html');
-            assert.equal(api.getLocale(), 'vi');
-            assert.equal(api.t('end'), 'Kết thúc');
-            assert.equal(api.apply('en'), true);
-            assert.equal(api.getLocale(), 'en');
-            assert.equal(api.t('end'), 'End call');
-            assert.equal(html.lang, 'en');
-        });
-
-        it('loads the same plugin dictionary beside the incoming-call page', () => {
-            const { api } = loadUiI18n('incoming.html');
-            assert.equal(api.t('answer'), 'Trả lời');
-            assert.equal(api.apply('en'), true);
-            assert.equal(api.t('answer'), 'Answer');
-        });
-
-        it('keeps invalid locale updates from changing the active dictionary', () => {
-            const { api } = loadUiI18n('call.html');
-            assert.equal(api.apply('fr'), false);
-            assert.equal(api.getLocale(), 'vi');
-            assert.equal(api.t('end'), 'Kết thúc');
         });
     });
 })();

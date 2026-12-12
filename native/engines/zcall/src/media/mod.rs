@@ -501,16 +501,7 @@ fn pace_playout(loop_start: Instant, write_ok: bool, non_blocking_streak: u32, t
 }
 
 fn ring_ping_interval() -> Duration {
-    let value = std::env::var("ZCALL_PING_MS").ok();
-    ring_ping_interval_from(value.as_deref())
-}
-
-fn ring_ping_interval_from(value: Option<&str>) -> Duration {
-    let millis = value
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| (20..=60_000).contains(value))
-        .unwrap_or(6_000);
-    Duration::from_millis(millis)
+    Duration::from_secs(6)
 }
 
 fn handle_group_share_incoming(
@@ -1627,8 +1618,7 @@ impl AudioTransmitWorker {
                 );
         clip_guard.initialize_device();
         let leveler = MicLeveler::new(Some(resources.tx_far_active.clone()));
-        let mic_gain_enabled =
-            std::env::var("ZCALL_MIC_GAIN").map_or(resources.tx_agc_enabled, |value| value != "0");
+        let mic_gain_enabled = resources.tx_agc_enabled;
         let last_volume_reported = resources.tx_mic_volume.load(Ordering::Relaxed);
         let encoder =
             match OpusEncoder::with_options(SAMPLE_RATE.cast_signed(), 1, resources.tx_opus) {
@@ -2080,8 +2070,7 @@ impl AudioTransmitWorker {
                 (server_opt, p_opt)
             {
                 let ping_pkt = if is_group {
-                    let group_camera_enabled =
-                        !std::env::var("ZCALL_GROUP_CAMERA").is_ok_and(|value| value == "0");
+                    let group_camera_enabled = true;
                     // The camera state is independent of SRTP mode. The
                     // encrypted group path still sends camera RTP; gating
                     // this bit on `group_plain` made the SFU advertise us
@@ -2132,13 +2121,7 @@ impl AudioTransmitWorker {
                                 .iter()
                                 .map(|(uid, quality_id)| GroupVideoQualityRequest {
                                     uid: *uid,
-                                    quality_id: if std::env::var("ZCALL_GROUP_QUALITY")
-                                        .is_ok_and(|value| value == "0")
-                                    {
-                                        0xff
-                                    } else {
-                                        *quality_id
-                                    },
+                                    quality_id: *quality_id,
                                 })
                                 .collect::<Vec<_>>()
                         });
@@ -2577,7 +2560,6 @@ impl ReceiveWorker {
         let ssrc = u32::from_be_bytes([rtp_body[8], rtp_body[9], rtp_body[10], rtp_body[11]]);
         if params_snapshot
             .is_some_and(|params| params.kind == MediaKind::Group && params.uid == ssrc)
-            && !std::env::var("ZCALL_CAM_LOOPBACK").is_ok_and(|value| value == "1")
         {
             return true;
         }
@@ -2588,8 +2570,7 @@ impl ReceiveWorker {
             .and_then(|peer| peer.as_ref().map(|peer| peer.uid));
         let is_local_share = local_share_uid == Some(ssrc);
         let is_share = is_local_share || self.rx_remote_share_uid.load(Ordering::Acquire) == ssrc;
-        if is_local_share && !std::env::var("ZCALL_SHARE_LOOPBACK").is_ok_and(|value| value == "1")
-        {
+        if is_local_share {
             return true;
         }
         let marker = (rtp_body[1] & 0x80) != 0;
@@ -3531,12 +3512,6 @@ impl ReceiveWorker {
         } else {
             self.group_rx_audio_bad = self.group_rx_audio_bad.saturating_add(1);
             if !self.audio_auth.failed_reported {
-                if std::env::var("ZCALL_GROUP_AUTH_DUMP").is_ok_and(|value| value == "1") {
-                    crate::zcall_trace!(
-                        "[zcall-media] group-audio-auth-failed packet={}",
-                        crate::logging::redact_bytes(rtp_body)
-                    );
-                }
                 let fallback_probe = self
                     .rx_fallback_keys
                     .lock()
@@ -4012,13 +3987,6 @@ impl ReceiveWorker {
         self.group_rx_video_bad = self.group_rx_video_bad.saturating_add(1);
         if self.video_auth.failed_reported {
             return;
-        }
-        // Opt-in, one-packet marker for diagnosing SFU-side SRTP/header mutation.
-        if std::env::var("ZCALL_GROUP_AUTH_DUMP").is_ok_and(|value| value == "1") {
-            crate::zcall_trace!(
-                "[zcall-media] group-video-auth-failed packet={}",
-                crate::logging::redact_bytes(rtp_body)
-            );
         }
         let header_len = parse_rtp_header_len(rtp_body).unwrap_or(0);
         let auth_probe = self
@@ -4925,7 +4893,7 @@ impl ZrtcMediaBackend {
         }
 
         self.configure_group_srtp_keys(&params, group_key)?;
-        let (layouts, forced) = Self::group_init_layouts()?;
+        let layouts = Self::group_init_layouts();
         let expected_cmd = if params.role == MediaRole::Caller {
             crate::protocol::zrtp::commands::INIT_CALL_CALLER
         } else {
@@ -4944,7 +4912,7 @@ impl ZrtcMediaBackend {
                     .map(|(address, media_token, _)| (*address, *media_token))
                     .collect();
                 *self.params.lock().map_err(|e| e.to_string())? = Some(params);
-                if forced.is_none() {
+                {
                     Self::save_group_init_layout(layout);
                 }
                 crate::zcall_log!(
@@ -5077,35 +5045,26 @@ impl ZrtcMediaBackend {
         Ok(())
     }
 
-    fn group_init_layouts() -> Result<(Vec<GroupInitLayout>, Option<String>), String> {
-        let forced = std::env::var("ZCALL_GROUP_INIT_LAYOUT").ok();
+    fn group_init_layouts() -> Vec<GroupInitLayout> {
         let mut layouts = Vec::new();
-        if let Some(value) = forced.as_deref() {
-            let layout = GroupInitLayout::parse(value)
-                .ok_or_else(|| format!("unknown ZCALL_GROUP_INIT_LAYOUT: {value}"))?;
+        let saved = crate::logging::dir()
+            .map(|directory| directory.join("group-init-layout"))
+            .and_then(|path| std::fs::read_to_string(path).ok());
+        if let Some(layout) = saved.as_deref().and_then(GroupInitLayout::parse) {
             layouts.push(layout);
-        } else {
-            let saved = std::env::var("ZCALL_LOG_DIR")
-                .ok()
-                .map(|directory| std::path::PathBuf::from(directory).join("group-init-layout"))
-                .and_then(|path| std::fs::read_to_string(path).ok());
-            if let Some(layout) = saved.as_deref().and_then(GroupInitLayout::parse) {
+        }
+        for layout in GroupInitLayout::ALL {
+            if !layouts.contains(&layout) {
                 layouts.push(layout);
             }
-            for layout in GroupInitLayout::ALL {
-                if !layouts.contains(&layout) {
-                    layouts.push(layout);
-                }
-            }
         }
-        Ok((layouts, forced))
+        layouts
     }
 
     fn save_group_init_layout(layout: GroupInitLayout) {
-        if let Ok(directory) = std::env::var("ZCALL_LOG_DIR") {
-            let path = std::path::PathBuf::from(directory);
-            let _ = std::fs::create_dir_all(&path);
-            let _ = std::fs::write(path.join("group-init-layout"), layout.name());
+        if let Some(directory) = crate::logging::dir() {
+            let _ = std::fs::create_dir_all(directory);
+            let _ = std::fs::write(directory.join("group-init-layout"), layout.name());
         }
     }
 
@@ -5594,8 +5553,7 @@ impl ZrtcMediaBackend {
                     // The group SFU expects its dedicated ZaviPing control
                     // message immediately after InitZRTP. The legacy
                     // _sendPing() never used the one-to-one PING command here.
-                    let camera_enabled =
-                        !std::env::var("ZCALL_GROUP_CAMERA").is_ok_and(|value| value == "0");
+                    let camera_enabled = true;
                     let video_on = group_camera_advertised(params.video_enabled, camera_enabled);
                     let seq = next_group_control_sequence(&self.group_control_seq);
                     build_zavi_ping_packet(params.uid, token, seq, &params.sess_id, video_on)
@@ -5901,9 +5859,7 @@ impl ZrtcMediaBackend {
             .ok_or("no selected media relay")?;
         let keys_guard = self.keys.lock().map_err(|e| e.to_string())?;
         let keys = keys_guard.as_ref();
-        let group_plain = params.kind == MediaKind::Group
-            && keys.is_none()
-            && !std::env::var("ZCALL_GROUP_CAMERA").is_ok_and(|value| value == "0");
+        let group_plain = params.kind == MediaKind::Group && keys.is_none();
         if keys.is_none() && !group_plain {
             if key {
                 media_debug("video keyframe dropped: SRTP keys are not ready");
@@ -6037,8 +5993,7 @@ impl ZrtcMediaBackend {
         let Some((server, token)) = *self.selected_server.lock().map_err(|e| e.to_string())? else {
             return Ok(());
         };
-        let group_camera_enabled =
-            !std::env::var("ZCALL_GROUP_CAMERA").is_ok_and(|value| value == "0");
+        let group_camera_enabled = true;
         let ping_video_on = group_camera_advertised(params.video_enabled, group_camera_enabled);
         let seq = next_group_control_sequence(&self.group_control_seq);
         let packet = build_zavi_ping_packet(params.uid, token, seq, &params.sess_id, ping_video_on);
@@ -6103,18 +6058,7 @@ impl ZrtcMediaBackend {
             .get(&uid)
             .copied()
             .unwrap_or(0);
-        let quality_id = if std::env::var("ZCALL_GROUP_QUALITY").is_ok_and(|value| value == "0") {
-            0xff
-        } else if std::env::var("ZCALL_SHARE_LOOPBACK").is_ok_and(|value| value == "1")
-            && self
-                .share_peer
-                .lock()
-                .ok()
-                .and_then(|peer| peer.as_ref().map(|peer| peer.uid))
-                == Some(uid)
-        {
-            0
-        } else {
+        let quality_id = {
             self.group_video_plan
                 .lock()
                 .map_err(|e| e.to_string())?
@@ -6163,9 +6107,6 @@ impl ZrtcMediaBackend {
         let (peer, active) = self.build_group_share_peer(&socket, server, share_uid, &params)?;
         *self.share_peer.lock().map_err(|e| e.to_string())? = Some(peer);
         self.spawn_group_share_worker(&socket, init, active)?;
-        if std::env::var("ZCALL_SHARE_LOOPBACK").is_ok_and(|value| value == "1") {
-            let _ = self.request_group_video(share_uid);
-        }
         Ok(())
     }
 

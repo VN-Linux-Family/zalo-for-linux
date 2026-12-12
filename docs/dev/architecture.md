@@ -60,7 +60,6 @@ zalo-for-linux/
 │   ├── userscripts        # Userscript storage, injection and editor
 │   ├── window-state       # Check the window state for avoid disappearing window
 │   ├── zadark             # Dark mode, privacy features, and additional functionality extension
-│   └── zcall              # Engine launcher, call window (window.js + ui/call.*) and incoming notice (incoming.js + ui/incoming.*), laid out as Zalo for macOS
 ├── scripts
 │   ├── build.js
 │   ├── build-stage2.sh

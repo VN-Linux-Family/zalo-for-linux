@@ -5,16 +5,48 @@
     <img src="../../assets/icon.svg" alt="Logo" width="80" height="80">
   </a>
 
-<h2 align="center">Zalo for Linux 🐧</h2>
+<h2 align="center">Zalo for Linux</h2>
+
+<p align="center">
+    <b>Bản port Zalo desktop không chính thức, do cộng đồng phát triển, chỉ dành cho Linux. Ứng dụng được đóng gói lại từ bản Zalo chính thức cho macOS thành một file AppImage tiêu chuẩn, có tích hợp sẵn ZaDark.</b>
+    <br>
+    <br>
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/releases">
+      <img src="https://img.shields.io/github/v/release/VN-Linux-Family/zalo-for-linux?style=flat&color=success" alt="Release">
+    </a>
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/blob/main/LICENSE">
+      <img src="https://img.shields.io/github/license/VN-Linux-Family/zalo-for-linux?style=flat&color=blue" alt="License">
+    </a>
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/actions/workflows/build.yml">
+      <img src="https://github.com/VN-Linux-Family/zalo-for-linux/actions/workflows/build.yml/badge.svg" alt="Build Status">
+    </a>
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/stargazers">
+      <img src="https://img.shields.io/github/stars/VN-Linux-Family/zalo-for-linux?style=flat&color=yellow" alt="Stars">
+    </a>
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/network/members">
+      <img src="https://img.shields.io/github/forks/VN-Linux-Family/zalo-for-linux?style=flat&color=orange" alt="Forks">
+    </a>
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/issues">
+      <img src="https://img.shields.io/github/issues/VN-Linux-Family/zalo-for-linux?style=flat&color=red" alt="Issues">
+    </a>
+    <a href="#contributors-">
+      <img src="https://img.shields.io/github/all-contributors/VN-Linux-Family/zalo-for-linux?color=ee8449&style=flat-square" alt="All Contributors">
+    </a>
+  </p>
+
+<p align="center">
+    <a href="#-b%E1%BA%AFt-%C4%91%E1%BA%A7u-nhanh"><strong>Bắt đầu nhanh »</strong></a>
+    <br />
+    <br />
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/issues/new?template=bug_report.yml">Báo lỗi</a>
+    ·
+    <a href="https://github.com/VN-Linux-Family/zalo-for-linux/issues/new?template=feature_request.yml">Yêu cầu tính năng</a>
+  </p>
 </div>
+<br>
 
-[![Build Status](https://github.com/VN-Linux-Family/zalo-for-linux/actions/workflows/build.yml/badge.svg)](https://github.com/VN-Linux-Family/zalo-for-linux/actions/workflows/build.yml)
 
-[![All Contributors](https://img.shields.io/github/all-contributors/VN-Linux-Family/zalo-for-linux?color=ee8449&style=flat-square)](#contributors)
-
-Bản port Zalo desktop không chính thức, do cộng đồng phát triển, **chỉ dành cho Linux**. Ứng dụng được đóng gói lại từ bản Zalo chính thức cho macOS thành một file AppImage tiêu chuẩn, có tích hợp sẵn ZaDark.
-
-Cảm ơn **realdtn2** đã đưa ra giải pháp: [realdtn2/zalo-linux-2026](https://github.com/DMKha241/zalo-linux-2026) (repo gốc đã bị xóa/ẩn, chúng mình đang dùng một repo dự phòng từ [DMKha241](https://github.com/DMKha241)).
+Dự án này là một bản fork độc lập từ [realdtn2/zalo-linux-2026](https://github.com/DMKha241/zalo-linux-2026). Cảm ơn tác giả **realdtn2** đã đặt nền móng cho giải pháp này. (*Chúng mình đang dẫn link tới một repo dự phòng từ [DMKha241](https://github.com/DMKha241) vì repo gốc đã bị xoá*)
 
 ## ⚡ Bắt đầu nhanh
 

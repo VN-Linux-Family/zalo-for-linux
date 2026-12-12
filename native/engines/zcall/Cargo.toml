@@ -10,6 +10,9 @@ path = "src/main.rs"
 
 [dependencies]
 bytemuck = "1.25.2"
+ez-ffmpeg = { version = "0.20", default-features = false }
+ffmpeg-next = "9"
+log = "0.4"
 signal-hook = "0.3.18"
 rusty-opus = "1.2.1"
 sonora = "0.3.0"
@@ -23,14 +26,25 @@ cbc = { version = "0.1", features = ["alloc"] }
 hex = "0.4"
 openh264 = "0.9.10"
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast", "camera"] }
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["rt", "time", "net", "io-util", "sync"] }
 futures-util = { version = "0.3", features = ["io"] }
 pulseaudio = "0.3.2"
 
 v4l = "0.14"
 
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "wayland", "x11"] }
+winit = { version = "0.30.13", default-features = false, features = ["wayland-csd-adwaita"] }
+egui = { version = "0.38.0", default-features = false }
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3", "wav"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+resvg = { version = "0.48.1", default-features = false }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+
 x11rb = { version = "0.13", default-features = false, features = ["composite", "shm", "xfixes"] }
 
+[dev-dependencies]
+bytecount = "0.6"
 
 [lints]
 workspace = true

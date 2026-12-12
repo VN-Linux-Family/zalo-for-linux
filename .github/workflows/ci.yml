@@ -39,7 +39,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config python3 libclang-dev libspa-0.2-dev libxcb1-dev libegl-dev libgles-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev
+          sudo apt-get install -y --no-install-recommends pkg-config python3 libclang-dev libspa-0.2-dev libxcb1-dev libegl-dev libgles-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libasound2-dev libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libavdevice-dev libswscale-dev libswresample-dev
 
       - name: Cache Cargo registry and build artifacts
         uses: actions/cache@v6
@@ -65,6 +65,9 @@ jobs:
 
       - name: Check formatting
         run: npm run format:check
+        
+      - name: Check dependency licenses
+        uses: EmbarkStudios/cargo-deny-action@v1
 
       - name: Run Clippy lints
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings

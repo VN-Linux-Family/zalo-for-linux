@@ -39,8 +39,8 @@ Thumbs.db
 *.tar.gz
 
 # Extracted app (contains Zalo's proprietary code)
-app/
-temp/
+/app/
+/temp/
 
 # OS generated files
 .DS_Store?
