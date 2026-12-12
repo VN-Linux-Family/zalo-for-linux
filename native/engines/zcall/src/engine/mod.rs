@@ -6091,10 +6091,12 @@ impl EngineCore {
                 Self::log(&format!("could not persist call options: {error}"));
             } else {
                 let current = crate::devices::load_prefs();
-                let camera_backend_changed =
-                    self.observed_camera_backend != Some(current.camera_backend);
+                let camera_backend_changed = backend_preference_changed(
+                    self.observed_camera_backend,
+                    current.camera_backend,
+                );
                 let audio_backend_changed =
-                    self.observed_audio_backend != Some(current.audio_backend);
+                    backend_preference_changed(self.observed_audio_backend, current.audio_backend);
                 self.observed_camera_backend = Some(current.camera_backend);
                 self.observed_audio_backend = Some(current.audio_backend);
                 let call_active = self.call.is_some() || self.group.is_some();
@@ -6116,11 +6118,15 @@ impl EngineCore {
                                     .name("zcall-audio-backend-probe".into())
                                     .spawn(move || {
                                         use crate::audio::backend::{AudioPlayer, AudioRecorder};
-                                        let capture = AudioRecorder::new((!microphone.is_empty()).then_some(microphone.as_str()));
-                                        let playback = AudioPlayer::new((!speaker.is_empty()).then_some(speaker.as_str()));
+                                        // Close the capture stream before opening playback.
+                                        // Nothing reads it here, so this helper never answers
+                                        // WirePlumber's set_param on its node. PipeWire stops
+                                        // reading WirePlumber until it does, and a Pulse playback
+                                        // stream then waits for a session manager that cannot run.
+                                        let capture = AudioRecorder::new((!microphone.is_empty()).then_some(microphone.as_str())).map(drop);
+                                        let playback = AudioPlayer::new((!speaker.is_empty()).then_some(speaker.as_str())).map(drop);
                                         match (capture, playback) {
-                                            (Ok(capture), Ok(playback)) => {
-                                                drop((capture, playback));
+                                            (Ok(()), Ok(())) => {
                                                 crate::zcall_log!("[zcall-engine] selected audio backend initialized successfully");
                                             }
                                             (capture, playback) => {
@@ -7229,6 +7235,15 @@ impl EngineCore {
     fn log(message: &str) {
         crate::zcall_log!("[zcall-engine] {message}");
     }
+}
+
+/// Whether an `advancedOptions` frame changed a saved backend preference.
+///
+/// The first frame after start only records the preference: Zalo sends it with
+/// every init, so treating it as a change probed the audio devices at each
+/// launch, outside any call.
+fn backend_preference_changed<T: Copy + PartialEq>(observed: Option<T>, current: T) -> bool {
+    observed.is_some_and(|observed| observed != current)
 }
 
 fn deep_number_at(value: &Value, key: &str) -> Option<i64> {
