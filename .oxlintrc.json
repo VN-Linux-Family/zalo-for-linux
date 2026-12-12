@@ -1,0 +1,31 @@
+{
+    "$schema": "./node_modules/oxlint/configuration_schema.json",
+    "env": { "es2024": true, "node": true, "commonjs": true, "browser": true },
+    "categories": { "correctness": "error" },
+    "rules": {
+        "no-unused-vars": [
+            "error",
+            {
+                "argsIgnorePattern": "^_",
+                "caughtErrorsIgnorePattern": "^_",
+                "varsIgnorePattern": "^_"
+            }
+        ],
+        "no-useless-escape": "error",
+        "no-unsafe-finally": "error",
+        "unicorn/no-new-array": "error",
+        "unicorn/no-useless-spread": "error",
+        "unicorn/no-useless-fallback-in-spread": "error",
+        "unicorn/prefer-string-starts-ends-with": "error"
+    },
+    "ignorePatterns": [
+        "build/**",
+        "app/**",
+        "dist/**",
+        "temp/**",
+        "vendor/**",
+        "target/**",
+        "**/target/**",
+        "node_modules/**"
+    ]
+}

@@ -34,6 +34,10 @@
       "vi": "Dừng chia sẻ màn hình",
       "en": "Stop screen sharing"
     },
+    "zcall.screenFailed": {
+      "vi": "Không thể chia sẻ màn hình",
+      "en": "Screen sharing failed"
+    },
     "zcall.end": {
       "vi": "Kết thúc",
       "en": "End call"
@@ -113,6 +117,34 @@
     "zcall.declined": {
       "vi": "Từ chối",
       "en": "Declined"
+    },
+    "zcall.notPickup": {
+      "vi": "Không nhấc máy",
+      "en": "No answer"
+    },
+    "zcall.notRingring": {
+      "vi": "Không đổ chuông được",
+      "en": "Could not ring"
+    },
+    "zcall.disconnected": {
+      "vi": "Mất kết nối với bộ gọi điện",
+      "en": "Disconnected from the calling service"
+    },
+    "zcall.addMember": {
+      "vi": "Thêm thành viên",
+      "en": "Add participant"
+    },
+    "zcall.muteMember": {
+      "vi": "Tắt tiếng thành viên",
+      "en": "Mute participant"
+    },
+    "zcall.unmuteMember": {
+      "vi": "Bật tiếng thành viên",
+      "en": "Unmute participant"
+    },
+    "zcall.removeMember": {
+      "vi": "Mời ra khỏi cuộc gọi",
+      "en": "Remove from call"
     },
     "zcall.chooseMic": {
       "vi": "Chọn micro",
@@ -202,10 +234,6 @@
       "vi": "Chọn micro và loa",
       "en": "Choose microphone and speaker"
     },
-    "zcall.disconnected": {
-      "vi": "Mất kết nối với bộ gọi điện",
-      "en": "Disconnected from the calling service"
-    },
     "zcall.missingPackages": {
       "vi": "Gọi điện cần thêm gói hệ thống. Cài bằng:",
       "en": "Calling requires additional system packages. Install with:"
@@ -247,8 +275,8 @@
       "en": "Could not connect to the server"
     },
     "zcall.groupUnsupported": {
-      "vi": "Gọi nhóm chưa được hỗ trợ trên Linux",
-      "en": "Group calls are not supported on Linux"
+      "vi": "Cuộc gọi nhóm không tương thích",
+      "en": "This group call is not compatible"
     },
     "zcall.groupCallIgnored": {
       "vi": "Đã bỏ qua cuộc gọi nhóm",
@@ -325,6 +353,50 @@
     "zcall.unknownCaller": {
       "vi": "Ai đó",
       "en": "Someone"
+    },
+    "zcall.reconnecting": {
+      "vi": "Zalo đang kết nối lại…",
+      "en": "Zalo is reconnecting…"
+    },
+    "zcall.recipientBusy": {
+      "vi": "Người nhận đang bận",
+      "en": "Recipient is busy"
+    },
+    "zcall.memberDisconnected": {
+      "vi": "Mất kết nối",
+      "en": "Disconnected"
+    },
+    "zcall.cameraLost": {
+      "vi": "Mất kết nối camera hiện tại",
+      "en": "Connection to the current camera is lost"
+    },
+    "zcall.cameraConnected": {
+      "vi": "Camera đã sẵn sàng",
+      "en": "Camera is ready"
+    },
+    "zcall.switchingConnection": {
+      "vi": "Đang chuyển kết nối mạng...",
+      "en": "Switching internet connection..."
+    },
+    "zcall.unstableConnection": {
+      "vi": "Kết nối không ổn định",
+      "en": "Your connection is unstable"
+    },
+    "zcall.poorConnection": {
+      "vi": "Cuộc gọi kết thúc do kết nối kém",
+      "en": "Call ended due to poor connection"
+    },
+    "zcall.groupFull": {
+      "vi": "Phòng đã đủ người",
+      "en": "The room is full"
+    },
+    "zcall.stopShare": {
+      "vi": "Dừng chia sẻ màn hình",
+      "en": "Stop screen sharing"
+    },
+    "zcall.groupShareStopped": {
+      "vi": "Đã dừng chia sẻ màn hình",
+      "en": "Screen sharing stopped"
     }
   }
 }

@@ -18,20 +18,22 @@ native/
 │   └── zwalker/              # Dọn rác bộ nhớ đệm thư mục media (Rust)
 └── engines/                  # Các hệ thống con độc lập
     ├── zcall/                # Engine gọi điện thoại (báo hiệu, ZRTP/SRTP & Rust audio)
+    ├── zcap/                 # Helper chụp màn hình (chụp, overlay, chú thích & clipboard)
     └── zocr/                 # Daemon nhận diện chữ OCR & ONNX runtime (Rust)
 ```
 
-## Biên dịch Native Addons
+## Biên dịch Native Addons và Engine
 
-Tất cả các native addon trong `addons/` đều có thể biên dịch bằng công cụ hợp nhất:
+Tất cả native addon trong `addons/` và engine độc lập trong `engines/` đều có thể biên dịch bằng công cụ hợp nhất:
 
 ```bash
-# Biên dịch addon C++ hoặc Rust bất kỳ:
+# Biên dịch addon/engine C++ hoặc Rust bất kỳ:
 node native/builder.js native/addons/<tên-addon>
+node native/builder.js native/engines/<tên-engine>
 
 # Ví dụ:
 node native/builder.js native/addons/db-cross-v4
-node native/builder.js native/addons/zwalker
+node native/builder.js native/engines/zocr
 ```
 
 Công cụ tự động nhận diện toolchain (`binding.gyp` cho C++ node-gyp, `Cargo.toml` cho Rust) và xuất file nhị phân `.node`.

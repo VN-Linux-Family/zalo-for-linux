@@ -233,6 +233,26 @@
     "advanced-settings.errorDevModeValue": {
       "vi": "Giá trị dev mode không hợp lệ.",
       "en": "Invalid Developer Mode value."
+    },
+    "advanced-settings.mediaBackendsTitle": {
+      "vi": "Backend cuộc gọi",
+      "en": "Call backends"
+    },
+    "advanced-settings.cameraBackend": {
+      "vi": "Backend camera",
+      "en": "Camera backend"
+    },
+    "advanced-settings.audioBackend": {
+      "vi": "Backend âm thanh",
+      "en": "Audio backend"
+    },
+    "advanced-settings.backendAuto": {
+      "vi": "Tự động (Auto)",
+      "en": "Automatic (Auto)"
+    },
+    "advanced-settings.audioPipewireExperimental": {
+      "vi": "PipeWire (thử nghiệm)",
+      "en": "PipeWire (experimental)"
     }
   }
 }

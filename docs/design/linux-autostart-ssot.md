@@ -1,10 +1,10 @@
 ---
-title: "Linux autostart OS SSOT and environment-scoped launcher"
-docType: "feature-workflow"
-status: "approved"
-date: "2026-11-24"
-author: "ngxccc"
-version: "1.0.0"
+title: 'Linux autostart OS SSOT and environment-scoped launcher'
+docType: 'feature-workflow'
+status: 'approved'
+date: '2026-11-24'
+author: 'ngxccc'
+version: '1.0.0'
 ---
 
 # Linux autostart: OS state as source of truth and separate Flatpak and Host launchers
@@ -64,9 +64,9 @@ flowchart TD
 ### Changes in `scripts/patches/patch-auto-launch.js`
 
 - `DBUS_LAUNCHER_HELPER` defines `__zaloWrapLinuxLauncher`:
-  - `isEnabled()` queries `PermissionStore.GetPermission` in Flatpak when `n` is `true`, and calls `r.isEnabled()` on Host.
-  - `enable()` calls `PermissionStore.SetPermission` with `['yes']` and `RequestBackground` with `autostart: true` in Flatpak, throwing an error if Portal fails. On Host, it calls `r.enable()` directly without calling Portal.
-  - `disable()` calls `RequestBackground` with `autostart: false` and `PermissionStore.SetPermission` with `['no']` in Flatpak. On Host, it calls `r.disable()` and deletes any leftover `basename(APPIMAGE).desktop` file.
+    - `isEnabled()` queries `PermissionStore.GetPermission` in Flatpak when `n` is `true`, and calls `r.isEnabled()` on Host.
+    - `enable()` calls `PermissionStore.SetPermission` with `['yes']` and `RequestBackground` with `autostart: true` in Flatpak, throwing an error if Portal fails. On Host, it calls `r.enable()` directly without calling Portal.
+    - `disable()` calls `RequestBackground` with `autostart: false` and `PermissionStore.SetPermission` with `['no']` in Flatpak. On Host, it calls `r.disable()` and deletes any leftover `basename(APPIMAGE).desktop` file.
 - `LAUNCHER_OPTIONS_PATCHED`, `COMPACT_LAUNCHER_OPTIONS_PATCHED`, and the AST path set `e.name = "zalo"`, `e.path = process.env.APPIMAGE || i.getPath("exe")`, and `e.isHidden = !0` on `linux`.
 - The startup sync patch in `app/main-dist/main.js` and `app/main-dist/compact-app.js` stops `configureLauncher` from calling `enable()` on startup when the OS entry is missing. If `appConfig` was `true` while the OS entry is missing, it sets `appConfig` to `false`.
 
@@ -105,12 +105,12 @@ sequenceDiagram
 
 ### State table
 
-| Initial OS state | `appConfig.autolaunch` | Action | New OS state | New `appConfig.autolaunch` |
-| :--- | :--- | :--- | :--- | :--- |
-| Missing | `undefined` on fresh install | App starts | Missing | `false` or `undefined` without writing |
-| Enabled via `zalo.desktop` | `true` | User deletes `.desktop` file and restarts | Missing | Synced to `false`, not recreated |
-| Missing | `false` | User turns ON in Settings | Enabled via `zalo.desktop` or Portal | `true` |
-| Enabled | `true` | User turns OFF in Settings | Missing, old files deleted or Portal `false` | `false` |
+| Initial OS state           | `appConfig.autolaunch`       | Action                                    | New OS state                                 | New `appConfig.autolaunch`             |
+| :------------------------- | :--------------------------- | :---------------------------------------- | :------------------------------------------- | :------------------------------------- |
+| Missing                    | `undefined` on fresh install | App starts                                | Missing                                      | `false` or `undefined` without writing |
+| Enabled via `zalo.desktop` | `true`                       | User deletes `.desktop` file and restarts | Missing                                      | Synced to `false`, not recreated       |
+| Missing                    | `false`                      | User turns ON in Settings                 | Enabled via `zalo.desktop` or Portal         | `true`                                 |
+| Enabled                    | `true`                       | User turns OFF in Settings                | Missing, old files deleted or Portal `false` | `false`                                |
 
 ---
 
@@ -127,9 +127,9 @@ sequenceDiagram
 
 ## Invariants and tests
 
-| ID | Rule | Verification |
-| :--- | :--- | :--- |
-| `INV-1` | Startup MUST NOT call `enable()` or create `~/.config/autostart/*.desktop` when the OS autostart entry is missing. | Unit test on patched `main.js` and `compact-app.js` startup sync |
-| `INV-2` | When `FLATPAK_ID` or `/.flatpak-info` exists, `enable()` and `disable()` MUST NOT call `r.enable()` or `r.disable()`. | Unit test mocking `fs.existsSync`, `env.FLATPAK_ID`, and `child_process.execFile` |
+| ID      | Rule                                                                                                                                   | Verification                                                                              |
+| :------ | :------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------- |
+| `INV-1` | Startup MUST NOT call `enable()` or create `~/.config/autostart/*.desktop` when the OS autostart entry is missing.                     | Unit test on patched `main.js` and `compact-app.js` startup sync                          |
+| `INV-2` | When `FLATPAK_ID` or `/.flatpak-info` exists, `enable()` and `disable()` MUST NOT call `r.enable()` or `r.disable()`.                  | Unit test mocking `fs.existsSync`, `env.FLATPAK_ID`, and `child_process.execFile`         |
 | `INV-3` | On Host, `enable()` and `disable()` MUST NOT call `gdbus` `RequestBackground` and MUST target `zalo.desktop` with `e.name === "zalo"`. | Unit test checking `execFile("gdbus", ...)` is not called on Host and `e.name === "zalo"` |
-| `INV-4` | Running `patchAutoLaunch(content)` more than once MUST produce the same output on both `main.js` and `compact-app.js`. | `tests/patch-auto-launch.test.js` |
+| `INV-4` | Running `patchAutoLaunch(content)` more than once MUST produce the same output on both `main.js` and `compact-app.js`.                 | `tests/patch-auto-launch.test.js`                                                         |

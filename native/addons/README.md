@@ -32,25 +32,25 @@ addons.
 
 ## Available Addons
 
-| Addon | Status | Description |
-|-------|--------|-------------|
-| [db-cross-v4](./db-cross-v4) | ✅ Implemented | Backup decryption & E2EE message synchronization |
-| [file-utilities](./file-utilities) | ✅ Implemented | Asynchronous filesystem scanning & pattern matching |
-| [file-utils](./file-utils) | ✅ Implemented | Filesystem access and file management utilities |
-| [mp4thumb](./mp4thumb) | ✅ Implemented | Video thumbnail extraction from MP4 files |
-| [os-sys-info](./os-sys-info) | ✅ Implemented | Operating system and process information reader |
-| [zfile](./zfile) | ✅ Implemented | Disk/volume info (free space, mount points) |
-| [zimage](./zimage) | ✅ Implemented | Image processing, resizing, and format conversions |
-| [zjxl](./zjxl) | ✅ Implemented | JPEG XL (JXL) image decoding and encoding support |
-| [zwalker](./zwalker) | ✅ Implemented | Media-cache garbage collecting support |
-| [zcall-audio](../engines/zcall-audio) | ✅ Implemented | Native PulseAudio/PipeWire low-latency audio engine for calls |
-| [zlang](./zlang) | ✅ Implemented | Natural language identification for Linux (whatlang) |
+| Addon                              | Status         | Description                                          |
+| ---------------------------------- | -------------- | ---------------------------------------------------- |
+| [db-cross-v4](./db-cross-v4)       | ✅ Implemented | Backup decryption & E2EE message synchronization     |
+| [file-utilities](./file-utilities) | ✅ Implemented | Asynchronous filesystem scanning & pattern matching  |
+| [file-utils](./file-utils)         | ✅ Implemented | Filesystem access and file management utilities      |
+| [mp4thumb](./mp4thumb)             | ✅ Implemented | Video thumbnail extraction from MP4 files            |
+| [os-sys-info](./os-sys-info)       | ✅ Implemented | Operating system and process information reader      |
+| [zfile](./zfile)                   | ✅ Implemented | Disk/volume info (free space, mount points)          |
+| [zimage](./zimage)                 | ✅ Implemented | Image processing, resizing, and format conversions   |
+| [zjxl](./zjxl)                     | ✅ Implemented | JPEG XL (JXL) image decoding and encoding support    |
+| [zwalker](./zwalker)               | ✅ Implemented | Media-cache garbage collecting support               |
+| [zlang](./zlang)                   | ✅ Implemented | Natural language identification for Linux (whatlang) |
 
 ## Building an Addon
 
 ```bash
 node native/builder.js native/addons/<addon-name>
 ```
+
 The compiled binary stays in:
 `<project-root>/native/addons/<addon-name>/build/Release/*.node # gyp-based addons`
 
@@ -67,14 +67,15 @@ This path matches the structure expected by the Zalo app's JS bindings.
 To add a new reimplementation:
 
 1. **Create the folder structure** — copy an existing addon as a template:
-   ```bash
-   cp -r nativelibs/db-cross-v4 nativelibs/<new-addon>
-   ```
+
+    ```bash
+    cp -r nativelibs/db-cross-v4 nativelibs/<new-addon>
+    ```
 
 2. **Update the static files**:
-   - `binding.gyp` — change `target_name` and `sources`
-   - `package.json` — change `name` and `description`
-   - `src/main.cc` — replace with your C++ implementation
+    - `binding.gyp` — change `target_name` and `sources`
+    - `package.json` — change `name` and `description`
+    - `src/main.cc` — replace with your C++ implementation
 
 3. **Update `README.md`** — document what the addon does and any
    platform-specific notes
@@ -93,17 +94,17 @@ Building addons requires:
 - LZMA development headers (`liblzma-dev`) — for compression addons
 
 - **Debian / Ubuntu**:
-  ```bash
-  sudo apt install -y build-essential libssl-dev liblzma-dev clang libclang-dev llvm
-  ```
+    ```bash
+    sudo apt install -y build-essential libssl-dev liblzma-dev clang libclang-dev llvm
+    ```
 - **Arch Linux**:
-  ```bash
-  sudo pacman -S base-devel openssl xz clang llvm
-  ```
+    ```bash
+    sudo pacman -S base-devel openssl xz clang llvm
+    ```
 - **Fedora / RHEL**:
-  ```bash
-  sudo dnf install @development-tools openssl-devel xz-devel clang llvm
-  ```
+    ```bash
+    sudo dnf install @development-tools openssl-devel xz-devel clang llvm
+    ```
 
 ## Source vs. Binary
 
@@ -112,6 +113,7 @@ Building addons requires:
 always rebuilt from source during the build pipeline.
 
 This ensures:
+
 - The build is **reproducible** — anyone can regenerate the exact same
   binary from the C++ source
 - **No proprietary code** ships in our repository

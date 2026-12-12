@@ -16,22 +16,23 @@ reimplementation, see [native/addons/README.md](../../native/addons/README.md).
 - C++ and Rust build toolchains (`cargo` / `rustup`) for native addons (see [native/addons/README.md](../../native/addons/README.md#requirements))
 
 - **Debian / Ubuntu**:
-  ```bash
-  sudo apt-get update && sudo apt-get install -y p7zip-full build-essential libssl-dev liblzma-dev clang libclang-dev llvm cargo
-  ```
+    ```bash
+    sudo apt-get update && sudo apt-get install -y p7zip-full build-essential libssl-dev liblzma-dev clang libclang-dev llvm cargo
+    ```
 - **Arch Linux**:
-  ```bash
-  sudo pacman -S p7zip base-devel openssl xz clang llvm rust
-  ```
+    ```bash
+    sudo pacman -S p7zip base-devel openssl xz clang llvm rust
+    ```
 - **Fedora / RHEL**:
-  ```bash
-  sudo dnf install p7zip p7zip-plugins @development-tools openssl-devel xz-devel clang llvm cargo rust
-  ```
+    ```bash
+    sudo dnf install p7zip p7zip-plugins @development-tools openssl-devel xz-devel clang llvm cargo rust
+    ```
 - **openSUSE**:
-  ```bash
-  sudo zypper install p7zip patterns-devel-base-devel_basis libopenssl-devel xz-devel clang llvm rust cargo
-  ```
-> *Alternatively, install Rust via [rustup](https://rustup.rs/): `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`*
+    ```bash
+    sudo zypper install p7zip patterns-devel-base-devel_basis libopenssl-devel xz-devel clang llvm rust cargo
+    ```
+
+> _Alternatively, install Rust via [rustup](https://rustup.rs/): `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`_
 
 ## Quick Start
 
@@ -66,26 +67,34 @@ npm run main:build
 
 ## Development Scripts
 
-| Command | Description |
-|---------|-------------|
-| `npm run main:setup` | `SETUP=true node scripts/main.js` (check + download + prepare) |
-| `npm run main:build` | `BUILD=true node scripts/main.js` (build AppImage) |
-| `npm run start` | Run the app in development mode (after setup) |
-| `npm run build` | Build AppImage only (calls `scripts/build.js`) |
-| `npm run download-dmg` | Download Zalo DMG |
-| `npm run prepare-app` | Extract Zalo DMG and apply Linux patches |
-| `npm run prepare-zadark` | Build ZaDark dark-mode assets |
+| Command                  | Description                                                          |
+| ------------------------ | -------------------------------------------------------------------- |
+| `npm run main:setup`     | `SETUP=true node build/scripts/main.js` (check + download + prepare) |
+| `npm run main:build`     | `BUILD=true node build/scripts/main.js` (build AppImage)             |
+| `npm run start`          | Run the app in development mode (preflight patches `app/` if needed) |
+| `npm run build`          | Build AppImage only (calls `build/scripts/build.js`)                 |
+| `npm run download-dmg`   | Download Zalo DMG                                                    |
+| `npm run prepare-app`    | Extract Zalo DMG and apply Linux patches                             |
+| `npm run prepare-zadark` | Build ZaDark dark-mode assets                                        |
+| `npm run ts:build`       | Emit the TypeScript sources into `build/`                            |
+| `npm run typecheck`      | Type-check all TypeScript sources                                    |
+| `npm run lint`           | Lint JS/TS with `oxlint`                                             |
+| `npm test`               | Build, then run the compiled test suite                              |
+
+TypeScript is now the source of truth and Electron runs the emitted `build/`
+tree. Read the [TypeScript Migration Guide](./typescript-migration.md) before
+adding files, changing paths, or removing `// @ts-nocheck`.
 
 ## Environment Variables
 
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `ZALO_VERSION` | Specify exact Zalo version to download/extract | `ZALO_VERSION="25.11.20"` |
-| `ZADARK_VERSION` | Specify exact ZaDark version to download/integrate | `ZADARK_VERSION="v8.3.4"` |
-| `FORCE_DOWNLOAD` | Force re-download even if file exists | `FORCE_DOWNLOAD=true` |
-| `ZALO_KEEP_LOCALES` | Keep every Electron locale pack in the AppImage (default: keep `vi`, `en-US`, `en-GB`) | `ZALO_KEEP_LOCALES=1` |
-| `ZALO_TRIM_SWIFTSHADER` | Drop the software Vulkan fallback. Only useful when no GPU/VM fallback is needed | `ZALO_TRIM_SWIFTSHADER=1` |
-| `ZALO_TRIM_VULKAN` | Drop the Vulkan loader. Breaks hardware/software Vulkan acceleration | `ZALO_TRIM_VULKAN=1` |
+| Variable                | Description                                                                            | Example                   |
+| ----------------------- | -------------------------------------------------------------------------------------- | ------------------------- |
+| `ZALO_VERSION`          | Specify exact Zalo version to download/extract                                         | `ZALO_VERSION="25.11.20"` |
+| `ZADARK_VERSION`        | Specify exact ZaDark version to download/integrate                                     | `ZADARK_VERSION="v8.3.4"` |
+| `FORCE_DOWNLOAD`        | Force re-download even if file exists                                                  | `FORCE_DOWNLOAD=true`     |
+| `ZALO_KEEP_LOCALES`     | Keep every Electron locale pack in the AppImage (default: keep `vi`, `en-US`, `en-GB`) | `ZALO_KEEP_LOCALES=1`     |
+| `ZALO_TRIM_SWIFTSHADER` | Drop the software Vulkan fallback. Only useful when no GPU/VM fallback is needed       | `ZALO_TRIM_SWIFTSHADER=1` |
+| `ZALO_TRIM_VULKAN`      | Drop the Vulkan loader. Breaks hardware/software Vulkan acceleration                   | `ZALO_TRIM_VULKAN=1`      |
 
 ### Payload trimming
 
@@ -146,20 +155,20 @@ const path = require('path');
 const APP_DIR = path.join(__dirname, '..', '..', 'app');
 
 async function main() {
-  console.log('🔧 Patching...');
+    console.log('🔧 Patching...');
 
-  const targetPath = path.join(APP_DIR, 'main-dist', 'main.js');
-  if (!fs.existsSync(targetPath)) {
-    console.log('⚠️  File not found, skipping');
-    return;
-  }
+    const targetPath = path.join(APP_DIR, 'main-dist', 'main.js');
+    if (!fs.existsSync(targetPath)) {
+        console.log('⚠️  File not found, skipping');
+        return;
+    }
 
-  let content = fs.readFileSync(targetPath, 'utf8');
-  if (content.includes('OLD_PATTERN')) {
-    content = content.replace(/OLD_PATTERN/g, 'NEW_PATTERN');
-    fs.writeFileSync(targetPath, content, 'utf8');
-    console.log('✅ Applied my-patch');
-  }
+    let content = fs.readFileSync(targetPath, 'utf8');
+    if (content.includes('OLD_PATTERN')) {
+        content = content.replace(/OLD_PATTERN/g, 'NEW_PATTERN');
+        fs.writeFileSync(targetPath, content, 'utf8');
+        console.log('✅ Applied my-patch');
+    }
 }
 
 module.exports = { main };
@@ -197,4 +206,5 @@ Plugins and plugin-related modules live under `plugins/`. The application has tw
 5. Add or update focused tests under `tests/`, then run `npm test` and `git diff --check`.
 
 ### Multilingual Plugin Integration
+
 For multilingual plugin development, see the [Plugin Multilingual Integration Guide](./plugin-multilingual-integration.md).

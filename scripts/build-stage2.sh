@@ -119,7 +119,10 @@ rm -f "$OUTNAME"
 
 # Trim the Electron runtime payload before repacking. Runs for both the fresh
 # build and the reused ZaDark AppDir, and is idempotent.
-node "${SCRIPT_DIR}/trim-appdir.js" "$APPDIR"
+node "${SCRIPT_DIR}/../build/scripts/trim-appdir.js" "$APPDIR"
+
+# Declare zalo:// in the AppImage desktop entry before quick-sharun repacks it.
+node "${SCRIPT_DIR}/../build/scripts/ensure-desktop-schemes.js" "$APPDIR"
 
 if [[ -z "${DWARFS_COMP:-}" ]]; then
   # Run on GitHub Actions AND (main branch OR tag) AND not a PR
@@ -129,6 +132,14 @@ if [[ -z "${DWARFS_COMP:-}" ]]; then
     export DWARFS_COMP="zstd:level=1 -B2 -S24"
   fi
 fi
+
+# By default uruntime keeps a helper process alive for REUSE_CHECK_DELAY (5s)
+# after Zalo exits, so the next launch can reuse the mount. Zalo is
+# single-instance, so reuse buys little, and that helper keeps systemd waiting
+# 5s before it kills it at every logout and shutdown. Bake in 0 to exit at once.
+# https://github.com/VHSgunzo/uruntime/issues/27
+export ADD_PERMA_ENV_VARS="REUSE_CHECK_DELAY=0${ADD_PERMA_ENV_VARS:+
+$ADD_PERMA_ENV_VARS}"
 
 # Repack it with quick-sharun
 echo "Packaging $OUTNAME..."
