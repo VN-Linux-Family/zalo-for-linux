@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use fast_image_resize as fir;
-use jixel::{ColorSpace, FlMeta, encode_fast_lossless};
+use jixel::{encode_fast_lossless, ColorSpace, FlMeta};
 use jxl_oxide::JxlImage;
 use napi::bindgen_prelude::{Error, Result};
 
@@ -169,7 +169,9 @@ mod tests {
 
     #[test]
     fn encodes_lossless_rgba_and_decodes_back_exactly() {
-        let rgba = [255, 0, 17, 128, 0, 255, 34, 0, 9, 8, 7, 255, 200, 100, 50, 64];
+        let rgba = [
+            255, 0, 17, 128, 0, 255, 34, 0, 9, 8, 7, 255, 200, 100, 50, 64,
+        ];
         let jxl = encode_jxl(&rgba, 2, 2).unwrap();
         let decoded = decode(&jxl).unwrap();
         assert_eq!((decoded.width, decoded.height, decoded.channels), (2, 2, 4));
