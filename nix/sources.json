@@ -3,22 +3,22 @@
   "assets": {
     "zadark": {
       "aarch64-linux": {
-        "name": "Zalo-26.12.10+ZaDark-26.3-827c410-aarch64.AppImage",
-        "hash": "sha256-8BQy1z818R4jUrWoJR2AuERcpsWaGOK7G3JSZCbWmHk="
+        "name": "Zalo-26.12.10+ZaDark-26.3-e4dba2b-aarch64.AppImage",
+        "hash": "sha256-UiHk6RP7Bs2+5letSUiJXET+VxgrKF+3LYfo1fTQPsY="
       },
       "x86_64-linux": {
-        "name": "Zalo-26.12.10+ZaDark-26.3-827c410-x86_64.AppImage",
-        "hash": "sha256-7Lk5LuVySZiYFtW3ySDOt9AXDOv2eU1A1CHDq3YpqFw="
+        "name": "Zalo-26.12.10+ZaDark-26.3-e4dba2b-x86_64.AppImage",
+        "hash": "sha256-LdvW8UlsJM5/7zf95sGyv95cIbz0Jv3sTLTGPynQx54="
       }
     },
     "original": {
       "aarch64-linux": {
-        "name": "Zalo-26.12.10-Original-827c410-aarch64.AppImage",
-        "hash": "sha256-dGfBblIkSJfTBGsR9oDY1eb2M94+/ZWmTUYt/RWTuvI="
+        "name": "Zalo-26.12.10-Original-e4dba2b-aarch64.AppImage",
+        "hash": "sha256-Z+CZvHzMNZYy6VN429YbLbeQmkaxaVV1lx1ZISbBSiY="
       },
       "x86_64-linux": {
-        "name": "Zalo-26.12.10-Original-827c410-x86_64.AppImage",
-        "hash": "sha256-L7B4S8Fh74NtCFTX1TCi7sd0V6UQODmK8UsRDF3mwxI="
+        "name": "Zalo-26.12.10-Original-e4dba2b-x86_64.AppImage",
+        "hash": "sha256-r1HCmNr70D0yRAbTVw332ar5YcHU6F5vLEackd0/IDA="
       }
     }
   }
