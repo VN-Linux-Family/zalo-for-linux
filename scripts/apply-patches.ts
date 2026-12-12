@@ -37,6 +37,7 @@ const PATCHES = [
     'patch-call-signal-fix',
     'patch-network-and-sync-fix',
     'patch-devtools',
+    'patch-download-idle-timeout',
     'patch-offline-startup',
     'patch-auto-theme',
     'patch-zadark-keep',
@@ -75,6 +76,7 @@ const DISJOINT_GROUPS = [
             'patch-xdg-user-dirs',
             'patch-network-and-sync-fix',
             'patch-devtools',
+            'patch-download-idle-timeout',
         ],
     },
     {
@@ -89,6 +91,7 @@ const DISJOINT_GROUPS = [
             'patch-shell-open-linux',
             'patch-xdg-user-dirs',
             'patch-devtools',
+            'patch-download-idle-timeout',
         ],
     },
     {
