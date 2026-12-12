@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use fast_image_resize as fir;
-use jxl_encoder::{LosslessConfig, PixelLayout};
+use jixel::{encode_fast_lossless, ColorSpace, FlMeta};
 use jxl_oxide::JxlImage;
 use napi::bindgen_prelude::{Error, Result};
 
@@ -99,18 +99,24 @@ pub fn encode_jxl(buffer: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     let samples = (width as usize)
         .checked_mul(height as usize)
         .ok_or_else(|| err("image dimensions overflow"))?;
-    let layout = match buffer.len() {
-        n if n == samples * 3 => PixelLayout::Rgb8,
-        n if n == samples * 4 => PixelLayout::Rgba8,
+    let alpha = match buffer.len() {
+        n if n == samples * 3 => false,
+        n if n == samples * 4 => true,
         _ => {
             return Err(err(
                 "bitmap buffer must be exactly width*height*3 or width*height*4 bytes",
             ))
         }
     };
-    LosslessConfig::new()
-        .encode(buffer, width, height, layout)
-        .map_err(|e| err(format!("JXL encode failed: {e}")))
+    encode_fast_lossless(
+        buffer,
+        width as usize,
+        height as usize,
+        ColorSpace::Rgb,
+        alpha,
+        &FlMeta::default(),
+    )
+    .map_err(|e| err(format!("JXL encode failed: {e}")))
 }
 
 fn output_dimensions(
@@ -146,4 +152,34 @@ fn rgb_pixels(pixels: &Pixels) -> Vec<u8> {
             _ => [pixel[0], pixel[1], pixel[2]],
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode, encode_jxl};
+
+    #[test]
+    fn encodes_lossless_rgb_and_decodes_back_exactly() {
+        let rgb = [255, 0, 17, 0, 255, 34, 9, 8, 7, 200, 100, 50];
+        let jxl = encode_jxl(&rgb, 2, 2).unwrap();
+        let decoded = decode(&jxl).unwrap();
+        assert_eq!((decoded.width, decoded.height, decoded.channels), (2, 2, 3));
+        assert_eq!(decoded.data, rgb);
+    }
+
+    #[test]
+    fn encodes_lossless_rgba_and_decodes_back_exactly() {
+        let rgba = [
+            255, 0, 17, 128, 0, 255, 34, 0, 9, 8, 7, 255, 200, 100, 50, 64,
+        ];
+        let jxl = encode_jxl(&rgba, 2, 2).unwrap();
+        let decoded = decode(&jxl).unwrap();
+        assert_eq!((decoded.width, decoded.height, decoded.channels), (2, 2, 4));
+        assert_eq!(decoded.data, rgba);
+    }
+
+    #[test]
+    fn rejects_buffers_that_match_neither_rgb_nor_rgba() {
+        assert!(encode_jxl(&[1, 2], 1, 1).is_err());
+    }
 }

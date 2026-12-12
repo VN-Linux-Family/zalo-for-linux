@@ -11,10 +11,12 @@ crate-type = ["cdylib"]
 napi = { version = "3", default-features = false, features = ["napi5"] }
 napi-derive = "3"
 jxl-oxide = { version = "0.12.6", default-features = false, features = ["rayon"] }
-jxl-encoder = "0.3.4"
+jixel = { version = "0.5.16", default-features = false, features = ["avx", "sse", "neon"] }
 jpeg-encoder = "0.7.1"
 fast_image_resize = "6.2.0"
-jxl-encoder-simd = "0.3.4"
+
+[dev-dependencies]
+napi = { version = "3", default-features = false, features = ["napi5", "dyn-symbols"] }
 
 [build-dependencies]
 napi-build = "2"
