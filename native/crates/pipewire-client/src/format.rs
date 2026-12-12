@@ -24,16 +24,38 @@ pub enum VideoFormat {
     Uyvy = 5,
     Bgrx = 8,
     Bgra = 12,
+    Nv12 = 23,
 }
 
 impl VideoFormat {
-    /// Bytes in one packed pixel pair row unit for the supported SPA formats.
+    /// Bytes in one pixel row unit: the packed pixel size, or the luma byte
+    /// count per pixel for semi-planar formats.
     #[must_use]
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
             Self::Yuy2 | Self::Uyvy => 2,
             Self::Bgrx | Self::Bgra => 4,
+            Self::Nv12 => 1,
         }
+    }
+
+    /// Bytes in one complete frame of `width` x `height` at the minimum stride.
+    #[must_use]
+    pub fn frame_size(self, width: u32, height: u32) -> Option<u32> {
+        let luma = width
+            .checked_mul(self.bytes_per_pixel())?
+            .checked_mul(height)?;
+        if !self.is_semi_planar() {
+            return Some(luma);
+        }
+        // Semi-planar adds a half-height interleaved UV plane.
+        luma.checked_add(luma / 2)
+    }
+
+    /// Whether one SPA data plane carries both the Y and interleaved UV planes.
+    #[must_use]
+    pub const fn is_semi_planar(self) -> bool {
+        matches!(self, Self::Nv12)
     }
 }
 
@@ -52,6 +74,7 @@ impl TryFrom<u32> for VideoFormat {
             5 => Ok(Self::Uyvy),
             8 => Ok(Self::Bgrx),
             12 => Ok(Self::Bgra),
+            23 => Ok(Self::Nv12),
             other => Err(other),
         }
     }
@@ -267,8 +290,9 @@ pub fn encode_video_buffers_param(format: NegotiatedVideoFormat) -> io::Result<V
         .width
         .checked_mul(format.pixel_format.bytes_per_pixel())
         .ok_or_else(|| invalid_input("Video stride overflow"))?;
-    let size = stride
-        .checked_mul(format.height)
+    let size = format
+        .pixel_format
+        .frame_size(format.width, format.height)
         .ok_or_else(|| invalid_input("Video buffer size overflow"))?;
     let size = size.cast_signed();
     let stride = stride.cast_signed();

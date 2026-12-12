@@ -254,6 +254,38 @@ fn uyvy_to_yuyv(input: &[u8], width: usize, height: usize, stride: usize) -> Opt
     Some(output)
 }
 
+/// Convert semi-planar NV12 (one padded luma plane followed by an interleaved
+/// half-height chroma plane) into packed YUYV 4:2:2.
+fn nv12_to_yuyv(input: &[u8], width: usize, height: usize, stride: usize) -> Option<Vec<u8>> {
+    if width < 2
+        || height == 0
+        || !width.is_multiple_of(2)
+        || !height.is_multiple_of(2)
+        || stride < width
+    {
+        return None;
+    }
+    // V4L2 NV12 is one plane: padded luma rows, then padded interleaved UV rows.
+    let chroma_offset = stride.checked_mul(height)?;
+    let required = chroma_offset.checked_add(stride.checked_mul(height / 2)?)?;
+    if input.len() < required {
+        return None;
+    }
+    let mut output = vec![0; width.checked_mul(height)?.checked_mul(2)?];
+    for y in 0..height {
+        let luma_row = &input[y * stride..y * stride + width];
+        let chroma_row = &input[chroma_offset + (y / 2) * stride..][..width];
+        for x in (0..width).step_by(2) {
+            let out = (y * width + x) * 2;
+            output[out] = luma_row[x];
+            output[out + 1] = chroma_row[x];
+            output[out + 2] = luma_row[x + 1];
+            output[out + 3] = chroma_row[x + 1];
+        }
+    }
+    Some(output)
+}
+
 /// Convert packed BGRA pixels to YUYV 4:2:2 for the existing camera encoder path.
 fn bgra_to_yuyv(input: &[u8], width: usize, height: usize, stride: usize) -> Option<Vec<u8>> {
     if width < 2
