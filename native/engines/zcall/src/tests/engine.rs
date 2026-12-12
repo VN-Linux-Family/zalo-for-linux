@@ -4006,3 +4006,34 @@ fn remote_share_tile_carries_its_owner_for_host_moderation() {
     engine.group_moderate("222", "stop_share");
     assert_eq!(engine.group.as_ref().unwrap().share_screen_id, 0);
 }
+
+#[test]
+fn first_advanced_options_after_start_does_not_probe_the_audio_backend() {
+    // Zalo sends advancedOptions with every init; probing then opened the
+    // microphone and speaker at each launch and froze the session's audio.
+    assert!(!backend_preference_changed(
+        None,
+        crate::devices::AudioBackend::Auto
+    ));
+    assert!(!backend_preference_changed(
+        None,
+        crate::devices::AudioBackend::PipeWire
+    ));
+}
+
+#[test]
+fn advanced_options_probe_only_when_the_saved_audio_backend_changes() {
+    use crate::devices::AudioBackend;
+    assert!(!backend_preference_changed(
+        Some(AudioBackend::Auto),
+        AudioBackend::Auto
+    ));
+    assert!(backend_preference_changed(
+        Some(AudioBackend::Auto),
+        AudioBackend::PipeWire
+    ));
+    assert!(backend_preference_changed(
+        Some(AudioBackend::PipeWire),
+        AudioBackend::Pulse
+    ));
+}
