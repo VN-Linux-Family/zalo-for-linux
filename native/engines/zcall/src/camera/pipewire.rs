@@ -250,7 +250,7 @@ fn spawn_pipewire_camera_worker(worker: PipeWireCameraWorker) -> Result<JoinHand
                                 frame_stride,
                             ),
                             VideoFormat::Nv12 => {
-                                nv12_to_yuyv(&frame.data, frame_width, frame_height, frame_width)
+                                nv12_to_yuyv(&frame.data, frame_width, frame_height, frame_stride)
                             }
                         };
                         let Some(yuyv) = yuyv else {

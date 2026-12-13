@@ -28,8 +28,7 @@ pub enum VideoFormat {
 }
 
 impl VideoFormat {
-    /// Bytes in one pixel row unit: the packed pixel size, or the luma byte
-    /// count per pixel for semi-planar formats.
+    /// Bytes per pixel, or per luma sample for semi-planar NV12.
     #[must_use]
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
@@ -37,25 +36,6 @@ impl VideoFormat {
             Self::Bgrx | Self::Bgra => 4,
             Self::Nv12 => 1,
         }
-    }
-
-    /// Bytes in one complete frame of `width` x `height` at the minimum stride.
-    #[must_use]
-    pub fn frame_size(self, width: u32, height: u32) -> Option<u32> {
-        let luma = width
-            .checked_mul(self.bytes_per_pixel())?
-            .checked_mul(height)?;
-        if !self.is_semi_planar() {
-            return Some(luma);
-        }
-        // Semi-planar adds a half-height interleaved UV plane.
-        luma.checked_add(luma / 2)
-    }
-
-    /// Whether one SPA data plane carries both the Y and interleaved UV planes.
-    #[must_use]
-    pub const fn is_semi_planar(self) -> bool {
-        matches!(self, Self::Nv12)
     }
 }
 
@@ -290,9 +270,17 @@ pub fn encode_video_buffers_param(format: NegotiatedVideoFormat) -> io::Result<V
         .width
         .checked_mul(format.pixel_format.bytes_per_pixel())
         .ok_or_else(|| invalid_input("Video stride overflow"))?;
-    let size = format
-        .pixel_format
-        .frame_size(format.width, format.height)
+    // NV12 is semi-planar: a half-height UV plane follows the luma plane,
+    // so the frame is 1.5 bytes/px, not stride * height.
+    let size = stride
+        .checked_mul(format.height)
+        .and_then(|luma| {
+            if format.pixel_format == VideoFormat::Nv12 {
+                luma.checked_add(luma / 2)
+            } else {
+                Some(luma)
+            }
+        })
         .ok_or_else(|| invalid_input("Video buffer size overflow"))?;
     let size = size.cast_signed();
     let stride = stride.cast_signed();

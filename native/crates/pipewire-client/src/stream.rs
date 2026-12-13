@@ -68,10 +68,13 @@ const SPA_PARAM_INFO_WRITE: u32 = ParamInfoFlags::WRITE.bits();
 const SPA_IO_BUFFERS: u32 = 1;
 const SPA_NODE_BUFFERS_FLAG_ALLOC: u32 = 1 << 0;
 
-/// A packed raw-video frame received from a `PipeWire` stream.
+/// A raw-video frame received from a `PipeWire` stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoFrame {
-    /// Pixel bytes in the negotiated packed `BGRA`, `BGRx`, `YUY2` or `UYVY` format.
+    /// Pixel bytes in the negotiated format. Packed formats are repacked to
+    /// `stride == width * bytes_per_pixel`; NV12 keeps the source stride and
+    /// its padded luma + UV planes (the camera converter handles padding).
+    /// Negative-stride NV12 is rejected; no known source sends it.
     pub data: Vec<u8>,
     pub width: u32,
     pub height: u32,
@@ -1372,17 +1375,10 @@ impl PipeWireStream {
         // Prefer a mapped view so the raw shared-memory frame is copied only
         // once, directly into the packed output frame. Keep the buffer acquired
         // until that copy finishes; PipeWire may reuse it as soon as it is queued.
-        // Semi-planar NV12 arrives as a luma plane plus a half-height chroma
-        // plane; packed formats arrive as a single plane.
-        let frame_result = if format.pixel_format.is_semi_planar() {
-            pack_mapped_semi_planar(buffer, &self.client, format).or_else(|error| {
-                match error.kind() {
-                    io::ErrorKind::Unsupported => {
-                        pack_copied_semi_planar(buffer, &self.client, format)
-                    }
-                    _ => Err(error),
-                }
-            })
+        // Semi-planar NV12 needs no repacking (see `raw_nv12_frame`); packed
+        // formats are copied once, directly into the packed output frame.
+        let frame_result = if format.pixel_format == VideoFormat::Nv12 {
+            raw_nv12_frame(buffer, &self.client, format)
         } else {
             match buffer.map_plane(&self.client, 0) {
                 Ok(plane) => pack_mapped_video_plane(&plane, format),
@@ -1702,6 +1698,41 @@ fn initial_port_params() -> Vec<ParamInfo> {
     ]
 }
 
+/// Copy one NV12 plane verbatim (joining a wrapped mapping if needed) and
+/// keep its source stride; the caller converts NV12 honouring that stride.
+fn raw_nv12_frame(
+    buffer: &PipeWireBuffer,
+    client: &PipeWireClient,
+    format: NegotiatedVideoFormat,
+) -> io::Result<VideoFrame> {
+    let (data, stride) = match buffer.map_plane(client, 0) {
+        Ok(plane) => {
+            let (first, second) = plane.data.as_slices();
+            let mut data = Vec::with_capacity(plane.data.len());
+            data.extend_from_slice(first);
+            if let Some(second) = second {
+                data.extend_from_slice(second);
+            }
+            (data, plane.stride)
+        }
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            let plane = buffer.read_plane(client, 0)?;
+            (plane.bytes, plane.stride)
+        }
+        Err(error) => return Err(error),
+    };
+    if stride <= 0 || format.width > 4096 || format.height > 4096 {
+        return Err(invalid_data("PipeWire NV12 stride/dimensions out of range"));
+    }
+    Ok(VideoFrame {
+        data,
+        width: format.width,
+        height: format.height,
+        stride: stride.cast_unsigned(),
+        format,
+    })
+}
+
 fn pack_video_plane(plane: &BufferPlane, format: NegotiatedVideoFormat) -> io::Result<VideoFrame> {
     pack_slices(plane.bytes.as_slice(), None, plane.stride, format)
 }
@@ -1712,25 +1743,6 @@ fn pack_mapped_video_plane(
 ) -> io::Result<VideoFrame> {
     let (first, second) = plane.data.as_slices();
     pack_slices(first, second, plane.stride, format)
-}
-
-fn pack_mapped_semi_planar(
-    buffer: &PipeWireBuffer,
-    client: &PipeWireClient,
-    format: NegotiatedVideoFormat,
-) -> io::Result<VideoFrame> {
-    let plane = buffer.map_plane(client, 0)?;
-    let (first, second) = plane.data.as_slices();
-    pack_semi_planar_slices(first, second, plane.stride, format)
-}
-
-fn pack_copied_semi_planar(
-    buffer: &PipeWireBuffer,
-    client: &PipeWireClient,
-    format: NegotiatedVideoFormat,
-) -> io::Result<VideoFrame> {
-    let plane = buffer.read_plane(client, 0)?;
-    pack_semi_planar_slices(plane.bytes.as_slice(), None, plane.stride, format)
 }
 
 fn pack_slices(
@@ -1753,100 +1765,6 @@ fn pack_slices(
     let row_bytes = width
         .checked_mul(bytes_per_pixel)
         .ok_or_else(|| invalid_data("Video row size overflow"))?;
-    let packed = pack_rows(first, second, signed_stride, row_bytes, height)?;
-    Ok(VideoFrame {
-        data: packed,
-        width: format.width,
-        height: format.height,
-        stride: u32::try_from(row_bytes).map_err(|_| invalid_data("Packed stride overflow"))?,
-        format,
-    })
-}
-
-/// Pack one semi-planar NV12 frame that occupies a single data plane: the
-/// luma plane is followed by the interleaved half-height chroma plane, both
-/// sharing one padded stride.
-fn pack_semi_planar_slices(
-    first: &[u8],
-    second: Option<&[u8]>,
-    signed_stride: i32,
-    format: NegotiatedVideoFormat,
-) -> io::Result<VideoFrame> {
-    let width = usize::try_from(format.width)
-        .map_err(|_| invalid_data("Negotiated video width overflow"))?;
-    let height = usize::try_from(format.height)
-        .map_err(|_| invalid_data("Negotiated video height overflow"))?;
-    if width < 2 || height < 2 || width > 4096 || height > 4096 || !height.is_multiple_of(2) {
-        return Err(invalid_data(
-            "Negotiated video dimensions are outside semi-planar capture limits",
-        ));
-    }
-    let stride = usize::try_from(signed_stride.unsigned_abs())
-        .map_err(|_| invalid_data("PipeWire video stride overflow"))?;
-    let luma_bytes = stride
-        .checked_mul(height)
-        .ok_or_else(|| invalid_data("PipeWire luma plane size overflow"))?;
-    let total_len = first
-        .len()
-        .checked_add(second.map_or(0, <[u8]>::len))
-        .ok_or_else(|| invalid_data("PipeWire video plane size overflow"))?;
-    if total_len < luma_bytes {
-        return Err(invalid_data(
-            "PipeWire semi-planar buffer is shorter than its luma plane",
-        ));
-    }
-    let mut packed = pack_rows(first, second, signed_stride, width, height)?;
-    // The chroma plane starts right after the padded luma plane.
-    let joined;
-    let (chroma_first, chroma_second) = if luma_bytes <= first.len() {
-        (&first[luma_bytes..], second)
-    } else {
-        let (tail_first, tail_second) = split_wrapped(first, second, luma_bytes)?;
-        joined = tail_first;
-        (joined.as_slice(), tail_second)
-    };
-    packed.extend_from_slice(&pack_rows(
-        chroma_first,
-        chroma_second,
-        signed_stride,
-        width,
-        height / 2,
-    )?);
-    Ok(VideoFrame {
-        data: packed,
-        width: format.width,
-        height: format.height,
-        stride: u32::try_from(width).map_err(|_| invalid_data("Packed stride overflow"))?,
-        format,
-    })
-}
-
-/// Split a possibly wrapped plane at `offset`, joining both slices when the
-/// cut falls inside the first one.
-fn split_wrapped<'a>(
-    first: &'a [u8],
-    second: Option<&'a [u8]>,
-    offset: usize,
-) -> io::Result<(Vec<u8>, Option<&'a [u8]>)> {
-    let Some(second) = second else {
-        return Err(invalid_data(
-            "PipeWire semi-planar offset exceeds its contiguous buffer",
-        ));
-    };
-    let mut joined = first[offset..].to_vec();
-    joined.extend_from_slice(second);
-    Ok((joined, None))
-}
-
-/// Copy `height` rows of `row_bytes` out of a possibly padded, possibly
-/// wrapped plane buffer, preserving the source row order.
-fn pack_rows(
-    first: &[u8],
-    second: Option<&[u8]>,
-    signed_stride: i32,
-    row_bytes: usize,
-    height: usize,
-) -> io::Result<Vec<u8>> {
     let stride = usize::try_from(signed_stride.unsigned_abs())
         .map_err(|_| invalid_data("PipeWire video stride overflow"))?;
     if stride < row_bytes {
@@ -1906,7 +1824,13 @@ fn pack_rows(
             }
         }
     }
-    Ok(packed)
+    Ok(VideoFrame {
+        data: packed,
+        width: format.width,
+        height: format.height,
+        stride: u32::try_from(row_bytes).map_err(|_| invalid_data("Packed stride overflow"))?,
+        format,
+    })
 }
 
 fn pop_int_field(

@@ -29,39 +29,22 @@ fn rejects_invalid_yuyv_layouts() {
 }
 
 #[test]
-fn converts_semi_planar_nv12_to_yuyv() {
-    // 4x2 NV12: 2 luma rows of 4 bytes, then 1 interleaved UV row.
-    let luma = [10, 11, 12, 13, 20, 21, 22, 23];
-    let chroma = [30, 40, 31, 41];
-    let input = [luma.as_slice(), chroma.as_slice()].concat();
-    let yuyv = nv12_to_yuyv(&input, 4, 2, 4).unwrap();
-    // Y0 U0 Y1 V0 per pair, repeated for both pairs and both rows.
+fn converts_padded_nv12_to_yuyv_and_rejects_invalid_layouts() {
+    // 4x2 NV12, stride 6: 2 padded luma rows, then 1 padded interleaved UV row.
+    let input: Vec<u8> = [
+        [10, 11, 12, 13, 0, 0].as_slice(),
+        [20, 21, 22, 23, 0, 0].as_slice(),
+        [30, 40, 31, 41, 0, 0].as_slice(),
+    ]
+    .concat();
     assert_eq!(
-        yuyv,
-        vec![
-            10, 30, 11, 40, 12, 31, 13, 41, // row 0
-            20, 30, 21, 40, 22, 31, 23, 41, // row 1
-        ]
+        nv12_to_yuyv(&input, 4, 2, 6).unwrap(),
+        vec![10, 30, 11, 40, 12, 31, 13, 41, 20, 30, 21, 40, 22, 31, 23, 41,]
     );
-}
-
-#[test]
-fn converts_nv12_respecting_stride_padding() {
-    // 2x2 with a 4-byte stride: one padded byte after each 2-byte row.
-    let luma = [10, 11, 0, 0, 20, 21, 0, 0];
-    let chroma = [30, 40, 0, 0];
-    let input = [luma.as_slice(), chroma.as_slice()].concat();
-    let yuyv = nv12_to_yuyv(&input, 2, 2, 4).unwrap();
-    assert_eq!(yuyv, vec![10, 30, 11, 40, 20, 30, 21, 40]);
-}
-
-#[test]
-fn rejects_invalid_nv12_layouts() {
     assert!(nv12_to_yuyv(&[], 4, 2, 4).is_none());
     assert!(nv12_to_yuyv(&[0; 12], 3, 2, 3).is_none());
     assert!(nv12_to_yuyv(&[0; 12], 4, 3, 4).is_none());
-    // Truncated: luma plane present, chroma plane missing.
-    assert!(nv12_to_yuyv(&[0; 8], 4, 2, 4).is_none());
+    assert!(nv12_to_yuyv(&[0; 8], 4, 2, 4).is_none()); // chroma plane missing
 }
 
 /// Opt-in hardware acceptance test. Unlike the unit tests above, this opens

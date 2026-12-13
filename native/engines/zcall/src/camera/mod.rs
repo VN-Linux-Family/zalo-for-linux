@@ -258,7 +258,7 @@ fn uyvy_to_yuyv(input: &[u8], width: usize, height: usize, stride: usize) -> Opt
 /// half-height chroma plane) into packed YUYV 4:2:2.
 fn nv12_to_yuyv(input: &[u8], width: usize, height: usize, stride: usize) -> Option<Vec<u8>> {
     if width < 2
-        || height == 0
+        || height < 2
         || !width.is_multiple_of(2)
         || !height.is_multiple_of(2)
         || stride < width

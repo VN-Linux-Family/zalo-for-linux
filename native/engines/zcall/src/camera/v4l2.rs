@@ -30,7 +30,7 @@ pub(super) fn open_camera_device(
     height: u32,
 ) -> Result<(Device, String, usize, usize, usize, bool), String> {
     // Inventory only advertises nodes with V4L2 capture + streaming capability
-    // and YUYV support. Probe the saved choice first, then try the other verified
+    // and YUYV or NV12 support. Probe the saved choice first, then try the other verified
     // nodes; a metadata node or a capture node that rejects our format is not a
     // usable camera for this pipeline.
     let available = camera_device_paths();
@@ -78,54 +78,46 @@ fn try_open_camera_device(
     height: u32,
 ) -> Result<(Device, usize, usize, usize, bool), String> {
     let device = Device::with_path(path).map_err(|error| format!("Open {path}: {error}"))?;
-    let base = device
-        .format()
-        .map_err(|error| format!("Read camera format {path}: {error}"))?;
-    let mut errors = Vec::new();
+    // Prefer YUYV; fall back to NV12 for NV12-only ISPs (e.g. Asahi).
+    let mut last_error = String::new();
     for fourcc in [FourCC::new(b"YUYV"), FourCC::new(b"NV12")] {
-        let mut format = base;
+        let nv12 = fourcc == FourCC::new(b"NV12");
+        let mut format = device
+            .format()
+            .map_err(|error| format!("Read camera format {path}: {error}"))?;
         format.width = width.clamp(160, 1920) & !1;
         format.height = height.clamp(120, 1080) & !1;
         format.fourcc = fourcc;
         let format = match device.set_format(&format) {
             Ok(format) => format,
             Err(error) => {
-                errors.push(format!("{fourcc:?}: {error}"));
+                last_error = format!("{fourcc:?}: {error}");
                 continue;
             }
         };
-        if format.fourcc != fourcc {
-            errors.push(format!("{fourcc:?}: device returned {:?}", format.fourcc));
-            continue;
-        }
-        let actual_width = format.width as usize;
-        let actual_height = format.height as usize;
-        let bytes_per_pixel = if fourcc == FourCC::new(b"NV12") { 1 } else { 2 };
-        if actual_width < 2
+        let (actual_width, actual_height, stride) = (
+            format.width as usize,
+            format.height as usize,
+            format.stride as usize,
+        );
+        let row_bytes = actual_width * if nv12 { 1 } else { 2 };
+        if format.fourcc != fourcc
+            || actual_width < 2
             || actual_height < 2
             || !actual_width.is_multiple_of(2)
             || !actual_height.is_multiple_of(2)
-            || (format.stride as usize) < actual_width * bytes_per_pixel
-            || (fourcc == FourCC::new(b"NV12") && !actual_height.is_multiple_of(2))
+            || stride < row_bytes
         {
-            errors.push(format!(
-                "{fourcc:?}: invalid format {actual_width}x{actual_height} stride {}",
-                format.stride
-            ));
+            last_error = format!(
+                "{fourcc:?}: got {:?} {actual_width}x{actual_height} stride {stride}",
+                format.fourcc
+            );
             continue;
         }
-        return Ok((
-            device,
-            actual_width,
-            actual_height,
-            format.stride as usize,
-            fourcc == FourCC::new(b"NV12"),
-        ));
+        return Ok((device, actual_width, actual_height, stride, nv12));
     }
-
     Err(format!(
-        "Camera {path} accepted no supported format ({})",
-        errors.join("; ")
+        "Camera {path} accepted neither YUYV nor NV12 ({last_error})"
     ))
 }
 
