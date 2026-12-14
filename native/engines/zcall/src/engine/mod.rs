@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::camera::{CameraCapture, EncodedCameraFrame};
+use crate::camera::{CameraCapture, CameraStats, EncodedCameraFrame};
 use crate::media::{GroupMediaEvent, MediaKind, MediaRole, MediaSessionParams, ZrtcMediaBackend};
 use crate::screen::{EncodedScreenFrame, ScreenCapture};
 use crate::ui::{UiAction, UiTransport};
@@ -270,6 +270,11 @@ pub struct EngineCore {
     group_notice_until: Option<Instant>,
     flags: EngineFlags,
     camera_tx_frames: u64,
+    camera_ui_frames: u64,
+    camera_rtp_packets: u64,
+    camera_stats_at: Instant,
+    camera_stats_base: CameraStats,
+    camera_last_error: Option<String>,
     camera_restart_after: Option<Instant>,
     last_camera_keyframe_request: Option<Instant>,
     last_screen_keyframe_request: Option<Instant>,
@@ -663,6 +668,11 @@ impl EngineCore {
             group_notice_until: None,
             flags: EngineFlags::default(),
             camera_tx_frames: 0,
+            camera_ui_frames: 0,
+            camera_rtp_packets: 0,
+            camera_stats_at: Instant::now(),
+            camera_stats_base: CameraStats::default(),
+            camera_last_error: None,
             camera_restart_after: None,
             last_camera_keyframe_request: None,
             last_screen_keyframe_request: None,
@@ -734,6 +744,7 @@ impl EngineCore {
         self.tick_screen_watchdog();
         self.tick_camera_start();
         self.tick_camera_frames();
+        self.tick_camera_stats();
         self.tick_remote_video_frames();
         self.tick_device_inventory(Instant::now());
         self.tick_deadlines();
@@ -1026,7 +1037,7 @@ impl EngineCore {
                     profile.fps,
                     profile.bitrate / 1000
                 ));
-                self.stop_camera_capture();
+                self.stop_camera_capture_with_reason("screen-share");
                 if !Self::start_camera_capture(self) {
                     // A group camera is an independent SFU stream. A failed
                     // profile restart must clear that bit too, otherwise the
@@ -1326,7 +1337,15 @@ impl EngineCore {
         match result {
             Ok(capture) => {
                 self.camera = Some(capture);
-                Self::log("native camera/OpenH264 capture started asynchronously");
+                self.camera_stats_base = self
+                    .camera
+                    .as_ref()
+                    .map_or_else(CameraStats::default, CameraCapture::stats);
+                self.camera_stats_at = Instant::now();
+                self.camera_ui_frames = 0;
+                self.camera_rtp_packets = 0;
+                self.camera_last_error = None;
+                Self::log("native camera capture started asynchronously");
                 if let Some(media) = self.media.as_ref() {
                     media.note_debug_event("camera-capture started");
                 }
@@ -1360,6 +1379,7 @@ impl EngineCore {
                 }
             }
             Err(error) => {
+                self.camera_last_error = Some(error.clone());
                 Self::log(&format!("camera capture unavailable: {error}"));
                 self.flags.camera.error_reported = true;
                 if let Some(media) = self.media.as_ref() {
@@ -1404,6 +1424,44 @@ impl EngineCore {
             self.forward_camera_frame(&frame, media_running);
         }
         self.finish_camera_stream_if_ended();
+    }
+
+    fn tick_camera_stats(&mut self) {
+        let Some(camera) = self.camera.as_ref() else {
+            return;
+        };
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.camera_stats_at);
+        if elapsed < Duration::from_secs(3) {
+            return;
+        }
+        let seconds = elapsed.as_secs_f64().max(0.001);
+        let stats = camera.stats();
+        let captured = stats
+            .captured_frames
+            .saturating_sub(self.camera_stats_base.captured_frames);
+        let encoded = stats
+            .encoded_frames
+            .saturating_sub(self.camera_stats_base.encoded_frames);
+        let ui_frames = self.camera_ui_frames;
+        let last_error = stats
+            .last_error
+            .clone()
+            .or_else(|| self.camera_last_error.clone());
+        crate::zcall_log!(
+            "[zcall-camera] stats: call={:?}, capture_fps={:.1}, encode_fps={:.1}, ui_preview_fps={:.1}, rtp_video_packets_sent={}, dropped_frames={}, last_camera_error={:?}, backend={}",
+            self.call.as_ref().map(|call| call.id),
+            rate_per_second(captured, seconds),
+            rate_per_second(encoded, seconds),
+            rate_per_second(ui_frames, seconds),
+            self.camera_rtp_packets,
+            stats.dropped_frames,
+            last_error,
+            camera.backend_name()
+        );
+        self.camera_stats_base = stats;
+        self.camera_stats_at = now;
+        self.camera_ui_frames = 0;
     }
 
     fn restart_camera_if_requested(&mut self) {
@@ -1478,10 +1536,21 @@ impl EngineCore {
 
     fn forward_camera_frame(&mut self, frame: &EncodedCameraFrame, media_running: bool) {
         let mut request_keyframe = false;
+        let rtp_before = self.camera_rtp_packets;
         if let Some(media) = self.media.as_ref() {
             match media.send_video_frame(frame.key, &frame.data) {
                 Ok(packets) => {
                     self.camera_tx_frames = self.camera_tx_frames.saturating_add(1);
+                    self.camera_rtp_packets =
+                        self.camera_rtp_packets.saturating_add(packets as u64);
+                    if rtp_before == 0 && packets > 0 {
+                        crate::zcall_log!(
+                            "[zcall-media] first_rtp_video_packet: key={}, frame_bytes={}, rtp_packets={}, mode=one-to-one",
+                            frame.key,
+                            frame.data.len(),
+                            packets
+                        );
+                    }
                     if self.camera_tx_frames <= 3 || frame.key {
                         media.note_debug_event(&format!(
                             "camera-frame key={} bytes={} packets={packets} frame={}",
@@ -1496,6 +1565,7 @@ impl EngineCore {
                     request_keyframe = packets == 0 && media_running;
                 }
                 Err(error) => {
+                    self.camera_last_error = Some(format!("rtp send: {error}"));
                     Self::log(&format!("camera H.264 send failed: {error}"));
                     if !self.flags.camera.send_fail_logged {
                         self.flags.camera.send_fail_logged = true;
@@ -1522,13 +1592,25 @@ impl EngineCore {
             let codec =
                 crate::video::avc_codec_string(&frame.data).unwrap_or_else(|| fallback.to_owned());
             ui.send_local_video_frame(frame.key, &codec, &frame.data, None);
+            self.camera_ui_frames = self.camera_ui_frames.saturating_add(1);
+            if self.camera_ui_frames == 1 || self.camera_ui_frames.is_multiple_of(60) {
+                crate::zcall_debug!(
+                    "[zcall-camera] local preview -> UI: key={}, codec={codec}, {} bytes, frame={}, ui_frames={}",
+                    frame.key,
+                    frame.data.len(),
+                    self.camera_tx_frames,
+                    self.camera_ui_frames
+                );
+            }
+        } else if self.camera_tx_frames == 1 {
+            crate::zcall_debug!("[zcall-camera] local preview dropped: no UI transport attached");
         }
     }
 
     fn finish_camera_stream_if_ended(&mut self) {
         if self.camera.as_ref().is_some_and(CameraCapture::is_finished) {
             Self::log("camera capture worker ended (device lost or stream closed)");
-            self.stop_camera_capture();
+            self.stop_camera_capture_with_reason("device-lost");
             self.camera_restart_after = Some(Instant::now() + Duration::from_secs(2));
         }
     }
@@ -1829,6 +1911,19 @@ impl EngineCore {
                         Self::log(&format!("init advanced options update failed: {error}"));
                     }
                 }
+                let camera_prefs = crate::devices::load_prefs();
+                Self::log(&format!(
+                    "[zcall-camera] init camera options: preview_out={}, preview_in={:?}, device={:?}, backend={:?}, video_present={}",
+                    self.flags.preview_camera_out,
+                    data.get("enablePreviewDeviceIncall"),
+                    camera_prefs
+                        .camera
+                        .as_ref()
+                        .map(|camera| camera.id.as_str()),
+                    camera_prefs.camera_backend,
+                    self.call.as_ref().is_some_and(|call| call.kind == 3)
+                        || self.group.is_some()
+                ));
                 // The first call window opens before any updateLang, so its
                 // locale must follow the one init carries.
                 if let Some(locale) =
@@ -1926,7 +2021,7 @@ impl EngineCore {
         if !camera_active {
             return;
         }
-        self.stop_camera_capture();
+        self.stop_camera_capture_with_reason("device-change");
         let camera_on = Self::start_camera_capture(self);
         if let Some(call) = self.call.as_mut() {
             call.camera.on = camera_on;
@@ -2041,6 +2136,17 @@ impl EngineCore {
         let call_type = if raw_type == Some(3) { 3 } else { 1 };
         Self::log(&format!(
             "outgoing call type map: protocol.type={raw_type:?} -> internal.call_type={call_type} (3=video, 1=voice)"
+        ));
+        let camera_prefs = crate::devices::load_prefs();
+        Self::log(&format!(
+            "[zcall-camera] makeCall activation: video_enabled={}, preview_camera={}, device={:?}, backend={:?}",
+            call_type == 3,
+            self.flags.preview_camera_out,
+            camera_prefs
+                .camera
+                .as_ref()
+                .map(|camera| camera.id.as_str()),
+            camera_prefs.camera_backend
         ));
         let call_id = new_call_id();
 
@@ -3293,7 +3399,7 @@ impl EngineCore {
         let camera_backend = self.camera.as_ref().map(CameraCapture::backend_name);
         let rate_summary = self.media.as_ref().and_then(ZrtcMediaBackend::rate_summary);
         self.stop_screen_capture();
-        self.stop_camera_capture();
+        self.stop_camera_capture_with_reason("call-ended");
         let Some(mut group) = self.group.take() else {
             return;
         };
@@ -5641,7 +5747,7 @@ impl EngineCore {
             .map_or((None, None), ZrtcMediaBackend::selected_devices);
         let camera_backend = self.camera.as_ref().map(CameraCapture::backend_name);
         let rate_summary = self.media.as_ref().and_then(ZrtcMediaBackend::rate_summary);
-        self.stop_camera_capture();
+        self.stop_camera_capture_with_reason("call-ended");
         self.stop_screen_capture();
         let Some(call) = self.call.take() else {
             return;
@@ -5861,13 +5967,18 @@ impl EngineCore {
                     let effective_on = if on {
                         Self::start_camera_capture(self)
                     } else {
-                        self.stop_camera_capture();
+                        self.stop_camera_capture_with_reason("camera-off");
                         false
                     };
                     Self::log(&format!(
-                        "camera -> {} (group, requested={on}, effective={effective_on}, actual_backend={:?})",
+                        "camera -> {} (group, requested={on}, effective={effective_on}, actual_backend={:?}, preview_camera={}, device={:?})",
                         if effective_on { "on" } else { "off" },
-                        self.camera.as_ref().map(CameraCapture::backend_name)
+                        self.camera.as_ref().map(CameraCapture::backend_name),
+                        self.flags.preview_camera_out,
+                        crate::devices::load_prefs()
+                            .camera
+                            .as_ref()
+                            .map(|camera| camera.id.clone())
                     ));
                     if let Some(group) = self.group.as_mut() {
                         group.camera.on = effective_on;
@@ -5899,7 +6010,7 @@ impl EngineCore {
                 let effective_on = if on && !screen_sharing {
                     Self::start_camera_capture(self)
                 } else {
-                    self.stop_camera_capture();
+                    self.stop_camera_capture_with_reason("camera-off");
                     false
                 };
                 if let Some(call) = self.call.as_mut() {
@@ -5907,9 +6018,14 @@ impl EngineCore {
                     call.camera.was_on = false;
                 }
                 Self::log(&format!(
-                    "camera -> {} (call, requested={on}, effective={effective_on}, sharing_screen={screen_sharing}, actual_backend={:?})",
+                    "[zcall-camera] camera -> {} (call, requested={on}, effective={effective_on}, sharing_screen={screen_sharing}, actual_backend={:?}, preview_camera={}, device={:?})",
                     if effective_on { "on" } else { "off" },
-                    self.camera.as_ref().map(CameraCapture::backend_name)
+                    self.camera.as_ref().map(CameraCapture::backend_name),
+                    self.flags.preview_camera_out,
+                    crate::devices::load_prefs()
+                        .camera
+                        .as_ref()
+                        .map(|camera| camera.id.clone())
                 ));
                 self.sync_ui_state();
                 self.camera_state(effective_on);
@@ -6090,8 +6206,14 @@ impl EngineCore {
                     }) || self.group.as_ref().is_some_and(|group| {
                         group.phase == GroupPhase::Connected && group.camera.on
                     });
+                    Self::log(&format!(
+                        "[zcall-camera] device switch: kind=camera, requested={id}, active_device={:?}, restart={restart}, call_phase={:?}, group_phase={:?}",
+                        self.camera.as_ref().map(CameraCapture::backend_name),
+                        self.call.as_ref().map(|call| call.phase),
+                        self.group.as_ref().map(|group| group.phase)
+                    ));
                     if restart {
-                        self.stop_camera_capture();
+                        self.stop_camera_capture_with_reason("device-change");
                         if Self::start_camera_capture(self) {
                             Self::log("camera source switched in the active call");
                         } else {
@@ -6339,7 +6461,7 @@ impl EngineCore {
             // The worker may have ended before the next frame tick observed
             // it. Reuse the handle here or a camera-on/share-stop request is
             // acknowledged while no frames can be produced.
-            this.stop_camera_capture();
+            this.stop_camera_capture_with_reason("device-lost");
         }
         if this.camera.is_some() || this.camera_start_rx.is_some() {
             return true;
@@ -6351,7 +6473,11 @@ impl EngineCore {
         let (width, height, fps, bitrate) = profile.unwrap_or((640, 360, 15, 500_000));
         let generation = this.camera_start_generation.fetch_add(1, Ordering::AcqRel) + 1;
         Self::log(&format!(
-            "camera capture requested: device={device:?}, {width}x{height}@{fps}fps, bitrate={bitrate}bps, generation={generation}"
+            "[zcall-camera] capture requested: video_enabled={}, preview_camera={}, device={device:?}, backend={:?}, {width}x{height}@{fps}fps, bitrate={bitrate}bps, generation={generation}",
+            this.call.as_ref().is_some_and(|call| call.kind == 3)
+                || this.group.is_some(),
+            this.flags.preview_camera_out,
+            crate::devices::load_prefs().camera_backend
         ));
         let current_generation = Arc::clone(&this.camera_start_generation);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -6431,7 +6557,7 @@ impl EngineCore {
             }
             on
         } else {
-            self.stop_camera_capture();
+            self.stop_camera_capture_with_reason("camera-off");
             false
         };
         if let Some(call) = self.call.as_mut() {
@@ -6469,7 +6595,7 @@ impl EngineCore {
         let camera_on = if restore_camera {
             Self::start_camera_capture(self)
         } else {
-            self.stop_camera_capture();
+            self.stop_camera_capture_with_reason("camera-off");
             false
         };
         if let Some(call) = self.call.as_mut() {
@@ -6481,13 +6607,29 @@ impl EngineCore {
         self.sync_ui_state();
     }
 
-    fn stop_camera_capture(&mut self) {
+    fn stop_camera_capture_with_reason(&mut self, reason: &'static str) {
         self.camera_start_generation.fetch_add(1, Ordering::AcqRel);
         self.camera_start_rx = None;
+        if let Some(capture) = self.camera.as_ref() {
+            crate::zcall_log!(
+                "[zcall-camera] closing capture: reason={reason}, backend={}, call={:?}, group={:?}, sharing_screen={}, stats={:?}",
+                capture.backend_name(),
+                self.call.as_ref().map(|call| call.id),
+                self.group.as_ref().map(|group| group.call_id),
+                self.call
+                    .as_ref()
+                    .is_some_and(|call| call.camera.sharing_screen),
+                capture.stats()
+            );
+        }
         if let Some(capture) = self.camera.take() {
             capture.stop();
             Self::log("native camera capture stopped");
         }
+        self.camera_ui_frames = 0;
+        self.camera_rtp_packets = 0;
+        self.camera_stats_base = CameraStats::default();
+        self.camera_stats_at = Instant::now();
     }
 
     fn group_share_response(&mut self, data: &Value) {
@@ -6793,7 +6935,7 @@ impl EngineCore {
         let camera_on = if restore_camera {
             Self::start_camera_capture(self)
         } else {
-            self.stop_camera_capture();
+            self.stop_camera_capture_with_reason("camera-off");
             false
         };
         if let Some(media) = self.media.as_ref() {
@@ -6976,7 +7118,7 @@ impl EngineCore {
             // duplicate 12064/screenStarted pair.
             return;
         }
-        self.stop_camera_capture();
+        self.stop_camera_capture_with_reason("screen-share");
         let (camera_was_on, data) = self.call.as_mut().map_or((false, None), |call| {
             if call.phase != CallPhase::InCall {
                 return (false, None);
@@ -7821,6 +7963,10 @@ fn has_server_address(map: &serde_json::Map<String, Value>, keys: &[&str]) -> bo
             .and_then(Value::as_str)
             .is_some_and(|address| !address.is_empty())
     })
+}
+
+fn rate_per_second(count: u64, seconds: f64) -> f64 {
+    f64::from(u32::try_from(count).unwrap_or(u32::MAX)) / seconds
 }
 
 fn normalize_socket_addr(addr: SocketAddr) -> SocketAddr {

@@ -14,7 +14,7 @@ use openh264::encoder::{
     BitRate, Encoder, EncoderConfig, FrameRate, FrameType, Profile, UsageType,
 };
 use openh264::formats::YUVBuffer;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -28,12 +28,63 @@ pub struct EncodedCameraFrame {
     pub height: u32,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct CameraStats {
+    pub captured_frames: u64,
+    pub encoded_frames: u64,
+    pub dropped_frames: u64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct CameraDiagnostics {
+    captured: Arc<AtomicU64>,
+    encoded: Arc<AtomicU64>,
+    dropped: Arc<AtomicU64>,
+    first_keyframe: Arc<AtomicBool>,
+    last_error: Arc<Mutex<Option<String>>>,
+}
+
+impl CameraDiagnostics {
+    pub(crate) fn note_captured(&self) {
+        self.captured.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn note_encoded(&self) {
+        self.encoded.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn note_dropped(&self) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn note_keyframe(&self) -> bool {
+        !self.first_keyframe.swap(true, Ordering::Relaxed)
+    }
+
+    pub(crate) fn note_error(&self, error: &str) {
+        if let Ok(mut slot) = self.last_error.lock() {
+            *slot = Some(error.to_owned());
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> CameraStats {
+        CameraStats {
+            captured_frames: self.captured.load(Ordering::Relaxed),
+            encoded_frames: self.encoded.load(Ordering::Relaxed),
+            dropped_frames: self.dropped.load(Ordering::Relaxed),
+            last_error: self.last_error.lock().ok().and_then(|error| error.clone()),
+        }
+    }
+}
+
 pub struct CameraCapture {
     backend: &'static str,
     stop: Arc<AtomicBool>,
     force_keyframe: Arc<AtomicBool>,
     frames: Receiver<EncodedCameraFrame>,
     finished: Arc<AtomicBool>,
+    diagnostics: CameraDiagnostics,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -54,29 +105,14 @@ pub(super) fn encode_camera_frame(
     encoder: &mut Option<VideoEncoder>,
     force_keyframe: &AtomicBool,
     context: &CameraFrameContext,
+    diagnostics: &CameraDiagnostics,
     tx: &std::sync::mpsc::SyncSender<EncodedCameraFrame>,
 ) -> bool {
     if take_keyframe_request(force_keyframe) {
         *encoder = None;
     }
-    if encoder.is_none() {
-        *encoder = match VideoEncoder::new(context.config) {
-            Ok(encoder) => {
-                crate::zcall_log!(
-                    "[zcall-camera] video encoder ready: {} hardware={}",
-                    match encoder.codec() {
-                        crate::ui::encoder::VideoCodec::H264 => "H.264",
-                        crate::ui::encoder::VideoCodec::H265 => "H.265",
-                    },
-                    encoder.is_hardware()
-                );
-                Some(encoder)
-            }
-            Err(error) => {
-                crate::zcall_log!("[zcall-camera] video encoder init failed: {error}");
-                return true;
-            }
-        };
+    if !ensure_camera_encoder(encoder, context, diagnostics, data.len()) {
+        return true;
     }
     let Some(yuv) = yuyv_to_i420(
         data,
@@ -84,27 +120,172 @@ pub(super) fn encode_camera_frame(
         context.actual_height,
         context.stride,
     ) else {
-        crate::zcall_log!("[zcall-camera] Dropped malformed YUYV frame");
+        crate::zcall_log!(
+            "[zcall-camera] Dropped malformed YUYV frame: {} bytes, stride={}, {}x{}",
+            data.len(),
+            context.stride,
+            context.actual_width,
+            context.actual_height
+        );
+        diagnostics.note_dropped();
         return true;
     };
     let encoded = encoder.as_mut().map(|encoder| encoder.encode_i420(&yuv));
     match encoded {
         Some(Ok(Some(frame))) => {
+            diagnostics.note_encoded();
+            if frame.key {
+                log_camera_keyframe(
+                    diagnostics,
+                    &frame.data,
+                    context.frame_width,
+                    context.frame_height,
+                );
+            }
             let output = EncodedCameraFrame {
                 data: frame.data,
                 key: frame.key,
                 width: context.frame_width,
                 height: context.frame_height,
             };
-            !matches!(tx.try_send(output), Err(TrySendError::Disconnected(_)))
+            match tx.try_send(output) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_)) => {
+                    diagnostics.note_dropped();
+                    crate::zcall_debug!(
+                        "[zcall-camera] preview frame dropped: camera-to-engine queue is full"
+                    );
+                    true
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    diagnostics.note_dropped();
+                    crate::zcall_debug!(
+                        "[zcall-camera] preview frame dropped: engine receiver is closed"
+                    );
+                    false
+                }
+            }
         }
-        Some(Ok(None)) | None => true,
+        Some(Ok(None)) | None => {
+            crate::zcall_trace!("[zcall-camera] encoder skipped a frame");
+            true
+        }
         Some(Err(error)) => {
             crate::zcall_log!("[zcall-camera] video encode: {error}");
+            diagnostics.note_error(&format!("encode: {error}"));
+            diagnostics.note_dropped();
             *encoder = None;
             true
         }
     }
+}
+
+fn ensure_camera_encoder(
+    encoder: &mut Option<VideoEncoder>,
+    context: &CameraFrameContext,
+    diagnostics: &CameraDiagnostics,
+    input_bytes: usize,
+) -> bool {
+    let first_input = encoder.is_none();
+    if encoder.is_none() {
+        *encoder = match VideoEncoder::new(context.config) {
+            Ok(encoder) => {
+                crate::zcall_log!(
+                    "[zcall-camera] encoder ready: active_encoder={} codec={} input={}x{}@{}fps output={}x{} bitrate={}bps",
+                    if encoder.is_hardware() {
+                        "GStreamer hardware"
+                    } else {
+                        "OpenH264"
+                    },
+                    match encoder.codec() {
+                        crate::ui::encoder::VideoCodec::H264 => "H.264",
+                        crate::ui::encoder::VideoCodec::H265 => "H.265",
+                    },
+                    context.actual_width,
+                    context.actual_height,
+                    context.config.fps,
+                    context.frame_width,
+                    context.frame_height,
+                    context.config.bitrate
+                );
+                Some(encoder)
+            }
+            Err(error) => {
+                crate::zcall_log!("[zcall-camera] video encoder init failed: {error}");
+                diagnostics.note_error(&format!("encoder init: {error}"));
+                return false;
+            }
+        };
+    }
+    if first_input {
+        crate::zcall_debug!(
+            "[zcall-camera] first frame to encoder: input={input_bytes} bytes, stride={}, {}x{}",
+            context.stride,
+            context.actual_width,
+            context.actual_height
+        );
+    }
+    true
+}
+
+fn log_camera_keyframe(diagnostics: &CameraDiagnostics, data: &[u8], width: u32, height: u32) {
+    let (sps, pps, idr) = annex_b_nal_bytes(data);
+    let message = format_args!(
+        "[zcall-camera] keyframe IDR: total={} bytes, sps={sps} bytes, pps={pps} bytes, idr={idr} bytes, {width}x{height}",
+        data.len()
+    );
+    if diagnostics.note_keyframe() {
+        crate::zcall_log!("{message}");
+    } else {
+        crate::zcall_debug!("{message}");
+    }
+}
+
+fn annex_b_nal_bytes(data: &[u8]) -> (usize, usize, usize) {
+    let mut sps = 0usize;
+    let mut pps = 0usize;
+    let mut idr = 0usize;
+    let mut offset = 0usize;
+    let mut nal_start = None;
+    while offset + 2 < data.len() {
+        let prefix = if data[offset..].starts_with(&[0, 0, 0, 1]) {
+            4
+        } else if data[offset..].starts_with(&[0, 0, 1]) {
+            3
+        } else {
+            offset += 1;
+            continue;
+        };
+        if let Some(start) = nal_start {
+            let mut end = offset;
+            while end > start && data[end - 1] == 0 {
+                end -= 1;
+            }
+            let size = end.saturating_sub(start);
+            match data[start] & 0x1f {
+                7 => sps = sps.saturating_add(size),
+                8 => pps = pps.saturating_add(size),
+                5 => idr = idr.saturating_add(size),
+                _ => {}
+            }
+        }
+        nal_start = Some(offset + prefix);
+        offset += prefix;
+    }
+    if let Some(start) = nal_start {
+        let mut end = data.len();
+        while end > start && data[end - 1] == 0 {
+            end -= 1;
+        }
+        let size = end.saturating_sub(start);
+        match data[start] & 0x1f {
+            7 => sps = sps.saturating_add(size),
+            8 => pps = pps.saturating_add(size),
+            5 => idr = idr.saturating_add(size),
+            _ => {}
+        }
+    }
+    (sps, pps, idr)
 }
 
 fn select_camera_backend<T>(
@@ -192,6 +373,11 @@ impl CameraCapture {
     #[must_use]
     pub const fn backend_name(&self) -> &'static str {
         self.backend
+    }
+
+    #[must_use]
+    pub fn stats(&self) -> CameraStats {
+        self.diagnostics.snapshot()
     }
 
     pub fn try_recv(&self) -> Option<EncodedCameraFrame> {

@@ -55,10 +55,24 @@ impl UiTransport for InProcessUiTransport {
 
 impl InProcessUiTransport {
     fn queue_video(&self, local: bool, key: bool, codec: &str, data: &[u8], src: Option<u32>) {
-        if data.is_empty()
-            || data.len() > MAX_VIDEO_FRAME
-            || self.queued_video.load(Ordering::Relaxed) > MAX_QUEUED_VIDEO
-        {
+        if data.is_empty() {
+            crate::zcall_debug!(
+                "[zcall-ui] preview frame dropped: local={local}, src={src:?}, empty payload"
+            );
+            return;
+        }
+        if data.len() > MAX_VIDEO_FRAME {
+            crate::zcall_log!(
+                "[zcall-ui] preview frame dropped: local={local}, src={src:?}, {} bytes exceeds {}",
+                data.len(),
+                MAX_VIDEO_FRAME
+            );
+            return;
+        }
+        if self.queued_video.load(Ordering::Relaxed) > MAX_QUEUED_VIDEO {
+            crate::zcall_debug!(
+                "[zcall-ui] preview frame dropped: local={local}, src={src:?}, queue depth exceeds {MAX_QUEUED_VIDEO}"
+            );
             return;
         }
         self.queued_video.fetch_add(1, Ordering::Relaxed);

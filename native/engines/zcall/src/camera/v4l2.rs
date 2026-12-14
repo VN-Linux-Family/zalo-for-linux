@@ -1,6 +1,8 @@
 //! V4L2 device probing and capture-format negotiation.
 
-use super::{encode_camera_frame, CameraCapture, CameraFrameContext};
+use super::{
+    encode_camera_frame, CameraCapture, CameraDiagnostics, CameraFrameContext, EncodedCameraFrame,
+};
 use crate::ui::encoder::{EncoderConfig, PixelFormat, VideoEncoder};
 use std::fs;
 use std::path::Path;
@@ -22,11 +24,140 @@ use v4l::io::traits::CaptureStream;
 use v4l::video::Capture;
 
 #[cfg(target_os = "linux")]
+fn io_error_detail(error: &std::io::Error) -> String {
+    format!(
+        "kind={:?} errno={:?} message={}",
+        error.kind(),
+        error.raw_os_error(),
+        error
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn format_fps(interval: &v4l::frameinterval::FrameIntervalEnum) -> String {
+    match interval {
+        v4l::frameinterval::FrameIntervalEnum::Discrete(fraction) => {
+            let numerator = fraction.numerator.max(1);
+            format!("{}fps", fraction.denominator / numerator)
+        }
+        v4l::frameinterval::FrameIntervalEnum::Stepwise(step) => {
+            format!("stepwise({} - {})", step.max, step.min)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn describe_video_node(path: &str) -> String {
+    let Ok(device) = Device::with_path(path) else {
+        return format!("node={path} open=error");
+    };
+    let Ok(caps) = device.query_caps() else {
+        return format!("node={path} caps=error");
+    };
+    let formats = device.enum_formats().unwrap_or_default();
+    let mut format_parts = Vec::new();
+    for format in formats.iter().take(8) {
+        let mut size_parts = Vec::new();
+        if let Ok(sizes) = device.enum_framesizes(format.fourcc) {
+            for size in sizes.iter().take(6) {
+                let size_text = match &size.size {
+                    v4l::framesize::FrameSizeEnum::Discrete(discrete) => {
+                        let fps = device
+                            .enum_frameintervals(format.fourcc, discrete.width, discrete.height)
+                            .map_or_default(|intervals| {
+                                intervals
+                                    .iter()
+                                    .take(6)
+                                    .map(|interval| format_fps(&interval.interval))
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            });
+                        format!("{}x{}@[{fps}]", discrete.width, discrete.height)
+                    }
+                    v4l::framesize::FrameSizeEnum::Stepwise(step) => format!(
+                        "stepwise({}x{}-{}x{} step {}x{})",
+                        step.min_width,
+                        step.min_height,
+                        step.max_width,
+                        step.max_height,
+                        step.step_width,
+                        step.step_height
+                    ),
+                };
+                size_parts.push(size_text);
+            }
+        }
+        format_parts.push(format!(
+            "{}:{}[{}]",
+            format.fourcc,
+            format.description.trim(),
+            size_parts.join(";")
+        ));
+    }
+    format!(
+        "node={path} card=\"{}\" driver=\"{}\" bus=\"{}\" caps={:?} formats=[{}]",
+        caps.card,
+        caps.driver,
+        caps.bus,
+        caps.capabilities,
+        format_parts.join(" ")
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn log_video_inventory(stage: &str) {
+    let directory = Path::new("/sys/class/video4linux");
+    let Ok(entries) = fs::read_dir(directory) else {
+        crate::zcall_log!(
+            "[zcall-camera] V4L2 inventory {stage}: /sys/class/video4linux unavailable"
+        );
+        return;
+    };
+    let mut nodes = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with("video")
+                .then(|| format!("/dev/{name}"))
+                .filter(|path| Path::new(path).exists())
+        })
+        .collect::<Vec<_>>();
+    nodes.sort();
+    if nodes.is_empty() {
+        crate::zcall_log!("[zcall-camera] V4L2 inventory {stage}: no /dev/video* nodes");
+        return;
+    }
+    for node in nodes {
+        crate::zcall_log!(
+            "[zcall-camera] V4L2 inventory {stage}: {}",
+            describe_video_node(&node)
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn log_privacy_control(device: &Device, path: &str) {
+    // V4L2_CID_PRIVACY from linux/v4l2-controls.h.
+    const V4L2_CID_PRIVACY: u32 = 0x009a_0910;
+    match device.control(V4L2_CID_PRIVACY) {
+        Ok(control) => crate::zcall_log!(
+            "[zcall-camera] V4L2 privacy control {path}: value={:?}",
+            control.value
+        ),
+        Err(error) => crate::zcall_debug!(
+            "[zcall-camera] V4L2 privacy control {path} unavailable: {}",
+            io_error_detail(&error)
+        ),
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub(super) fn open_camera_device(
     device_path: Option<&str>,
     width: u32,
     height: u32,
 ) -> Result<(Device, String, usize, usize, usize), String> {
+    log_video_inventory("before-open");
     // Inventory only advertises nodes with V4L2 capture + streaming capability
     // and YUYV support. Probe the saved choice first, then try the other verified
     // nodes; a metadata node or a capture node that rejects our format is not a
@@ -53,6 +184,8 @@ pub(super) fn open_camera_device(
                     actual_width,
                     actual_height
                 );
+                log_privacy_control(&device, &path);
+                log_video_inventory("after-open");
                 return Ok((device, path, actual_width, actual_height, stride));
             }
             Err(error) => {
@@ -74,16 +207,32 @@ fn try_open_camera_device(
     width: u32,
     height: u32,
 ) -> Result<(Device, usize, usize, usize), String> {
-    let device = Device::with_path(path).map_err(|error| format!("Open {path}: {error}"))?;
-    let mut format = device
-        .format()
-        .map_err(|error| format!("Read camera format {path}: {error}"))?;
+    let device = Device::with_path(path).map_err(|error| {
+        crate::zcall_log!(
+            "[zcall-camera] V4L2 open failed: path={path}, {}",
+            io_error_detail(&error)
+        );
+        format!("Open {path}: {error}")
+    })?;
+    let mut format = device.format().map_err(|error| {
+        crate::zcall_debug!(
+            "[zcall-camera] V4L2 read format failed: path={path}, {}",
+            io_error_detail(&error)
+        );
+        format!("Read camera format {path}: {error}")
+    })?;
     format.width = width.clamp(160, 1920) & !1;
     format.height = height.clamp(120, 1080) & !1;
     format.fourcc = FourCC::new(b"YUYV");
-    let format = device
-        .set_format(&format)
-        .map_err(|error| format!("Configure camera {path}: {error}"))?;
+    let format = device.set_format(&format).map_err(|error| {
+        crate::zcall_log!(
+            "[zcall-camera] V4L2 set format failed: path={path}, {}x{} YUYV, {}",
+            format.width,
+            format.height,
+            io_error_detail(&error)
+        );
+        format!("Configure camera {path}: {error}")
+    })?;
 
     if format.fourcc != FourCC::new(b"YUYV") {
         return Err(format!(
@@ -127,6 +276,95 @@ fn apply_capture_fps(device: &Device, fps: u32) -> u32 {
     }
 }
 
+#[cfg(target_os = "linux")]
+struct V4l2Worker {
+    stream: MmapStream<'static>,
+    path: String,
+    frame_context: CameraFrameContext,
+    stop: Arc<AtomicBool>,
+    force_keyframe: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+    diagnostics: CameraDiagnostics,
+    tx: std::sync::mpsc::SyncSender<EncodedCameraFrame>,
+}
+
+#[cfg(target_os = "linux")]
+fn run_v4l2_worker(worker: V4l2Worker) {
+    let V4l2Worker {
+        mut stream,
+        path,
+        frame_context,
+        stop: worker_stop,
+        force_keyframe: worker_force_keyframe,
+        finished: worker_finished,
+        diagnostics: worker_diagnostics,
+        tx,
+    } = worker;
+    let mut encoder: Option<VideoEncoder> = None;
+    let mut frame_count = 0u64;
+    crate::zcall_log!("[zcall-camera] V4L2 capture worker started");
+
+    while !worker_stop.load(Ordering::Relaxed) {
+        match stream.next() {
+            Ok((data, _metadata)) => {
+                frame_count += 1;
+                worker_diagnostics.note_captured();
+                if frame_count == 1 {
+                    crate::zcall_log!(
+                        "[zcall-camera] first_frame captured: path={path}, {} bytes, {}x{}, stride={}",
+                        data.len(),
+                        frame_context.actual_width,
+                        frame_context.actual_height,
+                        frame_context.stride
+                    );
+                }
+                let expected = frame_context
+                    .stride
+                    .saturating_mul(frame_context.actual_height);
+                if data.is_empty() {
+                    crate::zcall_log!("[zcall-camera] V4L2 frame {frame_count} is 0 bytes");
+                } else if data.len() < expected {
+                    crate::zcall_log!(
+                        "[zcall-camera] V4L2 short frame {frame_count}: {} bytes < expected {expected}",
+                        data.len()
+                    );
+                }
+                crate::zcall_trace!(
+                    "[zcall-camera] V4L2 frame {frame_count}: {} bytes",
+                    data.len()
+                );
+                if !encode_camera_frame(
+                    data,
+                    &mut encoder,
+                    &worker_force_keyframe,
+                    &frame_context,
+                    &worker_diagnostics,
+                    &tx,
+                ) {
+                    break;
+                }
+            }
+            Err(error) => {
+                if !worker_stop.load(Ordering::Relaxed) {
+                    crate::zcall_log!(
+                        "[zcall-camera] V4L2 capture error: {}",
+                        io_error_detail(&error)
+                    );
+                    worker_diagnostics
+                        .note_error(&format!("V4L2 capture: {}", io_error_detail(&error)));
+                }
+                break;
+            }
+        }
+    }
+    crate::zcall_log!(
+        "[zcall-camera] V4L2 capture worker ended after {frame_count} frame(s), stop_requested={}, last_error={:?}",
+        worker_stop.load(Ordering::Relaxed),
+        worker_diagnostics.snapshot().last_error
+    );
+    worker_finished.store(true, Ordering::Release);
+}
+
 pub(super) fn start_v4l2(
     device_path: Option<&str>,
     width: u32,
@@ -168,7 +406,7 @@ pub(super) fn start_v4l2(
             frame_width: u32::try_from(actual_width).unwrap_or(width),
             frame_height: u32::try_from(actual_height).unwrap_or(height),
         };
-        let mut stream = MmapStream::with_buffers(&device, Type::VideoCapture, 4)
+        let stream = MmapStream::with_buffers(&device, Type::VideoCapture, 4)
             .map_err(|error| format!("Create V4L2 stream {path}: {error}"))?;
         crate::zcall_log!(
             "[zcall-camera] V4L2 mmap stream ready: path={path}, buffers=4, encoder=GStreamer hardware with OpenH264 fallback, intra_period={} frames",
@@ -180,45 +418,22 @@ pub(super) fn start_v4l2(
         let worker_force_keyframe = force_keyframe.clone();
         let finished = Arc::new(AtomicBool::new(false));
         let worker_finished = finished.clone();
+        let diagnostics = CameraDiagnostics::default();
+        let worker_diagnostics = diagnostics.clone();
         let (tx, frames) = sync_channel(1);
         let worker = thread::Builder::new()
             .name("zcall-camera".into())
             .spawn(move || {
-                let mut encoder: Option<VideoEncoder> = None;
-                let mut frame_count = 0u64;
-                crate::zcall_log!("[zcall-camera] V4L2 capture worker started");
-
-                while !worker_stop.load(Ordering::Relaxed) {
-                    match stream.next() {
-                        Ok((data, _metadata)) => {
-                            frame_count += 1;
-                            crate::zcall_trace!(
-                                "[zcall-camera] V4L2 frame {frame_count}: {} bytes",
-                                data.len()
-                            );
-                            if !encode_camera_frame(
-                                data,
-                                &mut encoder,
-                                &worker_force_keyframe,
-                                &frame_context,
-                                &tx,
-                            ) {
-                                break;
-                            }
-                        }
-                        Err(error) => {
-                            if !worker_stop.load(Ordering::Relaxed) {
-                                crate::zcall_log!("[zcall-camera] V4L2 capture: {error}");
-                            }
-                            break;
-                        }
-                    }
-                }
-                crate::zcall_log!(
-                    "[zcall-camera] V4L2 capture worker ended after {frame_count} frame(s), stop_requested={}",
-                    worker_stop.load(Ordering::Relaxed)
-                );
-                worker_finished.store(true, Ordering::Release);
+                run_v4l2_worker(V4l2Worker {
+                    stream,
+                    path,
+                    frame_context,
+                    stop: worker_stop,
+                    force_keyframe: worker_force_keyframe,
+                    finished: worker_finished,
+                    diagnostics: worker_diagnostics,
+                    tx,
+                });
             })
             .map_err(|error| format!("Start camera worker: {error}"))?;
 
@@ -228,6 +443,7 @@ pub(super) fn start_v4l2(
             force_keyframe,
             frames,
             finished,
+            diagnostics,
             worker: Mutex::new(Some(worker)),
         })
     }
