@@ -304,6 +304,11 @@ impl VideoEncoder {
     }
 
     fn advance_hardware(&mut self) -> Result<(), String> {
+        let usage = if self.config.screen {
+            "screen"
+        } else {
+            "camera"
+        };
         if self.codec == VideoCodec::H265 {
             self.codec = VideoCodec::H264;
             self.hardware = h264_encoder_candidates();
@@ -317,6 +322,13 @@ impl VideoEncoder {
                         candidate.kind.label(),
                         candidate.element,
                         self.codec.signaling_name()
+                    );
+                    super::logging::set_encoder_backend(
+                        usage,
+                        self.codec.signaling_name(),
+                        candidate.kind.label(),
+                        Some(candidate.element),
+                        true,
                     );
                     self.state = EncoderState::GStreamer(pipeline);
                     return Ok(());
@@ -334,6 +346,7 @@ impl VideoEncoder {
             .map_err(|error| format!("OpenH264 encoder failed: {error}"))?;
         self.codec = VideoCodec::H264;
         crate::zcall_log!("[zcall-video] using the OpenH264 software encoder");
+        super::logging::set_encoder_backend(usage, "h264", "OpenH264", None, false);
         self.state = EncoderState::OpenH264(Box::new(encoder));
         Ok(())
     }

@@ -30,6 +30,7 @@ use gstreamer_video as gst_video;
 use openh264::formats::YUVSource;
 
 use crate::ui::events::{Event, FrameData};
+use crate::ui::logging;
 
 const REPLAY_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_QUEUED_PACKETS: usize = 16;
@@ -389,9 +390,11 @@ impl Drop for DecoderHub {
 fn decode_stream(source: &Arc<StreamSource>, codec: &'static str, stream: StreamContext<'_>) {
     let local = stream.local;
     let src = stream.src;
+    let usage = stream_usage(local, src);
     if let Err(error) = ensure_gstreamer() {
         crate::zcall_log!("[zcall-video] stream local={local} src={src}: {error}; using OpenH264");
         if codec == "h264" {
+            logging::set_decoder_backend(&usage, "h264", "OpenH264", None, false);
             run_software(source, stream);
         }
         return;
@@ -437,12 +440,14 @@ fn decode_stream(source: &Arc<StreamSource>, codec: &'static str, stream: Stream
         crate::zcall_log!(
             "[zcall-video] stream local={local} src={src}: using OpenH264 software decoder"
         );
+        logging::set_decoder_backend(&usage, "h264", "OpenH264", None, false);
         mark_software_chosen(codec_index);
         run_software(source, stream);
     } else {
         crate::zcall_log!(
             "[zcall-video] stream local={local} src={src}: no clean H.265 hardware decoder; keeping the stream on the H.264 default"
         );
+        logging::set_decoder_backend(&usage, "h265", "unavailable", None, false);
     }
 }
 
@@ -460,6 +465,7 @@ fn run_hardware(
 ) -> HardwareOutcome {
     let local = stream.local;
     let src = stream.src;
+    let usage = stream_usage(local, src);
     let start_guard = HARDWARE_START
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -496,6 +502,13 @@ fn run_hardware(
                 "[zcall-video] stream local={local} src={src}: {} ({}) decoding {codec}, first frame end-to-end {latency:?}",
                 candidate.kind.label(),
                 candidate.element
+            );
+            logging::set_decoder_backend(
+                &usage,
+                codec,
+                candidate.kind.label(),
+                Some(candidate.element),
+                true,
             );
         }
         if let Some(error) = pipeline.error() {
@@ -650,7 +663,6 @@ impl DecoderPipeline {
             .block(false)
             .do_timestamp(false)
             .build();
-        src.set_property("max-buffers", 8u64);
         let parser = make_element(parser_name)?;
         let decoder_element = make_element(decoder)?;
         let convert = make_element("videoconvert")?;
@@ -776,6 +788,14 @@ pub(crate) fn hevc_decode_hardware_available() -> bool {
         && H265_DECODERS
             .iter()
             .any(|candidate| gst::ElementFactory::find(candidate.element).is_some())
+}
+
+fn stream_usage(local: bool, src: u32) -> String {
+    if local {
+        "local".to_string()
+    } else {
+        format!("peer-{src}")
+    }
 }
 
 fn decoder_candidates(codec: &str) -> &'static [DecoderCandidate] {
