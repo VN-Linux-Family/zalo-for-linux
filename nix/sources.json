@@ -2,23 +2,15 @@
   "version": "26.12.10",
   "assets": {
     "zadark": {
-      "aarch64-linux": {
-        "name": "Zalo-26.12.10+ZaDark-26.3-e4dba2b-aarch64.AppImage",
-        "hash": "sha256-UiHk6RP7Bs2+5letSUiJXET+VxgrKF+3LYfo1fTQPsY="
-      },
       "x86_64-linux": {
         "name": "Zalo-26.12.10+ZaDark-26.3-e4dba2b-x86_64.AppImage",
-        "hash": "sha256-LdvW8UlsJM5/7zf95sGyv95cIbz0Jv3sTLTGPynQx54="
+        "hash": "sha256-iYSANxilaKfD96mIHifK7ZAIh+94GXa8ITPmpL/znHg="
       }
     },
     "original": {
-      "aarch64-linux": {
-        "name": "Zalo-26.12.10-Original-e4dba2b-aarch64.AppImage",
-        "hash": "sha256-Z+CZvHzMNZYy6VN429YbLbeQmkaxaVV1lx1ZISbBSiY="
-      },
       "x86_64-linux": {
         "name": "Zalo-26.12.10-Original-e4dba2b-x86_64.AppImage",
-        "hash": "sha256-r1HCmNr70D0yRAbTVw332ar5YcHU6F5vLEackd0/IDA="
+        "hash": "sha256-oPdUPGZ11bCbDBl5H/9T+jMmH6hk9HUp5bX7WsS/O50="
       }
     }
   }
