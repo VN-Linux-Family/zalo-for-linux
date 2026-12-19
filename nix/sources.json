@@ -4,13 +4,13 @@
     "zadark": {
       "x86_64-linux": {
         "name": "Zalo-26.12.10+ZaDark-26.3-e4dba2b-x86_64.AppImage",
-        "hash": "sha256-ioH899nDTFFWr+AkZB7kjKai92vlahK+TtkwuSde4w8="
+        "hash": "sha256-E3GFpvX6AbhtVxxBLlg4Tu0qv+nQ1c7Zad+qNiFViwY="
       }
     },
     "original": {
       "x86_64-linux": {
         "name": "Zalo-26.12.10-Original-e4dba2b-x86_64.AppImage",
-        "hash": "sha256-N2mSCOvdsSI+T9fp25NZ4dGMGP2uHCjrA/e/X6a2Upw="
+        "hash": "sha256-LnZ1nKdFsv82vjpn4Q4KsI8OFA7sAbOTOOne64IUwFk="
       }
     }
   }
