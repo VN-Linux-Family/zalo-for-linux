@@ -6,7 +6,7 @@
  * helper (Zalo.app/Contents/ZaloHelper.app/Contents/MacOS/ZaloCall, a Qt
  * Widgets program), plus the Zalo Segoe UI fonts of app/pc-dist. Nothing is
  * committed: everything comes from the DMG at build time, into
- * app/zcall-assets/.
+ * app/native/zcall/assets/, beside the zcall binary.
  *
  * ZaloCall compiles its files in with Qt's resource system (rcc, format 3).
  * qInitResources_ZaloCallWindows() hands the three tables to
@@ -28,7 +28,7 @@ const logger = require('./utils/logger');
 const { TEMP_DIR, APP_PC_DIST, APP_ZCALL_ASSETS } = require('./utils/paths');
 const SYMBOL = '__Z30qInitResources_ZaloCallWindowsv';
 
-// What plugins/zcall/ui uses: the build fails if one is missing.
+// What the Rust call UI loads: the build fails if one is missing.
 const REQUIRED = [
     'icon2/resources/offical-v2/endcall.png',
     'icon2/resources/offical-v2/accept_audiocall.png',
@@ -54,6 +54,7 @@ const REQUIRED = [
     'icon/resources/offical/close_white.png',
     'icon/resources/offical/icn_callsetting_check.png',
     'sound/zalo_ringtone.mp3',
+    'sound/zalo_ringtone.wav',
     'sound/zalo_ringback.mp3',
     'sound/endcall.mp3',
     'fonts/ZaloSegoeUI-Regular.ttf',

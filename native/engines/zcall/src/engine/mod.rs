@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::camera::{CameraCapture, EncodedCameraFrame};
+use crate::camera::{CameraCapture, CameraStats, EncodedCameraFrame};
 use crate::media::{GroupMediaEvent, MediaKind, MediaRole, MediaSessionParams, ZrtcMediaBackend};
 use crate::screen::{EncodedScreenFrame, ScreenCapture};
 use crate::ui::{UiAction, UiTransport};
@@ -270,6 +270,11 @@ pub struct EngineCore {
     group_notice_until: Option<Instant>,
     flags: EngineFlags,
     camera_tx_frames: u64,
+    camera_ui_frames: u64,
+    camera_rtp_packets: u64,
+    camera_stats_at: Instant,
+    camera_stats_base: CameraStats,
+    camera_last_error: Option<String>,
     camera_restart_after: Option<Instant>,
     last_camera_keyframe_request: Option<Instant>,
     last_screen_keyframe_request: Option<Instant>,
@@ -663,6 +668,11 @@ impl EngineCore {
             group_notice_until: None,
             flags: EngineFlags::default(),
             camera_tx_frames: 0,
+            camera_ui_frames: 0,
+            camera_rtp_packets: 0,
+            camera_stats_at: Instant::now(),
+            camera_stats_base: CameraStats::default(),
+            camera_last_error: None,
             camera_restart_after: None,
             last_camera_keyframe_request: None,
             last_screen_keyframe_request: None,
@@ -734,6 +744,7 @@ impl EngineCore {
         self.tick_screen_watchdog();
         self.tick_camera_start();
         self.tick_camera_frames();
+        self.tick_camera_stats();
         self.tick_remote_video_frames();
         self.tick_device_inventory(Instant::now());
         self.tick_deadlines();
@@ -1026,7 +1037,7 @@ impl EngineCore {
                     profile.fps,
                     profile.bitrate / 1000
                 ));
-                self.stop_camera_capture();
+                self.stop_camera_capture_with_reason("screen-share");
                 if !Self::start_camera_capture(self) {
                     // A group camera is an independent SFU stream. A failed
                     // profile restart must clear that bit too, otherwise the
@@ -1326,7 +1337,15 @@ impl EngineCore {
         match result {
             Ok(capture) => {
                 self.camera = Some(capture);
-                Self::log("native camera/OpenH264 capture started asynchronously");
+                self.camera_stats_base = self
+                    .camera
+                    .as_ref()
+                    .map_or_else(CameraStats::default, CameraCapture::stats);
+                self.camera_stats_at = Instant::now();
+                self.camera_ui_frames = 0;
+                self.camera_rtp_packets = 0;
+                self.camera_last_error = None;
+                Self::log("native camera capture started asynchronously");
                 if let Some(media) = self.media.as_ref() {
                     media.note_debug_event("camera-capture started");
                 }
@@ -1360,6 +1379,7 @@ impl EngineCore {
                 }
             }
             Err(error) => {
+                self.camera_last_error = Some(error.clone());
                 Self::log(&format!("camera capture unavailable: {error}"));
                 self.flags.camera.error_reported = true;
                 if let Some(media) = self.media.as_ref() {
@@ -1404,6 +1424,44 @@ impl EngineCore {
             self.forward_camera_frame(&frame, media_running);
         }
         self.finish_camera_stream_if_ended();
+    }
+
+    fn tick_camera_stats(&mut self) {
+        let Some(camera) = self.camera.as_ref() else {
+            return;
+        };
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.camera_stats_at);
+        if elapsed < Duration::from_secs(3) {
+            return;
+        }
+        let seconds = elapsed.as_secs_f64().max(0.001);
+        let stats = camera.stats();
+        let captured = stats
+            .captured_frames
+            .saturating_sub(self.camera_stats_base.captured_frames);
+        let encoded = stats
+            .encoded_frames
+            .saturating_sub(self.camera_stats_base.encoded_frames);
+        let ui_frames = self.camera_ui_frames;
+        let last_error = stats
+            .last_error
+            .clone()
+            .or_else(|| self.camera_last_error.clone());
+        crate::zcall_log!(
+            "[zcall-camera] stats: call={:?}, capture_fps={:.1}, encode_fps={:.1}, ui_preview_fps={:.1}, rtp_video_packets_sent={}, dropped_frames={}, last_camera_error={:?}, backend={}",
+            self.call.as_ref().map(|call| call.id),
+            rate_per_second(captured, seconds),
+            rate_per_second(encoded, seconds),
+            rate_per_second(ui_frames, seconds),
+            self.camera_rtp_packets,
+            stats.dropped_frames,
+            last_error,
+            camera.backend_name()
+        );
+        self.camera_stats_base = stats;
+        self.camera_stats_at = now;
+        self.camera_ui_frames = 0;
     }
 
     fn restart_camera_if_requested(&mut self) {
@@ -1478,10 +1536,21 @@ impl EngineCore {
 
     fn forward_camera_frame(&mut self, frame: &EncodedCameraFrame, media_running: bool) {
         let mut request_keyframe = false;
+        let rtp_before = self.camera_rtp_packets;
         if let Some(media) = self.media.as_ref() {
             match media.send_video_frame(frame.key, &frame.data) {
                 Ok(packets) => {
                     self.camera_tx_frames = self.camera_tx_frames.saturating_add(1);
+                    self.camera_rtp_packets =
+                        self.camera_rtp_packets.saturating_add(packets as u64);
+                    if rtp_before == 0 && packets > 0 {
+                        crate::zcall_log!(
+                            "[zcall-media] first_rtp_video_packet: key={}, frame_bytes={}, rtp_packets={}, mode=one-to-one",
+                            frame.key,
+                            frame.data.len(),
+                            packets
+                        );
+                    }
                     if self.camera_tx_frames <= 3 || frame.key {
                         media.note_debug_event(&format!(
                             "camera-frame key={} bytes={} packets={packets} frame={}",
@@ -1496,6 +1565,7 @@ impl EngineCore {
                     request_keyframe = packets == 0 && media_running;
                 }
                 Err(error) => {
+                    self.camera_last_error = Some(format!("rtp send: {error}"));
                     Self::log(&format!("camera H.264 send failed: {error}"));
                     if !self.flags.camera.send_fail_logged {
                         self.flags.camera.send_fail_logged = true;
@@ -1522,13 +1592,25 @@ impl EngineCore {
             let codec =
                 crate::video::avc_codec_string(&frame.data).unwrap_or_else(|| fallback.to_owned());
             ui.send_local_video_frame(frame.key, &codec, &frame.data, None);
+            self.camera_ui_frames = self.camera_ui_frames.saturating_add(1);
+            if self.camera_ui_frames == 1 || self.camera_ui_frames.is_multiple_of(60) {
+                crate::zcall_debug!(
+                    "[zcall-camera] local preview -> UI: key={}, codec={codec}, {} bytes, frame={}, ui_frames={}",
+                    frame.key,
+                    frame.data.len(),
+                    self.camera_tx_frames,
+                    self.camera_ui_frames
+                );
+            }
+        } else if self.camera_tx_frames == 1 {
+            crate::zcall_debug!("[zcall-camera] local preview dropped: no UI transport attached");
         }
     }
 
     fn finish_camera_stream_if_ended(&mut self) {
         if self.camera.as_ref().is_some_and(CameraCapture::is_finished) {
             Self::log("camera capture worker ended (device lost or stream closed)");
-            self.stop_camera_capture();
+            self.stop_camera_capture_with_reason("device-lost");
             self.camera_restart_after = Some(Instant::now() + Duration::from_secs(2));
         }
     }
@@ -1639,9 +1721,9 @@ impl EngineCore {
         if let Some((phase, role)) = expired {
             match (phase, role) {
                 (CallPhase::Outgoing | CallPhase::Ringing, CallRole::Caller) => {
-                    // A timed-out outgoing call is still an outgoing call that
-                    // ended before connection: mirror the user's local hangup
-                    // at 00:00 rather than presenting it as a missed/failed call.
+                    // Caller side: 103 at 00:00, so the outgoing entry is a
+                    // missed/cancelled call with the timeout reason. The callee
+                    // logs its own 103 no-answer when its ring deadline fires.
                     Self::log("outgoing call timed out before connection; ending at 00:00");
                     self.hangup("timeout");
                 }
@@ -1665,7 +1747,9 @@ impl EngineCore {
             GroupPhase::Calling => self.group_cancel("no-answer"),
             GroupPhase::Incoming => self.group_reject("no-answer"),
             GroupPhase::Connecting => {
-                self.group_send_answer(3);
+                // The member accepted but the SFU handshake timed out. Report
+                // NotPickup (6), not a user decline (3).
+                self.group_send_answer(6);
                 self.group_finish(0, "groupJoinRejected", false);
             }
             GroupPhase::Connected => {
@@ -1827,6 +1911,19 @@ impl EngineCore {
                         Self::log(&format!("init advanced options update failed: {error}"));
                     }
                 }
+                let camera_prefs = crate::devices::load_prefs();
+                Self::log(&format!(
+                    "[zcall-camera] init camera options: preview_out={}, preview_in={:?}, device={:?}, backend={:?}, video_present={}",
+                    self.flags.preview_camera_out,
+                    data.get("enablePreviewDeviceIncall"),
+                    camera_prefs
+                        .camera
+                        .as_ref()
+                        .map(|camera| camera.id.as_str()),
+                    camera_prefs.camera_backend,
+                    self.call.as_ref().is_some_and(|call| call.kind == 3)
+                        || self.group.is_some()
+                ));
                 // The first call window opens before any updateLang, so its
                 // locale must follow the one init carries.
                 if let Some(locale) =
@@ -1924,7 +2021,7 @@ impl EngineCore {
         if !camera_active {
             return;
         }
-        self.stop_camera_capture();
+        self.stop_camera_capture_with_reason("device-change");
         let camera_on = Self::start_camera_capture(self);
         if let Some(call) = self.call.as_mut() {
             call.camera.on = camera_on;
@@ -2039,6 +2136,17 @@ impl EngineCore {
         let call_type = if raw_type == Some(3) { 3 } else { 1 };
         Self::log(&format!(
             "outgoing call type map: protocol.type={raw_type:?} -> internal.call_type={call_type} (3=video, 1=voice)"
+        ));
+        let camera_prefs = crate::devices::load_prefs();
+        Self::log(&format!(
+            "[zcall-camera] makeCall activation: video_enabled={}, preview_camera={}, device={:?}, backend={:?}",
+            call_type == 3,
+            self.flags.preview_camera_out,
+            camera_prefs
+                .camera
+                .as_ref()
+                .map(|camera| camera.id.as_str()),
+            camera_prefs.camera_backend
         ));
         let call_id = new_call_id();
 
@@ -3261,6 +3369,9 @@ impl EngineCore {
     }
 
     fn group_finish(&mut self, status: i32, close_code: &str, send_signals: bool) {
+        if self.group.is_some() {
+            self.group_send_ui_state("ended", close_code, None);
+        }
         self.pending_group_share_frame = None;
         self.last_screen_keyframe_request = None;
         self.last_group_camera_keyframe = None;
@@ -3288,7 +3399,7 @@ impl EngineCore {
         let camera_backend = self.camera.as_ref().map(CameraCapture::backend_name);
         let rate_summary = self.media.as_ref().and_then(ZrtcMediaBackend::rate_summary);
         self.stop_screen_capture();
-        self.stop_camera_capture();
+        self.stop_camera_capture_with_reason("call-ended");
         let Some(mut group) = self.group.take() else {
             return;
         };
@@ -3521,8 +3632,15 @@ impl EngineCore {
         {
             return;
         }
-        self.group_send_answer(3);
-        self.group_finish(0, "groupDeclined", false);
+        // Group member states use 6 for NotPickup; a ring timeout is not a
+        // user decline, exactly like the 1:1 402 status 6 / close `notPickup`.
+        let (answer_status, close_code) = if why == "no-answer" {
+            (6, "groupNoAnswer")
+        } else {
+            (3, "groupDeclined")
+        };
+        self.group_send_answer(answer_status);
+        self.group_finish(0, close_code, false);
         Self::log(&format!("incoming group call rejected: {why}"));
     }
 
@@ -4859,8 +4977,12 @@ impl EngineCore {
             ));
         }
         if let Some(call) = self.call.as_mut() {
-            if call.role == CallRole::Caller && call.phase == CallPhase::Outgoing {
+            if call.role == CallRole::Caller
+                && matches!(call.phase, CallPhase::Outgoing | CallPhase::Ringing)
+            {
                 call.phase = CallPhase::Ringing;
+                // Start the ring window from the actual ring notification;
+                // the 401 handshake may have happened several seconds earlier.
                 call.deadline = Some(Instant::now() + RING_TIMEOUT);
                 self.phase = CallPhase::Ringing;
                 Self::log(&format!(
@@ -4899,19 +5021,15 @@ impl EngineCore {
         if status != 0 {
             if status == 6 {
                 Self::log(
-                    "outgoing call timed out remotely (answer status 6); sending end signal and recording 00:00",
+                    "outgoing call timed out remotely (answer status 6); recording no-answer at 00:00",
                 );
                 let close_code = if call.phase == CallPhase::Outgoing {
                     "recipientUnreachable"
                 } else {
                     "recipientNoAnswer"
                 };
-                self.emit(json!({"type":"sendSignal","command":405,"data":{
-                    "callId":call.id,
-                    "callType":i32::from(call.kind == 3),
-                    "status":0,
-                    "toId":call.peer_id
-                }}));
+                // A timeout is not a caller cancel: no 405, or the server
+                // records the call as "you cancelled" in the call message.
                 self.finish(103, Some(close_code), true);
             } else {
                 Self::log(&format!("peer declined call (status {status})"));
@@ -4934,14 +5052,24 @@ impl EngineCore {
         if call_id.is_some() && current_id.is_some() && call_id != current_id {
             return;
         }
-        if self
-            .call
-            .as_ref()
-            .is_some_and(|call| call.phase == CallPhase::Incoming)
-        {
-            self.finish(0, None, false);
-        } else {
+        let Some(call) = self.call.as_ref() else {
+            return;
+        };
+        let (phase, role) = (call.phase, call.role);
+        if phase == CallPhase::InCall {
             self.peer_ended(act);
+            return;
+        }
+        // Setup-phase end controls already carry the outcome: the caller must
+        // log a rejected/busy call as 160, while a callee whose invite is
+        // cancelled before answer owns the missed (103) entry.
+        match (role, act) {
+            (CallRole::Caller, "busy") => self.finish(160, Some("recipientBusy"), true),
+            (CallRole::Caller, "reject") => self.finish(160, Some("recipientDeclined"), true),
+            (CallRole::Callee, _) if phase == CallPhase::Incoming => {
+                self.finish(103, Some("notPickup"), true);
+            }
+            _ => self.peer_ended(act),
         }
     }
 
@@ -5127,10 +5255,27 @@ impl EngineCore {
                     ));
                     return;
                 }
-                self.peer_ended("server-end");
+                if self.call.as_ref().is_some_and(|call| {
+                    call.role == CallRole::Callee && call.phase == CallPhase::Incoming
+                }) {
+                    // A caller cancel before answer is a missed incoming call.
+                    self.finish(103, Some("notPickup"), true);
+                } else {
+                    self.peer_ended("server-end");
+                }
             }
-            "402" | "407" | "408" | "416" | "406" | "12006" | "12064" | "12043" | "12056"
-            | "12436" | "12437" | "12438" | "12439" | "12446" | "12447" => {}
+            "402" | "408" | "416" | "406" | "12006" | "12064" | "12043" | "12056" | "12436"
+            | "12437" | "12438" | "12439" | "12446" | "12447" => {}
+            "407" => {
+                // The callee sends 407 when its phone starts ringing. The
+                // caller's 401 already opens the ring window, but honoring
+                // 407 keeps the UI/state machine aligned with the original.
+                let current_id = self.call.as_ref().map(|call| call.id);
+                let signal_id = number_at(data, "callId")
+                    .or_else(|| number_at(data, "id"))
+                    .and_then(|value| u32::try_from(value).ok());
+                self.on_ring_ring(data, signal_id, current_id);
+            }
             other => Self::log(&format!("unhandled recvSignal {other}")),
         }
     }
@@ -5141,6 +5286,21 @@ impl EngineCore {
                 && matches!(call.phase, CallPhase::Outgoing | CallPhase::Ringing)
         }) {
             return;
+        }
+        let Some(current_id) = self.call.as_ref().map(|call| call.id) else {
+            return;
+        };
+        if let Some(response_id) = number_at(data, "callId")
+            .or_else(|| number_at(data, "id"))
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| *value != 0)
+        {
+            if response_id != current_id {
+                Self::log(&format!(
+                    "ignoring stale 401 response for call {response_id}; active call is {current_id}"
+                ));
+                return;
+            }
         }
         let Some(answer) = self.apply_caller_answer(data) else {
             return;
@@ -5159,13 +5319,32 @@ impl EngineCore {
             media.start_with_audio(false);
         }
         self.send_416(&answer, &server);
+        // The request succeeded and the invite is being delivered: this is
+        // Ringring in the spec state machine. Keep a 45 s ring window even if
+        // the ring_ring control is delayed, so a timeout is logged as no-answer
+        // (reason 2) instead of unreachable after the 15 s setup window.
+        if let Some(call) = self.call.as_mut() {
+            call.phase = CallPhase::Ringing;
+            call.deadline = Some(Instant::now() + RING_TIMEOUT);
+        }
+        self.phase = CallPhase::Ringing;
+        self.ui_state("outgoing", "ringing");
         Self::log("call-v2 401 handled; sent 416");
     }
 
     fn apply_caller_answer(&mut self, data: &Value) -> Option<CallerAnswer> {
-        if number_at(data, "status").unwrap_or(0) != 0 {
-            self.ui_status("callFailed", None);
-            self.finish(103, Some("callFailed"), true);
+        let status = number_at(data, "status").unwrap_or(0);
+        if status != 0 {
+            // Reservation responses reuse the answer statuses: 2 busy,
+            // 3 declined, 6 unanswered; anything else is a setup failure.
+            let (log_status, code) = match status {
+                2 => (160, "recipientBusy"),
+                3 => (160, "recipientDeclined"),
+                6 => (103, "recipientNoAnswer"),
+                _ => (103, "callFailed"),
+            };
+            self.ui_status(code, None);
+            self.finish(log_status, Some(code), true);
             return None;
         }
         let servers = data
@@ -5464,15 +5643,20 @@ impl EngineCore {
         let (call_id, peer_id, sess) = (call.id, call.peer_id.clone(), call.session_id.clone());
         self.emit(json!({"type":"request","command":"action","data":{"id":8}}));
         // Status 6 tells the caller the callee never answered; status 3 means
-        // the user declined. A ring timeout is not a decline.
-        let status = if reason == "no-answer" { 6 } else { 3 };
+        // the user declined. A ring timeout is not a decline, and the callee's
+        // own call log is a missed call (103), not a rejected one (160).
+        let (answer_status, log_status, close_code) = if reason == "no-answer" {
+            (6, 103, "notPickup")
+        } else {
+            (3, 160, "declined")
+        };
         self.emit(json!({
             "type":"sendSignal","command":402,"data":{
                 "callId":call_id,"callerId":peer_id,"codec":EMPTY_CODEC,"extendData":json_cpp(&json!({})),
-                "rtcpAddress":"","rtpAddress":"","session":sess,"status":status
+                "rtcpAddress":"","rtpAddress":"","session":sess,"status":answer_status
             }
         }));
-        self.finish(160, Some("ended"), true);
+        self.finish(log_status, Some(close_code), true);
     }
 
     fn peer_ended(&mut self, reason: &str) {
@@ -5525,9 +5709,13 @@ impl EngineCore {
             };
             self.finish(50, Some(close_code), true);
         } else {
-            self.emit(json!({"type":"sendSignal","command":405,"data":{
-                "callId":call_id,"callType":i32::from(call_type == 3),"status":0,"toId":peer_id
-            }}));
+            // 405 is an explicit caller cancel. A ring/setup timeout must not
+            // send it, or Zalo's synced call message says "you cancelled".
+            if reason != "timeout" {
+                self.emit(json!({"type":"sendSignal","command":405,"data":{
+                    "callId":call_id,"callType":i32::from(call_type == 3),"status":0,"toId":peer_id
+                }}));
+            }
             let status = match reason {
                 "no-server" => "serverUnreachable",
                 "timeout" if phase == CallPhase::Outgoing => "recipientUnreachable",
@@ -5542,6 +5730,16 @@ impl EngineCore {
     }
 
     fn finish(&mut self, status: i32, close_code: Option<&str>, signals: bool) {
+        // Show the ended surface while teardown runs; `close` follows when it
+        // is actually done, so the UI never has to guess a delay.
+        if let Some(call) = self.call.as_ref() {
+            let code = close_code.unwrap_or(if call.phase == CallPhase::InCall {
+                "endedWithDuration"
+            } else {
+                "ended"
+            });
+            self.ui_message(&self.ui_state_value("ended", code, call));
+        }
         let (rx_total, tx_total) = self.media.as_ref().map_or_default(ZrtcMediaBackend::stats);
         let (mic, speaker) = self
             .media
@@ -5549,7 +5747,7 @@ impl EngineCore {
             .map_or((None, None), ZrtcMediaBackend::selected_devices);
         let camera_backend = self.camera.as_ref().map(CameraCapture::backend_name);
         let rate_summary = self.media.as_ref().and_then(ZrtcMediaBackend::rate_summary);
-        self.stop_camera_capture();
+        self.stop_camera_capture_with_reason("call-ended");
         self.stop_screen_capture();
         let Some(call) = self.call.take() else {
             return;
@@ -5568,23 +5766,13 @@ impl EngineCore {
         self.audio_faults = AudioFaults::default();
         self.flags.camera.error_reported = false;
         if signals {
-            let outgoing_timeout = call.role == CallRole::Caller
-                && status == 103
-                && matches!(
-                    close_code,
-                    Some("recipientUnreachable" | "recipientNoAnswer")
-                );
-            let missed_reason = match call.phase {
-                CallPhase::Ringing => 2,  // TIMEOUT_HAVE_RINGING
-                CallPhase::Outgoing => 5, // CALLER_REJECT_NOT_RINGING
-                _ => 0,
-            };
+            let (missed, reason) = end_bubble(&call, status, close_code);
             self.emit(json!({"type":"update","command":"bubble","data":{
                 "duration":duration,
                 "partnerId":call.peer_id,
                 "role":call.role == CallRole::Caller,
-                "missed":outgoing_timeout,
-                "reason":if outgoing_timeout {missed_reason} else {0},
+                "missed":missed,
+                "reason":reason,
                 "callType":i32::from(call.kind == 3)
             }}));
             self.emit(json!({"type":"sendSignal","command":406,"data":{
@@ -5779,13 +5967,18 @@ impl EngineCore {
                     let effective_on = if on {
                         Self::start_camera_capture(self)
                     } else {
-                        self.stop_camera_capture();
+                        self.stop_camera_capture_with_reason("camera-off");
                         false
                     };
                     Self::log(&format!(
-                        "camera -> {} (group, requested={on}, effective={effective_on}, actual_backend={:?})",
+                        "camera -> {} (group, requested={on}, effective={effective_on}, actual_backend={:?}, preview_camera={}, device={:?})",
                         if effective_on { "on" } else { "off" },
-                        self.camera.as_ref().map(CameraCapture::backend_name)
+                        self.camera.as_ref().map(CameraCapture::backend_name),
+                        self.flags.preview_camera_out,
+                        crate::devices::load_prefs()
+                            .camera
+                            .as_ref()
+                            .map(|camera| camera.id.clone())
                     ));
                     if let Some(group) = self.group.as_mut() {
                         group.camera.on = effective_on;
@@ -5817,7 +6010,7 @@ impl EngineCore {
                 let effective_on = if on && !screen_sharing {
                     Self::start_camera_capture(self)
                 } else {
-                    self.stop_camera_capture();
+                    self.stop_camera_capture_with_reason("camera-off");
                     false
                 };
                 if let Some(call) = self.call.as_mut() {
@@ -5825,9 +6018,14 @@ impl EngineCore {
                     call.camera.was_on = false;
                 }
                 Self::log(&format!(
-                    "camera -> {} (call, requested={on}, effective={effective_on}, sharing_screen={screen_sharing}, actual_backend={:?})",
+                    "[zcall-camera] camera -> {} (call, requested={on}, effective={effective_on}, sharing_screen={screen_sharing}, actual_backend={:?}, preview_camera={}, device={:?})",
                     if effective_on { "on" } else { "off" },
-                    self.camera.as_ref().map(CameraCapture::backend_name)
+                    self.camera.as_ref().map(CameraCapture::backend_name),
+                    self.flags.preview_camera_out,
+                    crate::devices::load_prefs()
+                        .camera
+                        .as_ref()
+                        .map(|camera| camera.id.clone())
                 ));
                 self.sync_ui_state();
                 self.camera_state(effective_on);
@@ -6008,8 +6206,14 @@ impl EngineCore {
                     }) || self.group.as_ref().is_some_and(|group| {
                         group.phase == GroupPhase::Connected && group.camera.on
                     });
+                    Self::log(&format!(
+                        "[zcall-camera] device switch: kind=camera, requested={id}, active_device={:?}, restart={restart}, call_phase={:?}, group_phase={:?}",
+                        self.camera.as_ref().map(CameraCapture::backend_name),
+                        self.call.as_ref().map(|call| call.phase),
+                        self.group.as_ref().map(|group| group.phase)
+                    ));
                     if restart {
-                        self.stop_camera_capture();
+                        self.stop_camera_capture_with_reason("device-change");
                         if Self::start_camera_capture(self) {
                             Self::log("camera source switched in the active call");
                         } else {
@@ -6257,7 +6461,7 @@ impl EngineCore {
             // The worker may have ended before the next frame tick observed
             // it. Reuse the handle here or a camera-on/share-stop request is
             // acknowledged while no frames can be produced.
-            this.stop_camera_capture();
+            this.stop_camera_capture_with_reason("device-lost");
         }
         if this.camera.is_some() || this.camera_start_rx.is_some() {
             return true;
@@ -6269,7 +6473,11 @@ impl EngineCore {
         let (width, height, fps, bitrate) = profile.unwrap_or((640, 360, 15, 500_000));
         let generation = this.camera_start_generation.fetch_add(1, Ordering::AcqRel) + 1;
         Self::log(&format!(
-            "camera capture requested: device={device:?}, {width}x{height}@{fps}fps, bitrate={bitrate}bps, generation={generation}"
+            "[zcall-camera] capture requested: video_enabled={}, preview_camera={}, device={device:?}, backend={:?}, {width}x{height}@{fps}fps, bitrate={bitrate}bps, generation={generation}",
+            this.call.as_ref().is_some_and(|call| call.kind == 3)
+                || this.group.is_some(),
+            this.flags.preview_camera_out,
+            crate::devices::load_prefs().camera_backend
         ));
         let current_generation = Arc::clone(&this.camera_start_generation);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -6349,7 +6557,7 @@ impl EngineCore {
             }
             on
         } else {
-            self.stop_camera_capture();
+            self.stop_camera_capture_with_reason("camera-off");
             false
         };
         if let Some(call) = self.call.as_mut() {
@@ -6387,7 +6595,7 @@ impl EngineCore {
         let camera_on = if restore_camera {
             Self::start_camera_capture(self)
         } else {
-            self.stop_camera_capture();
+            self.stop_camera_capture_with_reason("camera-off");
             false
         };
         if let Some(call) = self.call.as_mut() {
@@ -6399,13 +6607,29 @@ impl EngineCore {
         self.sync_ui_state();
     }
 
-    fn stop_camera_capture(&mut self) {
+    fn stop_camera_capture_with_reason(&mut self, reason: &'static str) {
         self.camera_start_generation.fetch_add(1, Ordering::AcqRel);
         self.camera_start_rx = None;
+        if let Some(capture) = self.camera.as_ref() {
+            crate::zcall_log!(
+                "[zcall-camera] closing capture: reason={reason}, backend={}, call={:?}, group={:?}, sharing_screen={}, stats={:?}",
+                capture.backend_name(),
+                self.call.as_ref().map(|call| call.id),
+                self.group.as_ref().map(|group| group.call_id),
+                self.call
+                    .as_ref()
+                    .is_some_and(|call| call.camera.sharing_screen),
+                capture.stats()
+            );
+        }
         if let Some(capture) = self.camera.take() {
             capture.stop();
             Self::log("native camera capture stopped");
         }
+        self.camera_ui_frames = 0;
+        self.camera_rtp_packets = 0;
+        self.camera_stats_base = CameraStats::default();
+        self.camera_stats_at = Instant::now();
     }
 
     fn group_share_response(&mut self, data: &Value) {
@@ -6711,7 +6935,7 @@ impl EngineCore {
         let camera_on = if restore_camera {
             Self::start_camera_capture(self)
         } else {
-            self.stop_camera_capture();
+            self.stop_camera_capture_with_reason("camera-off");
             false
         };
         if let Some(media) = self.media.as_ref() {
@@ -6894,7 +7118,7 @@ impl EngineCore {
             // duplicate 12064/screenStarted pair.
             return;
         }
-        self.stop_camera_capture();
+        self.stop_camera_capture_with_reason("screen-share");
         let (camera_was_on, data) = self.call.as_mut().map_or((false, None), |call| {
             if call.phase != CallPhase::InCall {
                 return (false, None);
@@ -6989,15 +7213,7 @@ impl EngineCore {
         });
         let (fps, bitrate) =
             screen_share_settings(&media_config, if group_share { 1500 } else { 1200 });
-        let max_short = if group_share {
-            std::env::var("ZCALL_SHARE_RES")
-                .ok()
-                .and_then(|value| value.parse::<u32>().ok())
-                .filter(|value| *value > 0)
-                .unwrap_or(720)
-        } else {
-            0
-        };
+        let max_short = if group_share { 720 } else { 0 };
         let screen = ScreenCapture::start_with_source(fps, bitrate, max_short, source);
         match screen {
             Ok(screen) => {
@@ -7749,6 +7965,10 @@ fn has_server_address(map: &serde_json::Map<String, Value>, keys: &[&str]) -> bo
     })
 }
 
+fn rate_per_second(count: u64, seconds: f64) -> f64 {
+    f64::from(u32::try_from(count).unwrap_or(u32::MAX)) / seconds
+}
+
 fn normalize_socket_addr(addr: SocketAddr) -> SocketAddr {
     match addr {
         SocketAddr::V6(v6) => v6
@@ -7879,6 +8099,40 @@ fn instant_to_unix_ms(instant: Instant) -> u64 {
         .unwrap_or_default()
         .as_millis() as u64;
     now_ms.saturating_sub(instant.elapsed().as_millis() as u64)
+}
+
+/// `bubble.reason` uses Electron's `MpDm` enum: 0 default, 1 callee busy,
+/// 2 timeout after ringing, 3 callee reject, 4 caller cancel after ringing,
+/// 5 caller cancel before ringing. `missed` follows the 406 log status:
+/// 50 is a completed call, 103/160 are missed/rejected entries.
+fn end_bubble(call: &Call, status: i32, close_code: Option<&str>) -> (bool, i32) {
+    if call.phase == CallPhase::InCall || status == 50 || status == 0 {
+        return (false, 0);
+    }
+    let reason = match close_code {
+        Some("recipientBusy") => 1,
+        Some("recipientDeclined" | "declined") => 3,
+        Some("recipientNoAnswer" | "notPickup") => 2,
+        Some("recipientUnreachable") => {
+            if call.phase == CallPhase::Ringing {
+                2
+            } else {
+                5
+            }
+        }
+        Some("serverUnreachable" | "callFailed") => 0,
+        _ if status == 103 => match call.phase {
+            CallPhase::Ringing => 4,
+            CallPhase::Outgoing => 5,
+            _ => 2,
+        },
+        _ if status == 160 => match call.phase {
+            CallPhase::Incoming => 3,
+            _ => 0,
+        },
+        _ => 0,
+    };
+    (matches!(status, 103 | 160), reason)
 }
 
 fn elapsed_seconds_rounded(started_at: Option<Instant>) -> u64 {

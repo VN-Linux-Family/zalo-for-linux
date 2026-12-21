@@ -82,7 +82,6 @@ test('audio capture/playback and Opus are integrated into the standalone zcall R
     assert.match(jitter, /decode\(next_payload, out_pcm, true\)/);
     assert.match(jitter, /consecutive_plc/);
     assert.match(clipGuard, /apply_soft_limiter/);
-    assert.match(clipGuard, /ZCALL_MIC_AGC/);
     assert.match(pulseBackend, /protocol::Command::GetSourceInfo/);
     assert.match(pulseBackend, /protocol::Command::GetSourceOutputInfoList/);
     assert.match(pulseBackend, /protocol::Command::SetSourceVolume/);

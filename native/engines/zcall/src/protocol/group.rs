@@ -283,10 +283,7 @@ pub fn group_video_plan(config: &serde_json::Value) -> Option<GroupVideoPlan> {
         return None;
     }
 
-    let requested = std::env::var("ZCALL_GROUP_CAM_LAYER")
-        .ok()
-        .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(1);
+    let requested = 1_i64;
     let max_start = i64::try_from(rows.len().saturating_sub(1)).unwrap_or(i64::MAX);
     let start = usize::try_from(requested.clamp(0, max_start)).unwrap_or_default();
     let (row, fps) = rows[start];

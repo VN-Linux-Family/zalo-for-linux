@@ -60,7 +60,6 @@ zalo-for-linux/
 │   ├── tray-menu         # Menu khay hệ thống có bản địa hóa
 │   ├── window-state      # Theo dõi trạng thái cửa sổ để tránh mất cửa sổ
 │   ├── zadark        # Tiện ích giao diện tối và quyền riêng tư
-│   └── zcall         # Cửa sổ gọi điện và thông báo cuộc gọi đến
 ├── scripts
 │   ├── build.js      # Script đóng gói AppImage
 │   ├── build-stage2.sh   # Giai đoạn 2 đóng gói AppDir

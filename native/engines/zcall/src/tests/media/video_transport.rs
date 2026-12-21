@@ -642,20 +642,6 @@ fn network_change_sends_change_address_ping_and_relay_request() {
 }
 
 #[test]
-fn ring_ping_interval_honors_zcall_ping_ms_and_keeps_a_safe_default() {
-    assert_eq!(
-        ring_ping_interval_from(Some("100")),
-        Duration::from_millis(100)
-    );
-    assert_eq!(ring_ping_interval_from(None), Duration::from_secs(6));
-    assert_eq!(ring_ping_interval_from(Some("0")), Duration::from_secs(6));
-    assert_eq!(
-        ring_ping_interval_from(Some("70000")),
-        Duration::from_secs(6)
-    );
-}
-
-#[test]
 fn ring_ping_reaches_every_candidate_at_the_configured_interval_and_stops() {
     let relay_a = UdpSocket::bind("127.0.0.1:0").unwrap();
     let relay_b = UdpSocket::bind("127.0.0.1:0").unwrap();

@@ -1,12 +1,10 @@
 //! Native `PipeWire` camera capture backend.
 
 use super::{
-    bgra_to_yuyv, encode_camera_frame, uyvy_to_yuyv, CameraCapture, CameraFrameContext,
-    EncodedCameraFrame,
+    bgra_to_yuyv, encode_camera_frame, uyvy_to_yuyv, CameraCapture, CameraDiagnostics,
+    CameraFrameContext, EncodedCameraFrame,
 };
-use openh264::encoder::{
-    BitRate, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile, UsageType,
-};
+use crate::ui::encoder::{EncoderConfig, PixelFormat, VideoEncoder};
 use pipewire_client::{
     client::PipeWireClient,
     format::{VideoFormat, VideoFormatCaps, VideoSizeRange},
@@ -147,14 +145,15 @@ impl CameraCapture {
             fps.clamp(5, 30)
         );
         let context = CameraFrameContext {
-            config: EncoderConfig::new()
-                .bitrate(BitRate::from_bps(bitrate.clamp(80_000, 2_000_000)))
-                .max_frame_rate(FrameRate::from_hz(f32::from(
-                    u8::try_from(fps.clamp(5, 30)).unwrap_or(30),
-                )))
-                .usage_type(UsageType::CameraVideoRealTime)
-                .profile(Profile::Baseline)
-                .intra_frame_period(IntraFramePeriod::from_num_frames(fps.clamp(5, 30) * 2)),
+            config: EncoderConfig {
+                width: usize::try_from(width).unwrap_or(0),
+                height: usize::try_from(height).unwrap_or(0),
+                fps: fps.clamp(5, 30),
+                bitrate: bitrate.clamp(80_000, 2_000_000),
+                high_quality: false,
+                screen: false,
+                format: PixelFormat::I420,
+            },
             actual_width: width as usize,
             actual_height: height as usize,
             stride: width as usize * 2,
@@ -167,13 +166,16 @@ impl CameraCapture {
         let worker_force_keyframe = force_keyframe.clone();
         let finished = Arc::new(AtomicBool::new(false));
         let worker_finished = finished.clone();
-        let (tx, frames) = sync_channel(2);
+        let diagnostics = CameraDiagnostics::default();
+        let worker_diagnostics = diagnostics.clone();
+        let (tx, frames) = sync_channel(1);
         let worker = spawn_pipewire_camera_worker(PipeWireCameraWorker {
             stream,
             context,
             stop: worker_stop,
             force_keyframe: worker_force_keyframe,
             finished: worker_finished,
+            diagnostics: worker_diagnostics,
             tx,
             width,
             height,
@@ -184,6 +186,7 @@ impl CameraCapture {
             force_keyframe,
             frames,
             finished,
+            diagnostics,
             worker: Mutex::new(Some(worker)),
         })
     }
@@ -195,6 +198,7 @@ struct PipeWireCameraWorker {
     stop: Arc<AtomicBool>,
     force_keyframe: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
+    diagnostics: CameraDiagnostics,
     tx: SyncSender<EncodedCameraFrame>,
     width: u32,
     height: u32,
@@ -207,6 +211,7 @@ fn spawn_pipewire_camera_worker(worker: PipeWireCameraWorker) -> Result<JoinHand
         stop: worker_stop,
         force_keyframe: worker_force_keyframe,
         finished: worker_finished,
+        diagnostics: worker_diagnostics,
         tx,
         width,
         height,
@@ -214,13 +219,14 @@ fn spawn_pipewire_camera_worker(worker: PipeWireCameraWorker) -> Result<JoinHand
     thread::Builder::new()
         .name("zcall-pipewire-camera".into())
         .spawn(move || {
-            let mut encoder: Option<Encoder> = None;
+            let mut encoder: Option<VideoEncoder> = None;
             let mut frame_count = 0u64;
             crate::zcall_log!("[zcall-camera] PipeWire camera worker started");
             while !worker_stop.load(Ordering::Acquire) {
                 match stream.next_frame(Duration::from_millis(50)) {
                     Ok(Some(frame)) => {
                         frame_count += 1;
+                        worker_diagnostics.note_captured();
                         if frame_count == 1 {
                             crate::zcall_log!(
                                 "[zcall-camera] PipeWire first frame: {}x{}, stride={}, format={:?}, {} bytes",
@@ -234,6 +240,8 @@ fn spawn_pipewire_camera_worker(worker: PipeWireCameraWorker) -> Result<JoinHand
                         let frame_width = frame.width as usize;
                         let frame_height = frame.height as usize;
                         let frame_stride = frame.stride as usize;
+                        let frame_bytes = frame.data.len();
+                        let pixel_format = frame.format.pixel_format;
                         let yuyv = match frame.format.pixel_format {
                             VideoFormat::Yuy2 => Some(frame.data),
                             VideoFormat::Uyvy => {
@@ -248,8 +256,14 @@ fn spawn_pipewire_camera_worker(worker: PipeWireCameraWorker) -> Result<JoinHand
                         };
                         let Some(yuyv) = yuyv else {
                             crate::zcall_log!(
-                                "[zcall-camera] Dropped malformed PipeWire camera frame"
+                                "[zcall-camera] Dropped malformed PipeWire camera frame: {} bytes, {}x{}, stride={}, format={:?}",
+                                frame_bytes,
+                                frame_width,
+                                frame_height,
+                                frame_stride,
+                                pixel_format
                             );
+                            worker_diagnostics.note_dropped();
                             continue;
                         };
                         let frame_context = CameraFrameContext {
@@ -265,6 +279,7 @@ fn spawn_pipewire_camera_worker(worker: PipeWireCameraWorker) -> Result<JoinHand
                             &mut encoder,
                             &worker_force_keyframe,
                             &frame_context,
+                            &worker_diagnostics,
                             &tx,
                         ) {
                             break;
@@ -274,14 +289,16 @@ fn spawn_pipewire_camera_worker(worker: PipeWireCameraWorker) -> Result<JoinHand
                     Err(error) => {
                         if !worker_stop.load(Ordering::Acquire) {
                             crate::zcall_log!("[zcall-camera] PipeWire stream failed: {error}");
+                            worker_diagnostics.note_error(&format!("PipeWire stream: {error}"));
                         }
                         break;
                     }
                 }
             }
             crate::zcall_log!(
-                "[zcall-camera] PipeWire camera worker ended after {frame_count} frame(s), stop_requested={}",
-                worker_stop.load(Ordering::Acquire)
+                "[zcall-camera] PipeWire camera worker ended after {frame_count} frame(s), stop_requested={}, last_error={:?}",
+                worker_stop.load(Ordering::Acquire),
+                worker_diagnostics.snapshot().last_error
             );
             worker_finished.store(true, Ordering::Release);
         })
@@ -299,24 +316,5 @@ fn camera_global_matches_device(
 }
 
 #[cfg(test)]
-mod selection_tests {
-    use super::camera_global_matches_device;
-    use pipewire_client::PipeWireGlobal;
-
-    #[test]
-    fn selected_v4l2_path_matches_pipewire_camera_node() {
-        let global = PipeWireGlobal {
-            id: 86,
-            permissions: 0,
-            interface: "PipeWire:Interface:Node".into(),
-            version: 3,
-            properties: vec![
-                ("media.role".into(), "Camera".into()),
-                ("api.v4l2.path".into(), "/dev/video0".into()),
-                ("object.path".into(), "v4l2:/dev/video0".into()),
-            ],
-        };
-        assert!(camera_global_matches_device(&global, "/dev/video0"));
-        assert!(!camera_global_matches_device(&global, "/dev/video2"));
-    }
-}
+#[path = "../tests/camera/pipewire.rs"]
+mod selection_tests;

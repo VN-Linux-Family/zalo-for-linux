@@ -154,7 +154,6 @@ The move from `repo/foo.js` to `repo/build/foo.js` changes every relative path.
    `require`/`module.exports` or convert them to modules:
    `plugins/recalled-messages/renderer.ts`,
    `plugins/screenshot/ui/screencap.ts`,
-   `plugins/zcall/ui/{call,assets,i18n,incoming}.ts`,
    `plugins/language-core/renderer.ts`, `plugins/offline/renderer.ts`,
    `plugins/zadark/renderer.ts`, `extensions/zalo-for-linux/content.ts`.
 9. **Formatting scope.** `npm run format` touches code and Markdown only. Do not

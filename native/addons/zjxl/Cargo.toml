@@ -1,6 +1,7 @@
 [package]
 name = "zjxl"
 version = "1.0.0"
+license.workspace = true
 edition = "2021"
 
 [lib]

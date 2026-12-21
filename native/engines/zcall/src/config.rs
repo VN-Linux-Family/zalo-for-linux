@@ -7,6 +7,21 @@
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
+/// `~/.config/ZaloData` (or `$XDG_CONFIG_HOME/ZaloData`), matching zcap.
+/// Shared by the call log, device registry and config lookup.
+#[must_use]
+pub fn default_data_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(|home| PathBuf::from(home).join(".config"))
+        })
+        .map(|config| config.join("ZaloData"))
+}
+
 const FILE_NAME: &str = "zalocall_config.ini";
 
 const INT_KEYS: &[&str] = &[
@@ -67,14 +82,14 @@ impl CallConfig {
         }
     }
 
-    /// Load the INI beside `log_path`, else from `ZALO_USER_DATA_DIR`.
+    /// Load the INI beside `log_path`, else from Zalo's userData directory.
     #[must_use]
     pub fn load(log_path: Option<&str>) -> Self {
         let base = log_path
             .filter(|path| !path.is_empty())
             .and_then(|path| Path::new(path).parent())
             .map(Path::to_path_buf)
-            .or_else(|| std::env::var_os("ZALO_USER_DATA_DIR").map(PathBuf::from));
+            .or_else(default_data_dir);
         base.map_or_else(Self::empty, |base| {
             Self::load_from_path(&base.join(FILE_NAME))
         })

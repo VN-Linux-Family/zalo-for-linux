@@ -38,10 +38,13 @@ const DEFAULT_SETTINGS = Object.freeze({
 
 function defaultSoundUrl(kind) {
     if (!SOUND_KINDS.includes(kind)) throw createError(ERROR_CODES.INVALID_SOUND_KIND);
-    const devAssets = path.join(__dirname, '..', '..', '..', 'app', 'zcall-assets');
+    const devAssets = path.join(__dirname, '..', '..', '..', 'app', 'native', 'zcall', 'assets');
+    const legacy = path.join(__dirname, '..', '..', '..', 'app', 'zcall-assets');
     const assets = fs.existsSync(devAssets)
         ? devAssets
-        : path.join(path.dirname(process.execPath), 'app', 'zcall-assets');
+        : fs.existsSync(legacy)
+          ? legacy
+          : path.join(path.dirname(process.execPath), 'app', 'native', 'zcall', 'assets');
     return pathToFileURL(path.join(assets, 'sound', `zalo_${kind}.mp3`)).href;
 }
 

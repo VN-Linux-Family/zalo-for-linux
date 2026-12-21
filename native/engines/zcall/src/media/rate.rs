@@ -219,13 +219,10 @@ impl SendRateController {
         }
         ladder.sort_by_key(|rung| rung.kbps);
 
-        let requested_start = std::env::var("ZCALL_VIDEO_RUNG")
-            .ok()
-            .and_then(|value| value.parse::<u32>().ok());
         let startup = positive(config, "startupBitrate", START_KBPS);
         let mut level = 0usize;
         for (index, rung) in ladder.iter().enumerate() {
-            if requested_start == Some(rung.profile.rung) || rung.kbps <= startup {
+            if rung.kbps <= startup {
                 level = index;
             }
         }
@@ -243,7 +240,7 @@ impl SendRateController {
             max_height,
             max_fps,
             max_kbps,
-            !std::env::var("ZCALL_VIDEO_ADAPT").is_ok_and(|value| value == "0")
+            true
         );
         Self {
             local_ssrc,
@@ -252,7 +249,7 @@ impl SendRateController {
             tmmbr_ceiling: ladder.len().saturating_sub(1),
             ladder,
             level,
-            fixed: std::env::var("ZCALL_VIDEO_ADAPT").is_ok_and(|value| value == "0"),
+            fixed: false,
             high_loss: f64::from(positive(config, "bweSendSideHighLoss", 10)) / 100.0,
             low_loss: f64::from(positive(config, "bweSendSideLowLoss", 2)) / 100.0,
             sent: HashMap::new(),
