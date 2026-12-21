@@ -37,5 +37,15 @@ if [[ "$assets" == '{}' ]]; then
   exit 1
 fi
 
+for variant in zadark original; do
+  for system in x86_64-linux aarch64-linux; do
+    if ! jq -e --arg v "$variant" --arg s "$system" \
+      '.[$v][$s] | (.name != null and .hash != null)' <<<"$assets" >/dev/null; then
+      echo "Error: missing ${variant} ${system} AppImage in ${DIST_DIR}" >&2
+      exit 1
+    fi
+  done
+done
+
 jq -n --arg ver "$VER" --argjson assets "$assets" '{ version: $ver, assets: $assets }' >"$OUT"
 echo "Wrote $OUT for $VER"

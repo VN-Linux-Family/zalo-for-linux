@@ -5,13 +5,20 @@ async function main() {
 
     try {
         if (process.env.SETUP === 'true') {
-            logger.step('Step 1: Checking versions');
-            await require('./check-versions.js').main();
+            if (process.env.CHECK_VERSIONS === 'skip') {
+                if (!process.env.ZALO_VERSION || !process.env.ZADARK_VERSION) {
+                    throw new Error('CHECK_VERSIONS=skip requires ZALO_VERSION and ZADARK_VERSION');
+                }
+                logger.info('Using version decision provided by workflow');
+            } else {
+                logger.step('Step 1: Checking versions');
+                await require('./check-versions.js').main();
 
-            // Check if we should skip build
-            if (process.env.GITHUB_ACTIONS && process.env.BUILD === 'false') {
-                logger.success('Build skipped - combination already exists (no build needed)');
-                process.exit(0);
+                // Check if we should skip build
+                if (process.env.GITHUB_ACTIONS && process.env.BUILD === 'false') {
+                    logger.success('Build skipped - combination already exists (no build needed)');
+                    process.exit(0);
+                }
             }
 
             logger.step('Step 2: Downloading Zalo DMG and Windows installer');

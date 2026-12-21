@@ -31,20 +31,51 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    name: Resolve versions and decide build
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+      zalo_version: ${{ steps.decide.outputs.zalo_version }}
+      zadark_version: ${{ steps.decide.outputs.zadark_version }}
+    env:
+      NODE_VERSION: '22'
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        submodules: recursive
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: npm
+
+    - name: Install minimal Node dependencies
+      run: npm ci --ignore-scripts --prefer-offline --no-audit
+      env:
+        ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+
+    - name: Build TypeScript output
+      run: npm run ts:build
+
+    - name: Decide build
+      id: decide
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        ZALO_VERSION: ${{ github.event.inputs.zalo_version }}
+        ZADARK_VERSION: ${{ github.event.inputs.zadark_version }}
+      run: node build/scripts/check-versions.js --ci-decide
+
   build:
     name: Build (${{ matrix.arch }})
+    needs: check
+    if: needs.check.outputs.build == 'true'
     runs-on: ${{ matrix.runner }}
     container: ubuntu:22.04
     defaults:
       run:
         shell: bash
-    outputs:
-      zalo_version: ${{ steps.build.outputs.zalo_version }}
-      build: ${{ steps.build.outputs.build }}
-      original_appimage_name: ${{ steps.build.outputs.original_appimage_name }}
-      original_appimage_file: ${{ steps.build.outputs.original_appimage_file }}
-      zadark_appimage_name: ${{ steps.build.outputs.zadark_appimage_name }}
-      zadark_appimage_file: ${{ steps.build.outputs.zadark_appimage_file }}
     strategy:
       fail-fast: false
       matrix:
@@ -135,18 +166,6 @@ jobs:
     - name: Build TypeScript output
       run: npm run ts:build
 
-    - name: Resolve Zalo version for cache key
-      id: zalo
-      env:
-        REQUESTED_ZALO_VERSION: ${{ github.event.inputs.zalo_version }}
-      run: |
-        set -euo pipefail
-        version="${REQUESTED_ZALO_VERSION:-}"
-        if [ -z "$version" ]; then
-          version="$(node build/scripts/check-versions.js --print-zalo-version)"
-        fi
-        echo "version=$version" >> "$GITHUB_OUTPUT"
-
     # Cache only the downloaded installers. temp/ also holds extracted trees
     # (~1.15GB) that prepare-app.js deletes on every run.
     - name: Restore Zalo installers
@@ -156,7 +175,7 @@ jobs:
         path: |
           temp/*.dmg
           temp/*.exe
-        key: ${{ runner.os }}-${{ matrix.arch }}-zalo-${{ steps.zalo.outputs.version }}
+        key: ${{ runner.os }}-${{ matrix.arch }}-zalo-${{ needs.check.outputs.zalo_version }}
 
     - name: Restore ONNX Runtime package
       id: onnxruntime
@@ -168,32 +187,32 @@ jobs:
     - name: Setup and Build
       id: build
       env:
-        # Already resolved above for the cache key; avoids a second lookup.
-        ZALO_VERSION: ${{ steps.zalo.outputs.version }}
+        ZALO_VERSION: ${{ needs.check.outputs.zalo_version }}
+        ZADARK_VERSION: ${{ needs.check.outputs.zadark_version }}
         ZALO_WIN_VERSION: ${{ github.event.inputs.zalo_win_version }}
-        ZADARK_VERSION: ${{ github.event.inputs.zadark_version }}
+        CHECK_VERSIONS: skip
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GITHUB_REPOSITORY: ${{ github.repository }}
       run: npm run main
 
     - name: Save ONNX Runtime package
-      if: steps.build.outputs.build == 'true' && hashFiles('temp/*.nupkg') != ''
+      if: hashFiles('temp/*.nupkg') != ''
       uses: actions/cache/save@v6
       with:
         path: temp/*.nupkg
         key: ${{ runner.os }}-${{ matrix.arch }}-onnxruntime-${{ hashFiles('scripts/download.ts') }}
 
     - name: Save Zalo installers
-      if: steps.zalo-installers.outputs.cache-hit != 'true' && steps.build.outputs.build == 'true'
+      if: steps.zalo-installers.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:
         path: |
           temp/*.dmg
           temp/*.exe
-        key: ${{ runner.os }}-${{ matrix.arch }}-zalo-${{ steps.zalo.outputs.version }}
+        key: ${{ runner.os }}-${{ matrix.arch }}-zalo-${{ needs.check.outputs.zalo_version }}
 
     - name: Upload Original AppImage artifact
-      if: steps.build.outputs.build == 'true' && steps.build.outputs.original_appimage_file != ''
+      if: steps.build.outputs.original_appimage_file != ''
       uses: actions/upload-artifact@v4
       with:
         name: ${{ steps.build.outputs.original_appimage_name }}
@@ -201,7 +220,7 @@ jobs:
         retention-days: ${{ github.event_name == 'pull_request' && 7 || 30 }}
 
     - name: Upload ZaDark AppImage artifact
-      if: steps.build.outputs.build == 'true' && steps.build.outputs.zadark_appimage_file != ''
+      if: steps.build.outputs.zadark_appimage_file != ''
       uses: actions/upload-artifact@v4
       with:
         name: ${{ steps.build.outputs.zadark_appimage_name }}
@@ -211,8 +230,8 @@ jobs:
 
   release:
     name: Release the AppImages
-    needs: build
-    if: github.event_name != 'pull_request' && needs.build.outputs.build == 'true' && github.ref == 'refs/heads/main'
+    needs: [check, build]
+    if: github.event_name != 'pull_request' && needs.check.outputs.build == 'true' && needs.build.result == 'success' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -229,6 +248,24 @@ jobs:
         path: dist
         merge-multiple: true
 
+    - name: Verify every architecture and variant was built
+      run: |
+        set -euo pipefail
+        missing=0
+        for arch in x86_64 aarch64; do
+          for pattern in \
+            "dist/Zalo-*-Original-*-${arch}.AppImage" \
+            "dist/Zalo-*-Original-*-${arch}.AppImage.zsync" \
+            "dist/Zalo-*+ZaDark-*-*-${arch}.AppImage" \
+            "dist/Zalo-*+ZaDark-*-*-${arch}.AppImage.zsync"; do
+            if ! compgen -G "$pattern" >/dev/null; then
+              echo "::error::Missing release artifact: $pattern"
+              missing=1
+            fi
+          done
+        done
+        exit "$missing"
+
     - name: Install Node.js dependencies
       run: npm ci --prefer-offline --no-audit
 
@@ -239,7 +276,7 @@ jobs:
       run: echo "COMMIT_HASH=$(node build/scripts/utils/build-commit.js)" >> "$GITHUB_ENV"
 
     - name: Generate Categorized Release Notes
-      run: node build/scripts/utils/generate-release-notes.js "${{ needs.build.outputs.zalo_version }}" dist/release-body.md
+      run: node build/scripts/utils/generate-release-notes.js "${{ needs.check.outputs.zalo_version }}" dist/release-body.md
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -247,8 +284,8 @@ jobs:
     - name: Create Release
       uses: softprops/action-gh-release@v2
       with:
-        tag_name: ${{ needs.build.outputs.zalo_version }}
-        name: ${{ needs.build.outputs.zalo_version }}
+        tag_name: ${{ needs.check.outputs.zalo_version }}
+        name: ${{ needs.check.outputs.zalo_version }}
         body_path: dist/release-body.md
         generate_release_notes: false
         files: dist/*.AppImage*
@@ -258,7 +295,7 @@ jobs:
     - name: Cleanup old release assets
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        RELEASE_TAG: ${{ needs.build.outputs.zalo_version }}
+        RELEASE_TAG: ${{ needs.check.outputs.zalo_version }}
         CURRENT_COMMIT: ${{ env.COMMIT_HASH }}
       run: |
         set -euo pipefail
@@ -285,7 +322,7 @@ jobs:
     - name: Update Nix sources
       if: github.ref == 'refs/heads/main'
       env:
-        RELEASE_TAG: ${{ needs.build.outputs.zalo_version }}
+        RELEASE_TAG: ${{ needs.check.outputs.zalo_version }}
         CURRENT_COMMIT: ${{ env.COMMIT_HASH }}
       run: |
         set -euo pipefail
