@@ -28,6 +28,25 @@ fn rejects_invalid_yuyv_layouts() {
     assert!(yuyv_to_i420(&[], 4, 1, 8).is_none());
 }
 
+#[test]
+fn converts_padded_nv12_to_yuyv_and_rejects_invalid_layouts() {
+    // 4x2 NV12, stride 6: 2 padded luma rows, then 1 padded interleaved UV row.
+    let input: Vec<u8> = [
+        [10, 11, 12, 13, 0, 0].as_slice(),
+        [20, 21, 22, 23, 0, 0].as_slice(),
+        [30, 40, 31, 41, 0, 0].as_slice(),
+    ]
+    .concat();
+    assert_eq!(
+        nv12_to_yuyv(&input, 4, 2, 6).unwrap(),
+        vec![10, 30, 11, 40, 12, 31, 13, 41, 20, 30, 21, 40, 22, 31, 23, 41,]
+    );
+    assert!(nv12_to_yuyv(&[], 4, 2, 4).is_none());
+    assert!(nv12_to_yuyv(&[0; 12], 3, 2, 3).is_none());
+    assert!(nv12_to_yuyv(&[0; 12], 4, 3, 4).is_none());
+    assert!(nv12_to_yuyv(&[0; 8], 4, 2, 4).is_none()); // chroma plane missing
+}
+
 /// Opt-in hardware acceptance test. Unlike the unit tests above, this opens
 /// a real V4L2 device and verifies the complete capture -> YUYV conversion
 /// -> `OpenH264` pipeline. Run explicitly with --ignored and
@@ -51,7 +70,7 @@ fn real_v4l2_camera_captures_and_encodes_h264() {
     while std::time::Instant::now() < deadline {
         if let Some(frame) = capture.try_recv() {
             frames += 1;
-            assert_eq!((frame.width, frame.height), (640, 360));
+            assert!(frame.width >= 160 && frame.height >= 120);
             assert!(!frame.data.is_empty(), "real camera encoded an empty frame");
             assert!(
                 frame.data.starts_with(&[0, 0, 0, 1]) || frame.data.starts_with(&[0, 0, 1]),

@@ -68,10 +68,13 @@ const SPA_PARAM_INFO_WRITE: u32 = ParamInfoFlags::WRITE.bits();
 const SPA_IO_BUFFERS: u32 = 1;
 const SPA_NODE_BUFFERS_FLAG_ALLOC: u32 = 1 << 0;
 
-/// A packed raw-video frame received from a `PipeWire` stream.
+/// A raw-video frame received from a `PipeWire` stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoFrame {
-    /// Pixel bytes in the negotiated packed `BGRA`, `BGRx`, `YUY2` or `UYVY` format.
+    /// Pixel bytes in the negotiated format. Packed formats are repacked to
+    /// `stride == width * bytes_per_pixel`; NV12 keeps the source stride and
+    /// its padded luma + UV planes (the camera converter handles padding).
+    /// Negative-stride NV12 is rejected; no known source sends it.
     pub data: Vec<u8>,
     pub width: u32,
     pub height: u32,
@@ -1372,12 +1375,18 @@ impl PipeWireStream {
         // Prefer a mapped view so the raw shared-memory frame is copied only
         // once, directly into the packed output frame. Keep the buffer acquired
         // until that copy finishes; PipeWire may reuse it as soon as it is queued.
-        let frame_result = match buffer.map_plane(&self.client, 0) {
-            Ok(plane) => pack_mapped_video_plane(&plane, format),
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => buffer
-                .read_plane(&self.client, 0)
-                .and_then(|plane| pack_video_plane(&plane, format)),
-            Err(error) => Err(error),
+        // Semi-planar NV12 needs no repacking (see `raw_nv12_frame`); packed
+        // formats are copied once, directly into the packed output frame.
+        let frame_result = if format.pixel_format == VideoFormat::Nv12 {
+            raw_nv12_frame(buffer, &self.client, format)
+        } else {
+            match buffer.map_plane(&self.client, 0) {
+                Ok(plane) => pack_mapped_video_plane(&plane, format),
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => buffer
+                    .read_plane(&self.client, 0)
+                    .and_then(|plane| pack_video_plane(&plane, format)),
+                Err(error) => Err(error),
+            }
         };
         let release_result = buffer.release(&self.client);
         let queue_result = IoBuffers::write(
@@ -1687,6 +1696,41 @@ fn initial_port_params() -> Vec<ParamInfo> {
             flags: SPA_PARAM_INFO_WRITE,
         },
     ]
+}
+
+/// Copy one NV12 plane verbatim (joining a wrapped mapping if needed) and
+/// keep its source stride; the caller converts NV12 honouring that stride.
+fn raw_nv12_frame(
+    buffer: &PipeWireBuffer,
+    client: &PipeWireClient,
+    format: NegotiatedVideoFormat,
+) -> io::Result<VideoFrame> {
+    let (data, stride) = match buffer.map_plane(client, 0) {
+        Ok(plane) => {
+            let (first, second) = plane.data.as_slices();
+            let mut data = Vec::with_capacity(plane.data.len());
+            data.extend_from_slice(first);
+            if let Some(second) = second {
+                data.extend_from_slice(second);
+            }
+            (data, plane.stride)
+        }
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            let plane = buffer.read_plane(client, 0)?;
+            (plane.bytes, plane.stride)
+        }
+        Err(error) => return Err(error),
+    };
+    if stride <= 0 || format.width > 4096 || format.height > 4096 {
+        return Err(invalid_data("PipeWire NV12 stride/dimensions out of range"));
+    }
+    Ok(VideoFrame {
+        data,
+        width: format.width,
+        height: format.height,
+        stride: stride.cast_unsigned(),
+        format,
+    })
 }
 
 fn pack_video_plane(plane: &BufferPlane, format: NegotiatedVideoFormat) -> io::Result<VideoFrame> {
