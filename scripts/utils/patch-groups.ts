@@ -6,6 +6,7 @@ const { APP_MAIN_DIST, APP_PC_DIST } = require('./paths');
 const { runFileGroup } = require('./patch-pipeline');
 
 const patchTitlebarLinux = require('../patches/patch-titlebar-linux');
+const patchWindowMinHeight = require('../patches/patch-window-min-height');
 const patchLinuxGuards = require('../patches/patch-linux-guards');
 const patchQuitNoShow = require('../patches/patch-quit-no-show');
 const patchShellOpenLinux = require('../patches/patch-shell-open-linux');
@@ -356,6 +357,12 @@ async function runMainDistGroup() {
                         patchTitlebarLinux.collectEdits(content, root),
                 },
                 {
+                    name: 'patch-window-min-height',
+                    isAlreadyPatched: (content) => patchWindowMinHeight.isAlreadyPatched(content),
+                    collectEdits: ({ content, root }) =>
+                        patchWindowMinHeight.collectEdits(content, root),
+                },
+                {
                     name: 'patch-linux-guards',
                     isAlreadyPatched: (content) =>
                         content.includes(patchLinuxGuards.PLATFORM_GUARD),
@@ -389,6 +396,12 @@ async function runMainDistGroup() {
                     name: 'patch-titlebar-content',
                     transform: ({ content }) => ({
                         content: patchTitlebarLinux.patchTitlebarContent(content),
+                    }),
+                },
+                {
+                    name: 'patch-window-min-height-fallback',
+                    transform: ({ content }) => ({
+                        content: patchWindowMinHeight.patchInitSizeFallback(content),
                     }),
                 },
                 {
@@ -493,12 +506,26 @@ function runCompactAppGroup() {
         targetPath: compactAppPath,
         astSteps: [
             {
+                name: 'patch-window-min-height',
+                isAlreadyPatched: (content) =>
+                    !content.includes('SizeConstants:') ||
+                    patchWindowMinHeight.isAlreadyPatched(content),
+                collectEdits: ({ content, root }) =>
+                    patchWindowMinHeight.collectEdits(content, root),
+            },
+            {
                 name: 'patch-quit-no-show',
                 isAlreadyPatched: patchQuitNoShow.isAlreadyPatched,
                 collectEdits: ({ content, root }) => patchQuitNoShow.collectEdits(content, root),
             },
         ],
         contentSteps: [
+            {
+                name: 'patch-window-min-height-fallback',
+                transform: ({ content }) => ({
+                    content: patchWindowMinHeight.patchInitSizeFallback(content),
+                }),
+            },
             {
                 name: 'patch-auto-launch',
                 transform: ({ content }) => ({ content: patchAutoLaunch.patchAutoLaunch(content) }),
