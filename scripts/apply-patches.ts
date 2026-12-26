@@ -13,6 +13,7 @@ const PATCHES = [
     'patch-zalo-language-transport',
     'patch-titlebar-linux',
     'patch-titlebar-linux-css',
+    'patch-window-min-height',
     'patch-wco-react',
     'patch-app-lock-titlebar',
     'patch-sqlite3',
@@ -60,6 +61,7 @@ const DISJOINT_GROUPS = [
         exportName: 'runMainDistGroup',
         patches: [
             'patch-titlebar-linux',
+            'patch-window-min-height',
             'patch-db-cross-v4',
             'patch-os-sys-info',
             'patch-zcall-native',
@@ -86,6 +88,7 @@ const DISJOINT_GROUPS = [
         module: '../utils/patch-groups.js',
         exportName: 'runCompactAppGroup',
         patches: [
+            'patch-window-min-height',
             'patch-auto-launch',
             'patch-quit-no-show',
             'patch-shell-open-linux',

@@ -45,6 +45,7 @@ describe('Shared-File AST Patch Pipeline & Bounded Pool', () => {
         const group = (name) =>
             applyPatches.DISJOINT_GROUPS.find((entry) => entry.name === name).patches;
         assert.deepStrictEqual(group('group-compact-app'), [
+            'patch-window-min-height',
             'patch-auto-launch',
             'patch-quit-no-show',
             'patch-shell-open-linux',
